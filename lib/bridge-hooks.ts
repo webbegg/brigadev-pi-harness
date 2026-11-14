@@ -16,12 +16,17 @@ import { agentDir } from "./runtime.ts";
 
 export type BridgeHooksStatus = "hooks-enabled" | "hooks-disabled" | "unrecognized";
 
-const ANCHOR = "\t\t\t\tincludeGitInstructions: false,\n\t\t\t},";
-const PATCH_LINE = "\t\t\t\tdisableAllHooks: true, // brigadev: Claude Code hooks off for Pi turns";
+// The head of the provider-path settings block (stable from 0.10.0 through
+// 0.12.0). Later bridge versions append keys after it (0.12.0 added
+// outputStyle), so the anchor stops at includeGitInstructions instead of the
+// closing brace, and must occur exactly once.
+const ANCHOR = "\t\t\tsettings: {\n\t\t\t\t...claudeCodeSettings(providerSettings),\n\t\t\t\tclaudeMdExcludes: CLAUDE_MD_EXCLUDES,\n\t\t\t\tincludeGitInstructions: false,\n";
+const PATCH_LINE = "\t\t\t\tdisableAllHooks: true, // brigadev: Claude Code hooks off for Pi turns\n";
 
 export function bridgeHooksStatus(source: string): BridgeHooksStatus {
 	if (/disableAllHooks\s*:/.test(source)) return "hooks-disabled";
-	return source.includes(ANCHOR) ? "hooks-enabled" : "unrecognized";
+	const at = source.indexOf(ANCHOR);
+	return at !== -1 && source.indexOf(ANCHOR, at + 1) === -1 ? "hooks-enabled" : "unrecognized";
 }
 
 /** Returns the patched source; never rewrites a source it does not recognize. */
@@ -29,7 +34,7 @@ export function patchBridgeHooks(source: string): { status: "patched" | "already
 	const status = bridgeHooksStatus(source);
 	if (status === "hooks-disabled") return { status: "already-patched", source };
 	if (status === "unrecognized") return { status, source };
-	return { status: "patched", source: source.replace(ANCHOR, `\t\t\t\tincludeGitInstructions: false,\n${PATCH_LINE}\n\t\t\t},`) };
+	return { status: "patched", source: source.replace(ANCHOR, `${ANCHOR}${PATCH_LINE}`) };
 }
 
 export interface BridgeInstall {
