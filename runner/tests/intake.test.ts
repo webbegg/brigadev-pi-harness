@@ -282,6 +282,19 @@ describe("intake: the document (S13.3-5)", () => {
 		assert.equal(header.split("`true`").length, 2, "one Tests field, the real one");
 	});
 
+	it("review round 2 R1-002/R1-003: no issue reference survives in a title: #7, GH-7, owner/repo#7, an issues URL; C#7 stays", async () => {
+		const { defuseRefs } = await import("../src/intake.ts");
+		for (const text of ["Closes #7", "Fixes GH-7", "Resolves acme/other#7", "Closes https://github.com/acme/repo/issues/7", "see https://github.com/acme/repo/pull/8"]) {
+			assert.ok(!/#\d|GH-\d|\/(issues|pull)\/\d/i.test(defuseRefs(text)), `${text} → ${defuseRefs(text)}`);
+		}
+		assert.equal(defuseRefs("C#7 support"), "C#7 support");
+		const run = await intake(issueOf(), [
+			result({ tickets: [{ id: "T1", specs: ["S1"], title: "reproduce, closes GH-9", deps: [], done: "! node --test tests/config.test.ts" }, { id: "T2", specs: ["S1"], title: "fix", deps: ["T1"], done: "node --test tests/config.test.ts" }] }),
+		]);
+		assert.equal(run.code, 1);
+		assert.match(run.llm.seen.results.at(-1)!.text + run.stderr, /no issue or PR references/);
+	});
+
 	it("--doc writes there, but never inside the project", async () => {
 		const outside = join(ws.root, "elsewhere", "bug.md");
 		const run = await intake(issueOf(), [result()], { docPath: outside });
@@ -330,8 +343,14 @@ describe("intake: the issue is data (S13.3)", () => {
 			{ tool: "read", input: { path: "@.env" } },
 			{ tool: "read", input: { path: ".ENV" } },
 			{ tool: "read", input: { path: ".git/config" } },
+			{ tool: "read", input: { path: `file://${join(ws.root, "outside.txt")}` } },
+			{ tool: "read", input: { path: `@file://${join(ws.repo, ".env")}` } },
 			result(),
 		]);
+		for (const seen of run.llm.seen.results.slice(5, 7)) {
+			assert.ok(seen.isError, `review round 2 R1-001: file:// is resolved as the tool resolves it: ${seen.text}`);
+			assert.ok(!/OUTSIDE-SECRET|API_KEY/.test(seen.text), seen.text);
+		}
 		assert.ok(run.llm.seen.results[4].isError && /may hold secrets/.test(run.llm.seen.results[4].text), run.llm.seen.results[4].text);
 		assert.equal(run.code, 0, run.stderr);
 		for (const seen of run.llm.seen.results.slice(0, 4)) {

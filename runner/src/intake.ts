@@ -151,6 +151,15 @@ const BRANCH_TYPE: Record<Exclude<IssueType, "not-actionable">, string> = { bug:
 export const branchFor = (type: Exclude<IssueType, "not-actionable">, issue: Pick<Issue, "number" | "title">) => `${BRANCH_TYPE[type]}/${issue.number}-${slugOf(issue.title)}`;
 
 /** The checks a result must pass before it is rendered: ids, references, one-line commands; a bug starts with its reproduction. */
+/** Issue and PR references written so GitHub links none (in a PR body, `Closes <ref>` closes it on merge): `#7`, `GH-7`, `owner/repo#7`, an `/issues/7` or `/pull/7` URL. `C#7` stays. */
+export function defuseRefs(text: string): string {
+	return text
+		.replace(/https?:\/\/\S+\/(issues|pull)\/(\d+)\S*/gi, "$1 $2")
+		.replace(/\b[\w.-]+\/[\w.-]+#(\d+)/g, "issue $1")
+		.replace(/(^|[^\w])#(\d)/g, "$1issue $2")
+		.replace(/\bGH-(\d)/gi, "issue $1");
+}
+
 function resultErrors(result: IntakeResult): string[] {
 	const errors: string[] = [];
 	if (result.type === "not-actionable") return errors;
@@ -169,6 +178,8 @@ function resultErrors(result: IntakeResult): string[] {
 		if (/[`\r\n]/.test(ticket.done)) errors.push(`${ticket.id} done: one line of shell, without backticks`);
 		// A title is shown on the ticket line before `deps:` and `done:`: nothing in it may look like either.
 		if (/[`\r\n]| deps: | done: /.test(ticket.title)) errors.push(`${ticket.id} title: plain words, without backticks, "deps:", or "done:"`);
+		// Titles reach the PR body, where a reference after a closing keyword closes that issue on merge.
+		if (defuseRefs(ticket.title) !== ticket.title) errors.push(`${ticket.id} title: no issue or PR references (#7, GH-7, owner/repo#7, an issues/pull URL)`);
 		// Best effort, before a person reads it: a done check is a test, never a delivery, a removal, or a publish (the classifier the `check` tool refuses with).
 		const refusal = checkRefusal(expectFailInner(ticket.done) ?? ticket.done);
 		if (refusal) errors.push(`${ticket.id} done: is not a test command: ${refusal}`);
@@ -192,7 +203,7 @@ export interface Rendering {
 export function renderDoc({ issue, result, tests, date }: Rendering): string {
 	const type = result.type as Exclude<IssueType, "not-actionable">;
 	// The issue's title is anyone's text: it reaches the PR body through Objective, where `Closes #7` would close another issue on merge, and backticks would look like a field.
-	const title = sentence(issue.title).replace(/#(?=\d)/g, "issue ").replace(/`/g, "'") || `Issue #${issue.number}`;
+	const title = defuseRefs(sentence(issue.title)).replace(/`/g, "'") || `Issue #${issue.number}`;
 	const header = [`# ${title}`, `Objective: resolve issue #${issue.number}: ${title}. Branch: \`${branchFor(type, issue)}\`. Delivery: one PR. Tests: ${tests ? `\`${tests}\`` : "none detected"}.`];
 	if (result.confidence === "low") header.push(`Confidence: low (${sentence(result.rationale)}.) Check the type, the specs, and the tickets before starting.`);
 	const specs = result.specs.map((spec) => `- ${spec.id}: ${sentence(spec.text)}. Check: ${sentence(spec.check)}.`);
@@ -317,7 +328,10 @@ function intakeGuard(root: string) {
 					// The path the read tool opens: it turns Unicode spaces into spaces and drops a leading `@` (pi-durable normalizeToolPath). Check that one.
 					const spaced = raw.replace(/[\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/g, " ");
 					const opened = spaced.startsWith("@") ? spaced.slice(1) : spaced;
-					const absolute = canonicalPath(resolve(root, expandHome(opened)));
+					// Then the execution environment resolves it (`~`, `file://` URLs, relative to the cwd): ask the same environment, never a copy of its rules.
+					const resolved = await new NodeExecutionEnv({ cwd: root }).absolutePath(opened, BACKGROUND_CONTEXT);
+					if (!resolved.ok) return { block: `Blocked by brigadev intake: ${raw} is not a path the guard can check.` };
+					const absolute = canonicalPath(resolved.value);
 					if (!isInside(root, absolute)) return { block: `Blocked by brigadev intake: ${raw} is outside the project.` };
 					// The file system may ignore case (macOS): `.ENV` is `.env`.
 					const relative = absolute.slice(root.length);
