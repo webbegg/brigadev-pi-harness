@@ -26,6 +26,7 @@ import { asExec, nodeExec } from "./exec.ts";
 import { redact } from "./redact.ts";
 import { branchOf, compareIntegrity, integrityReason, takeIntegrity, type Integrity } from "./integrity.ts";
 import { defaultContainedEnv } from "./contain.ts";
+import { outcomeTag } from "./outcome.ts";
 import { capMessage, CostMeter, DEFAULT_MAX_TURNS, maxTurnsOf, reached, track, type GuardState } from "./cost.ts";
 import { createPrTask, type PrOptions, type PrResult } from "./pr.ts";
 import { DEFAULT_DONE_TIMEOUT_MINUTES, runShell } from "./shell.ts";
@@ -410,7 +411,7 @@ function createLoopTask(ticketTask: TicketTask, prTask: ReturnType<typeof create
 							const renewed = { ...decision, round, key: decisionKey(decision.ticketId, round) };
 							return run({ ...again, ...carry, first: false, rounds: { ...carry.rounds, [decision.ticketId]: round }, decisions: carry.decisions.map((other) => (other === decision ? renewed : other)) });
 						}
-						const change: Change = { id: decision.ticketId, status: "blocked", note: "needs you: no answer within 24 h", log: `${decision.ticketId} blocked: needs you: no answer within 24 h`, own: false };
+						const change: Change = { id: decision.ticketId, status: "blocked", note: `needs you: no answer within 24 h${outcomeTag("decision-expired")}`, log: `${decision.ticketId} blocked: needs you: no answer within 24 h${outcomeTag("decision-expired")}`, own: false };
 						const expired = writeBack(task.input.docPath, carry, change, date);
 						if ("conflict" in expired) return pause(runtime, context, "conflict", `doc edited: ${expired.conflict}`, { ...again, ...carry, first: false });
 						return run({ ...again, ...carry, first: false, owned: expired.owned, baseline: expired.baseline, decisions: carry.decisions.filter((other) => other !== decision) });
@@ -503,7 +504,7 @@ function createLoopTask(ticketTask: TicketTask, prTask: ReturnType<typeof create
 				// stays in_progress (the runner's line); `resume` accepts the state and runs the ticket again from the commit it started at. Not a failure.
 				if (outcome.status === "completed" && "integrity" in outcome.result) {
 					const reason = integrityReason("worker", outcome.result.integrity);
-					const change: Change = { id: state.ticketId, status: "in_progress", note: `needs you: ${reason}`, log: `${state.ticketId} needs you: ${reason}`, own: true };
+					const change: Change = { id: state.ticketId, status: "in_progress", note: `needs you: ${reason}${outcomeTag("integrity")}`, log: `${state.ticketId} needs you: ${reason}${outcomeTag("integrity")}`, own: true };
 					const written = writeBack(task.input.docPath, state, change, date);
 					if ("conflict" in written) return pause(runtime, context, "conflict", `doc edited: ${written.conflict}`, state);
 					const { phase: _pick, first: _first, ...carry } = carryOf(written);
@@ -515,7 +516,7 @@ function createLoopTask(ticketTask: TicketTask, prTask: ReturnType<typeof create
 				// again from the commit it started at (with a fresh attempt count). Not a failure.
 				if (outcome.status === "completed" && "capped" in outcome.result) {
 					const reason = capMessage(outcome.result.capped.spent, outcome.result.capped.cap);
-					const change: Change = { id: state.ticketId, status: "in_progress", note: `needs you: ${reason}`, log: `${state.ticketId} needs you: ${reason}`, own: true };
+					const change: Change = { id: state.ticketId, status: "in_progress", note: `needs you: ${reason}${outcomeTag("cost-cap")}`, log: `${state.ticketId} needs you: ${reason}${outcomeTag("cost-cap")}`, own: true };
 					const written = writeBack(task.input.docPath, state, change, date);
 					if ("conflict" in written) return pause(runtime, context, "conflict", `doc edited: ${written.conflict}`, state);
 					// The relaunch is the same ticket run on: it keeps the answer it was launched with.
@@ -535,8 +536,8 @@ function createLoopTask(ticketTask: TicketTask, prTask: ReturnType<typeof create
 					const change: Change = {
 						id: state.ticketId,
 						status: "blocked",
-						note: `needs you: decision: ${question} (answer: ${answerCommand(task.input.docPath, state.ticketId)})`,
-						log: `${state.ticketId} blocked: needs you: decision: ${question}`,
+						note: `needs you: decision: ${question} (answer: ${answerCommand(task.input.docPath, state.ticketId)})${outcomeTag("decision")}`,
+						log: `${state.ticketId} blocked: needs you: decision: ${question}${outcomeTag("decision")}`,
 						own: false,
 					};
 					const written = writeBack(task.input.docPath, state, change, date);
@@ -554,12 +555,14 @@ function createLoopTask(ticketTask: TicketTask, prTask: ReturnType<typeof create
 					// A reproduce ticket (`! <cmd>`) passed because <cmd> failed: say so, a "passed" would read as the bug being fixed.
 					const inner = expectFailInner(state.done);
 					const proof = inner !== undefined ? `reproduced (${inner} failed as expected)` : `(${state.done} passed)`;
-					change = { id: state.ticketId, status: "done", note: `${sha} ${proof}`, log: `${state.ticketId} done ${sha} ${proof}`, own: true };
+					change = { id: state.ticketId, status: "done", note: `${sha} ${proof}`, log: `${state.ticketId} done ${sha} ${proof}${outcomeTag("ticket-done")}`, own: true };
 				} else {
 					const reason = outcome.status === "failed" ? outcome.error.message : `ticket run ${outcome.status}${"reason" in outcome && outcome.reason ? `: ${outcome.reason}` : ""}`;
 					const tail = outcome.status === "failed" ? (outcome.error.detail as { outputTail?: string } | undefined)?.outputTail : undefined;
 					const lastLine = tail ? oneLine(tail.split("\n").filter(Boolean).at(-1) ?? "").slice(0, 120) : "";
-					change = { id: state.ticketId, status: "blocked", note: `needs you: ${reason}`, log: `${state.ticketId} blocked: needs you: ${reason}${lastLine ? ` — ${lastLine}` : ""}`, own: false };
+					// Failed after its attempts: the agent's work (flawed). Aborted, orphaned, or faulted: the run could not go on (blocked).
+					const tag = outcomeTag(outcome.status === "failed" ? "ticket-failed" : "environment");
+					change = { id: state.ticketId, status: "blocked", note: `needs you: ${reason}${tag}`, log: `${state.ticketId} blocked: needs you: ${reason}${lastLine ? ` — ${lastLine}` : ""}${tag}`, own: false };
 				}
 				const written = writeBack(task.input.docPath, state, change, date);
 				if ("conflict" in written) return pause(runtime, context, "conflict", `doc edited: ${written.conflict}`, state);

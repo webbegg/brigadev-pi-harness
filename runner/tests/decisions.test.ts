@@ -69,7 +69,7 @@ describe("decision parking (S4, S9)", () => {
 				assert.deepEqual(statuses(), { T1: "blocked", T2: "pending", T3: "done" });
 				assert.match(
 					ticketLine(readDoc(ws), "T1"),
-					new RegExp(`— blocked needs you: decision: Which storage\\? \\(answer: brigadev-runner answer ${ws.docPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} T1 <1\\.\\.n\\|text>\\)$`),
+					new RegExp(`— blocked needs you: decision: Which storage\\? \\(answer: brigadev-runner answer ${ws.docPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} T1 <1\\.\\.n\\|text>\\) \\[outcome: manual\\]$`),
 				);
 				assert.equal(logLines().filter((l) => /T1 blocked: needs you: decision/.test(l)).length, 1, "one Log line");
 				await first.close();
@@ -149,7 +149,7 @@ describe("decision parking (S4, S9)", () => {
 		clock.advance(2000);
 		const outcome = await runner.settle(id);
 		assert.deepEqual(outcome, { status: "completed", result: { status: "stalled", waiting: ["T1", "T2"] } });
-		assert.match(ticketLine(readDoc(ws), "T1"), /— blocked needs you: no answer within 24 h$/);
+		assert.match(ticketLine(readDoc(ws), "T1"), /— blocked needs you: no answer within 24 h \[outcome: manual\]$/);
 		assert.equal(logLines().filter((l) => /T1 blocked: needs you: no answer within 24 h/.test(l)).length, 1);
 		const late = await answerDecision(runner, ws.docPath, "T1", "1");
 		assert.deepEqual([late.code, late.result], [1, "closed"], late.text);
@@ -192,7 +192,7 @@ describe("decision parking (S4, S9)", () => {
 
 		clock.advance(23 * HOUR + 1000); // T1's deadline passes, T3's does not
 		assert.deepEqual(await runner.settle(id), { status: "waiting", decisions: ["T3"] });
-		assert.match(ticketLine(readDoc(ws), "T1"), /— blocked needs you: no answer within 24 h$/);
+		assert.match(ticketLine(readDoc(ws), "T1"), /— blocked needs you: no answer within 24 h \[outcome: manual\]$/);
 		const after = await runner.status(id);
 		assert.equal(after.decisions[0].key, "decision-T3-2", "the key the shared sleep expired was renewed");
 		assert.equal(after.decisions[0].until, start + 25 * HOUR, "with the same deadline");
@@ -223,7 +223,7 @@ describe("decision parking (S4, S9)", () => {
 
 			await second.start(ws.docPath);
 			await second.settle(id);
-			assert.match(ticketLine(readDoc(ws), "T1"), /— blocked needs you: no answer within 24 h$/);
+			assert.match(ticketLine(readDoc(ws), "T1"), /— blocked needs you: no answer within 24 h \[outcome: manual\]$/);
 			assert.equal(worker.prompts.length, 1, "the late answer did not rerun T1");
 		} finally {
 			rmSync(store, { recursive: true, force: true });

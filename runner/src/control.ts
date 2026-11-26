@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import type { SignalResult } from "@earendil-works/pi-durable";
 import { parseTicketList } from "../../lib/ticket-list.ts";
 import { dollars, reached, validCap } from "./cost.ts";
+import { outcomeTag, tagOf } from "./outcome.ts";
 import type { Runner } from "./runner.ts";
 import { ANSWER, MERGE, mergeCommand, PAUSE, pauseKey, RESUME, signalExit, signalLine } from "./signals.ts";
 
@@ -178,7 +179,7 @@ export async function statusText(runner: Runner, docPath: string): Promise<Contr
 			lines.push(`loop: sleeping${status.decisions.length > 0 ? ` (waiting for ${status.decisions.length} decision${status.decisions.length === 1 ? "" : "s"})` : ""}`);
 			break;
 		case "paused":
-			lines.push(`loop: paused: ${status.reason}`);
+			lines.push(`loop: paused: ${status.reason}${status.outcome ? tagOf(status.outcome) : ""}`);
 			break;
 		case "stalled":
 			lines.push(`loop: stalled (waiting: ${(status.waiting ?? []).join(", ")})`);
@@ -191,8 +192,9 @@ export async function statusText(runner: Runner, docPath: string): Promise<Contr
 	}
 	if (status.cost) lines.push(`spend ${dollars(status.cost.spent)} of ${dollars(status.cost.cap)}`);
 	if (status.pr) {
-		lines.push(`pr: ${status.pr.phase}${status.pr.url ? `  ${status.pr.url}` : ""}`);
-		if (status.pr.reason) lines.push(`  needs you: ${status.pr.reason}`);
+		const tag = status.pr.outcome ? tagOf(status.pr.outcome) : "";
+		lines.push(`pr: ${status.pr.phase}${status.pr.url ? `  ${status.pr.url}` : ""}${status.pr.reason ? "" : tag}`);
+		if (status.pr.reason) lines.push(`  needs you: ${status.pr.reason}${tag}`);
 		if (status.pr.warning) lines.push(`  warning: ${status.pr.warning}`);
 	}
 	lines.push("tickets:");
@@ -202,7 +204,7 @@ export async function statusText(runner: Runner, docPath: string): Promise<Contr
 		lines.push(`  (cannot read ${docPath}: ${(error as Error).message})`);
 	}
 	for (const decision of [...status.decisions, ...(status.pr?.decisions ?? [])]) {
-		lines.push("", `decision ${decision.ticketId}: ${decision.question}`);
+		lines.push("", `decision ${decision.ticketId}: ${decision.question}${outcomeTag("decision")}`);
 		decision.options.forEach((option, index) => lines.push(`  ${index + 1}. ${option.label}${decision.recommended === index + 1 ? " (recommended)" : ""}${option.description ? ` — ${option.description}` : ""}`));
 		if (decision.command !== null) lines.push(`  command to approve: ${decision.command} (an option starting with "Approve", or --approve, lets the rerun run it once)`);
 		lines.push(`  answer: brigadev-runner answer ${docPath} ${decision.ticketId} <1..${decision.options.length}|text>`, `  deadline: ${new Date(decision.until).toISOString()}`);

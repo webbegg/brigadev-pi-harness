@@ -134,7 +134,7 @@ describe("the cap is checked at every boundary before new spend (a)", () => {
 		assert.equal(stopped.reason, "cost cap reached: $2.00 of $2.00 spent");
 		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1"], "no FIX-1");
 		assert.equal(gh.comments.length, 0, "no PR yet, so no comment");
-		assert.ok(readDoc(ws).split("\n").some((line) => /PR loop needs you \(1\): cost cap reached: \$2\.00 of \$2\.00 spent$/.test(line)));
+		assert.ok(readDoc(ws).split("\n").some((line) => /PR loop needs you \(1\): cost cap reached: \$2\.00 of \$2\.00 spent \[outcome: blocked\]$/.test(line)));
 	});
 
 	it("a PR that exists gets the PR comment, which says to resume with --cap", async () => {
@@ -480,7 +480,7 @@ describe("status and the board show spend and cap (e)", () => {
 		const id = await r.start(ws.docPath, { cap: 4 });
 		await r.settle(id);
 		const text = (await statusText(r, ws.docPath)).text;
-		assert.match(text, /^loop: paused: cost cap reached: \$4\.00 of \$4\.00 spent\nspend \$4\.00 of \$4\.00\n/);
+		assert.match(text, /^loop: paused: cost cap reached: \$4\.00 of \$4\.00 spent \[outcome: blocked\]\nspend \$4\.00 of \$4\.00\n/);
 	});
 
 	const BOARD = { debounceMs: 10, pollMs: 2_000 };

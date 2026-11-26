@@ -108,7 +108,7 @@ describe("ticket loop (S2)", () => {
 		const [t1, t2] = parseTicketList(doc).tickets;
 		assert.match(t1.note, /^[0-9a-f]{7} reproduced \(test -f fixed\.txt failed as expected\)$/);
 		assert.match(t2.note, /^[0-9a-f]{7} \(test -f fixed\.txt passed\)$/);
-		assert.match(doc, /: T1 done [0-9a-f]{7} reproduced \(test -f fixed\.txt failed as expected\)\n/);
+		assert.match(doc, /: T1 done [0-9a-f]{7} reproduced \(test -f fixed\.txt failed as expected\) \[outcome: success\]\n/);
 
 		// The reproduce brief asks for a failing, committed test and forbids the fix; the fix ticket's brief does not.
 		const [repro, fix] = worker.prompts;

@@ -5,6 +5,7 @@
 ### Added
 
 - Reproduce tickets: a `## Tasks` line whose `done:` is `` `! <cmd>` `` reproduces a bug (it passes while `<cmd>` fails). `parseTicketList` marks it `expectFail` and keeps `done` as written. `brigadev-runner start` refuses a doc whose unfinished reproduce ticket has no ticket that depends on it with `` done: `<cmd>` `` (`T1 reproduces with \`<cmd>\` but no ticket depends on it with that command passing`), so a reproduction is always followed by its fix; the worker's brief asks for a committed failing test and forbids the fix, and the ticket's line and Log entry say `reproduced (<cmd> failed as expected)`. `assets/odd-tracking.md` shows the pattern.
+- Outcome categories on the runner's records: every `## Log` line that records an outcome and every `needs you:` ticket note ends with ` [outcome: success|flawed|blocked|manual]` (a ticket done or the PR merged; the agent's work failed; the environment stopped it, such as the cost cap, a refused push, an expired CI wait, a missing credential, an integrity change, or a base sync conflict; a person is the next step, such as a decision, the merge approval, a pause, or a doc edit). One pure mapping decides it (`runner/src/outcome.ts`), and `brigadev-runner status` shows the category of a pause, a PR loop stop, the merge wait, and each open decision.
 
 ### Changed
 

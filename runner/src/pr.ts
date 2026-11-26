@@ -32,6 +32,7 @@ import { capMessage, CostMeter, maxTurnsOf, reached, track } from "./cost.ts";
 import { asExec as execFnOf, nodeExec } from "./exec.ts";
 import { compareIntegrity, integrityReason, takeIntegrity, type Integrity } from "./integrity.ts";
 import { redact } from "./redact.ts";
+import { outcomeOf, outcomeTag, tagOf, type Outcome, type OutcomeEvent } from "./outcome.ts";
 import { doneTimeoutMs } from "./shell.ts";
 import { ANSWER, answerCommand, CI_DEADLINE_MS, DECISION_DEADLINE_MS, decisionKey, MERGE, MERGE_DEADLINE_MS, mergeCommand, mergeKey, RESUME, resumeKey } from "./signals.ts";
 import { tailOf } from "./tail.ts";
@@ -156,8 +157,17 @@ export type PrState =
 	| ({ phase: "nap" } & PrCarry)
 	| ({ phase: "merge"; key: string } & PrCarry)
 	| ({ phase: "sync"; target: string } & PrCarry)
-	| ({ phase: "stop"; reason: string; next: Plain; cost?: true } & PrCarry)
-	| ({ phase: "resume"; reason: string; key: string; next: Plain; cost?: true } & PrCarry);
+	| ({ phase: "stop"; reason: string; next: Plain; cost?: true; outcome?: Outcome } & PrCarry)
+	| ({ phase: "resume"; reason: string; key: string; next: Plain; cost?: true; outcome?: Outcome } & PrCarry);
+
+/**
+ * The outcome category of where the PR loop waits (S12): a stop's (stored with it; a stop from before the categories is `blocked` at the cost cap, else unknown), and
+ * `manual` while it waits for the merge approval.
+ */
+export function prOutcome(state: PrState): Outcome | undefined {
+	if (state.phase === "stop" || state.phase === "resume") return state.outcome ?? (state.cost ? outcomeOf("cost-cap") : undefined);
+	return state.phase === "merge" ? outcomeOf("merge-waiting") : undefined;
+}
 
 const CARRY_KEYS = ["branch", "sha", "base", "pr", "budget", "fixSeq", "verifyRound", "mergeRound", "waits", "stops", "decision", "rounds", "answers", "warn"] as const;
 
@@ -420,10 +430,10 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 	const finish = (runtime: Rt, context: Context, result: PrResult) => runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result } }), context);
 	const failTask = (runtime: Rt, context: Context, message: string) => runtime.commit(() => ({ status: "terminal", outcome: { status: "failed", error: { message } } }), context);
 	const dateOf = (runtime: Rt) => new Date(runtime.now()).toISOString().slice(0, 10);
-	/** Stop for a person: the `stop` phase comments, logs, and parks on `resume`; `resume` continues at `next` with a fresh fix budget. */
-	const stop = (runtime: Rt, context: Context, state: PrCarry, reason: string, next: Plain) => go(runtime, context, { phase: "stop", reason, next, ...carryOf(state) });
+	/** Stop for a person: the `stop` phase comments, logs, and parks on `resume`; `resume` continues at `next` with a fresh fix budget. `event` is the stop's outcome category (S12). */
+	const stop = (runtime: Rt, context: Context, state: PrCarry, reason: string, next: Plain, event: OutcomeEvent) => go(runtime, context, { phase: "stop", reason, next, outcome: outcomeOf(event), ...carryOf(state) });
 	/** The loop's spend is at its cap: a stop that only `resume --cap` lifts (`cost` marks it for `status`, the comment, and the control). */
-	const capStop = (runtime: Rt, context: Context, state: PrCarry, reason: string, next: Plain) => go(runtime, context, { phase: "stop", reason, next, cost: true, ...carryOf(state) });
+	const capStop = (runtime: Rt, context: Context, state: PrCarry, reason: string, next: Plain) => go(runtime, context, { phase: "stop", reason, next, cost: true, outcome: outcomeOf("cost-cap"), ...carryOf(state) });
 	/** The loop's spend and cap, when this PR loop belongs to a loop with a ledger and its spend is at the cap. */
 	const capReached = async (runtime: Rt, context: Context, input: PrInput): Promise<string | undefined> => {
 		if (!input.loop) return undefined;
@@ -433,7 +443,7 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 
 	const merged = async (runtime: Rt, context: Context, state: PrCarry, input: PrInput) => {
 		const pr = state.pr!;
-		logLine(input.docPath, dateOf(runtime), `PR #${pr.number} merged ${short(state.sha)} ${pr.url}`);
+		logLine(input.docPath, dateOf(runtime), `PR #${pr.number} merged ${short(state.sha)} ${pr.url}${outcomeTag("merged")}`);
 		await finish(runtime, context, { status: "merged", number: pr.number, url: pr.url, sha: state.sha });
 	};
 
@@ -472,7 +482,7 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 				const read = await live(readBase(deps, task.input.cwd));
 				const state = "sha" in read ? carryOf(task.state.checkpoint, { base: read.sha }) : task.state.checkpoint;
 				const suite = await live(deps.suite(task.input.cwd, runtime.signal, suiteRun));
-				if (suite.error) return stop(runtime, context, state, `the final check could not run: ${trimmed(suite.error)}`, at("check", state));
+				if (suite.error) return stop(runtime, context, state, `the final check could not run: ${trimmed(suite.error)}`, at("check", state), "missing-command");
 				if (suite.exitCode === 0) return go(runtime, context, at("verify", state));
 				await toFix(runtime, context, state, "check", `The final check (the full suite) failed${suite.exitCode === null ? " (killed)" : ` with exit ${suite.exitCode}`}:\n${suite.tail}`);
 			}),
@@ -529,17 +539,17 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 				const integrityBefore = await runtime.memo<Integrity>(`verify.integrity.${round}`, context);
 				if (integrityBefore) {
 					const changes = compareIntegrity(integrityBefore, await live(takeIntegrity(cwd, integrityExec, { docPath, previous: integrityBefore })));
-					if (changes.length > 0) return stop(runtime, context, state, integrityReason("verifier", changes), at("verify", state));
+					if (changes.length > 0) return stop(runtime, context, state, integrityReason("verifier", changes), at("verify", state), "integrity");
 				}
 				const before = await runtime.memo<string>(`verify.before.${round}`, context);
 				if (before !== undefined && before !== (await live(worktreeFingerprint(cwd)))) {
-					return stop(runtime, context, state, "the verify run changed the worktree (HEAD or files); it must be read-only", at("verify", state));
+					return stop(runtime, context, state, "the verify run changed the worktree (HEAD or files); it must be read-only", at("verify", state), "integrity");
 				}
 				const verdict = verdictOf(await runtime.snapshot(VerdictDoc, conversationId as never, context));
 				if (!verdict) {
 					const settled = await runtime.readSignal(SubmissionSettled, key, context);
 					const why = settled && "value" in settled && settled.value.status === "unanswered" ? settled.value.reason : "it did not call the verdict tool";
-					return stop(runtime, context, state, `the verify run ended without a verdict (${why})`, at("verify", state));
+					return stop(runtime, context, state, `the verify run ended without a verdict (${why})`, at("verify", state), "no-verdict");
 				}
 				if (verdict.blockers.length === 0) {
 					logLine(docPath, dateOf(runtime), `verify round ${round}: clean (${verdict.advisories.length} advisories)`);
@@ -556,10 +566,10 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 				const fresh = state.ticketId === undefined;
 				if (fresh && state.budget >= MAX_FIX_ATTEMPTS) {
 					const first = state.failure.split("\n")[0];
-					return stop(runtime, context, state, `${MAX_FIX_ATTEMPTS} fix attempts used; the last failure: ${trimmed(first)}`, at(retryPhase(state.origin), state));
+					return stop(runtime, context, state, `${MAX_FIX_ATTEMPTS} fix attempts used; the last failure: ${trimmed(first)}`, at(retryPhase(state.origin), state), "fix-budget-used");
 				}
 				const suite = resolveCommand({ cwd, settings });
-				if ("error" in suite) return stop(runtime, context, state, `no test command to prove a fix with: ${trimmed(suite.error)}`, at(retryPhase(state.origin), state));
+				if ("error" in suite) return stop(runtime, context, state, `no test command to prove a fix with: ${trimmed(suite.error)}`, at(retryPhase(state.origin), state), "missing-command");
 				// The cost cap, before the fix ticket spends anything (and before the fix budget is charged: a stop at the cap uses none of it).
 				const capped = await capReached(runtime, context, task.input);
 				if (capped) return capStop(runtime, context, state, capped, at(retryPhase(state.origin), state));
@@ -601,7 +611,7 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 				// check (the fix's own done check never ran), then verify, push, and CI as usual.
 				if (outcome.status === "completed" && "integrity" in outcome.result) {
 					const carry = without(carryOf(state), "decision");
-					return stop(runtime, context, carry, `${ticketId}: ${integrityReason("worker", outcome.result.integrity)}`, at("check", carry));
+					return stop(runtime, context, carry, `${ticketId}: ${integrityReason("worker", outcome.result.integrity)}`, at("check", carry), "integrity");
 				}
 
 				// The loop's spend was at its cap before the fix worker's attempt (a cap lowered meanwhile): stop like the fix phase does; `resume --cap` goes on.
@@ -616,7 +626,7 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 					const round = (state.rounds[ticketId] ?? 0) + 1;
 					const key = decisionKey(ticketId, round);
 					const until = await runtime.memo<number>(`until.${key}`, runtime.now() + DECISION_DEADLINE_MS, context);
-					logLine(docPath, dateOf(runtime), `${ticketId} blocked: needs you: decision: ${oneLine(asked.question)} (answer: ${answerCommand(docPath, ticketId)})`);
+					logLine(docPath, dateOf(runtime), `${ticketId} blocked: needs you: decision: ${oneLine(asked.question)} (answer: ${answerCommand(docPath, ticketId)})${outcomeTag("decision")}`);
 					const open: OpenDecision = { ...asked, ticketId, key, round, until };
 					return runtime.commit(
 						() => ({
@@ -629,7 +639,7 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 					);
 				}
 				if (outcome.status === "completed") {
-					logLine(docPath, dateOf(runtime), `${ticketId} done ${short("commit" in outcome.result ? outcome.result.commit : "")} (fix for ${origin === "ci" ? "CI" : origin === "verify" ? "verify blockers" : "the final check"})`);
+					logLine(docPath, dateOf(runtime), `${ticketId} done ${short("commit" in outcome.result ? outcome.result.commit : "")} (fix for ${origin === "ci" ? "CI" : origin === "verify" ? "verify blockers" : "the final check"})${outcomeTag("ticket-done")}`);
 					const carry = without(carryOf(state), "decision");
 					// A fix for CI is pushed; the final check's and verify's go on to verify again (the fix's own done check was the suite).
 					return go(runtime, context, origin === "ci" ? at("push", carry) : at("verify", carry));
@@ -651,7 +661,7 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 					logLine(task.input.docPath, dateOf(runtime), `${ticketId} answered: ${oneLine(answer.value.choice)}`);
 					return go(runtime, context, { phase: "fix", origin, failure: state.failure, ticketId, answered, ...carry });
 				}
-				if (answer) return stop(runtime, context, carry, `no answer to ${ticketId}'s decision within 24 h`, at(retryPhase(origin), carry));
+				if (answer) return stop(runtime, context, carry, `no answer to ${ticketId}'s decision within 24 h`, at(retryPhase(origin), carry), "decision-expired");
 				// Woken by neither: sleep on.
 				await runtime.commit(() => ({ status: "sleeping", signals: [ANSWER.key(decision.key)], until: decision.until, checkpoint: { ...state, decision } }), context);
 			}),
@@ -661,13 +671,13 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 				const state = task.state.checkpoint;
 				const { cwd } = task.input;
 				const head = await live(gitOut(deps, cwd, "rev-parse", "HEAD"));
-				if (!head) return stop(runtime, context, state, "git cannot read HEAD", at("push", state));
+				if (!head) return stop(runtime, context, state, "git cannot read HEAD", at("push", state), "environment");
 				const remote = await live(deps.exec("git", ["ls-remote", "origin", `refs/heads/${state.branch}`], { cwd, timeout: GIT_TIMEOUT }));
-				if (remote.code !== 0) return stop(runtime, context, state, `cannot read origin: ${trimmed(remote.stderr)}`, at("push", state));
+				if (remote.code !== 0) return stop(runtime, context, state, `cannot read origin: ${trimmed(remote.stderr)}`, at("push", state), "environment");
 				if (remote.stdout.trim().split(/\s+/)[0] !== head) {
 					// No hook of the repository runs for the runner's push (its config is the agent's to edit), whatever the global config says.
 					const pushed = await live(deps.exec("git", ["-c", "core.hooksPath=/dev/null", "push", "--no-verify", "-u", "origin", `HEAD:${state.branch}`], { cwd, timeout: GIT_TIMEOUT }));
-					if (pushed.code !== 0) return stop(runtime, context, state, `git push was refused or failed: ${trimmed(pushed.stderr || pushed.stdout)}`, at("push", state));
+					if (pushed.code !== 0) return stop(runtime, context, state, `git push was refused or failed: ${trimmed(pushed.stderr || pushed.stdout)}`, at("push", state), "push-refused");
 				}
 				await go(runtime, context, at("open", carryOf(state, { sha: head })));
 			}),
@@ -678,32 +688,32 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 				const { cwd, docPath } = task.input;
 				if (state.pr) return go(runtime, context, at("wait-ci", state));
 				const found = await live(lookupPr(deps.exec, cwd));
-				if (found.status === "unavailable") return stop(runtime, context, state, "cannot read the pull request: gh is missing, not logged in, or offline", at("open", state));
+				if (found.status === "unavailable") return stop(runtime, context, state, "cannot read the pull request: gh is missing, not logged in, or offline", at("open", state), "missing-command");
 				let pr = found.status === "found" ? found.pr : undefined;
-				if (pr && pr.state.toUpperCase() === "CLOSED") return stop(runtime, context, state, `PR #${pr.number} for ${state.branch} is closed`, at("open", state));
+				if (pr && pr.state.toUpperCase() === "CLOSED") return stop(runtime, context, state, `PR #${pr.number} for ${state.branch} is closed`, at("open", state), "pr-closed");
 				// R4-003: a merged PR of this branch name ends the loop only when it is the PR of the commit pushed now; an older one (a reused branch name) is not ours.
 				if (pr && pr.state.toUpperCase() === "MERGED") {
 					const view = await live(readLive(deps, cwd, pr.number));
-					if ("error" in view || view.head !== state.sha) return stop(runtime, context, state, `an older PR #${pr.number} for this branch is merged; open a new branch`, at("open", state));
+					if ("error" in view || view.head !== state.sha) return stop(runtime, context, state, `an older PR #${pr.number} for this branch is merged; open a new branch`, at("open", state), "environment");
 				}
 				let how = "found";
 				if (!pr) {
 					const base = (await live(readBranchFacts(asExec(deps), cwd))).defaultBranch;
-					if (!base) return stop(runtime, context, state, "cannot determine the default branch (see `git remote set-head origin <branch>`)", at("open", state));
-					if ((await live(commitsAhead(deps, cwd, base))) === 0) return stop(runtime, context, state, `${state.branch} has no commits ahead of ${base}: there is nothing to open a PR for`, at("open", state));
+					if (!base) return stop(runtime, context, state, "cannot determine the default branch (see `git remote set-head origin <branch>`)", at("open", state), "environment");
+					if ((await live(commitsAhead(deps, cwd, base))) === 0) return stop(runtime, context, state, `${state.branch} has no commits ahead of ${base}: there is nothing to open a PR for`, at("open", state), "environment");
 					const text = readFileSync(docPath, "utf8");
 					const risk = await live(branchRisk(asExec(deps), cwd, riskMapFor(settings)));
 					const body = prBody(text, risk ? { tier: risk.tier, categories: Object.keys(risk.categories) } : undefined);
 					const created = await live(
 						withTempFile(body, (file) => deps.exec("gh", ["pr", "create", "--base", base, "--head", state.branch, "--title", prTitle(state.branch, text), "--body-file", file], { cwd, timeout: GH_TIMEOUT })),
 					);
-					if (created.code !== 0) return stop(runtime, context, state, `gh pr create failed: ${trimmed(created.stderr || created.stdout)}`, at("open", state));
+					if (created.code !== 0) return stop(runtime, context, state, `gh pr create failed: ${trimmed(created.stderr || created.stdout)}`, at("open", state), "environment");
 					const after = await live(lookupPr(deps.exec, cwd));
 					pr = after.status === "found" ? after.pr : undefined;
 					if (!pr) {
 						const url = created.stdout.trim().split("\n").at(-1) ?? "";
 						const number = Number(/\/pull\/(\d+)/.exec(url)?.[1]);
-						if (!number) return stop(runtime, context, state, "gh pr create answered, but the PR cannot be read back", at("open", state));
+						if (!number) return stop(runtime, context, state, "gh pr create answered, but the PR cannot be read back", at("open", state), "environment");
 						pr = { number, url } as never;
 					}
 					how = "opened";
@@ -732,12 +742,12 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 				const { cwd } = task.input;
 				const pr = state.pr!;
 				const until = await runtime.memo<number>(`ci.until.${state.waits}`, context);
-				if (until !== undefined && runtime.now() >= until) return stop(runtime, context, state, "CI did not finish within 24 h", at("wait-ci", state));
+				if (until !== undefined && runtime.now() >= until) return stop(runtime, context, state, "CI did not finish within 24 h", at("wait-ci", state), "ci-expired");
 				const view = await live(readLive(deps, cwd, pr.number));
 				// A failed read is transient (the 24 h deadline ends a persistent one): read again after a nap.
 				if ("error" in view) return go(runtime, context, { phase: "nap", ...carryOf(state) });
 				if (view.state === "MERGED") return merged(runtime, context, state, task.input);
-				if (view.state === "CLOSED") return stop(runtime, context, state, `PR #${pr.number} was closed`, at("wait-ci", state));
+				if (view.state === "CLOSED") return stop(runtime, context, state, `PR #${pr.number} was closed`, at("wait-ci", state), "pr-closed");
 				// A result for another head (an older push, or one that has not arrived yet) says nothing about this one.
 				if (view.head !== state.sha) return go(runtime, context, { phase: "nap", ...carryOf(state) });
 				if (view.checks.failing > 0) return toFix(runtime, context, state, "ci", await live(ciFailure(deps, cwd, state.sha, view.rollup)));
@@ -773,12 +783,12 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 					const until = await runtime.memo<number>(`until.${state.key}`, runtime.now() + MERGE_DEADLINE_MS, context);
 					return runtime.commit(() => ({ status: "sleeping", signals: [MERGE.key(state.key)], until, checkpoint: { ...state } }), context);
 				}
-				if ("expired" in approval) return stop(runtime, context, state, "merge approval expired", at("ready", state));
+				if ("expired" in approval) return stop(runtime, context, state, "merge approval expired", at("ready", state), "merge-expired");
 
 				const view = await live(readLive(deps, cwd, pr.number));
-				if ("error" in view) return stop(runtime, context, state, `cannot read PR #${pr.number}: ${view.error}`, at("ready", state));
+				if ("error" in view) return stop(runtime, context, state, `cannot read PR #${pr.number}: ${view.error}`, at("ready", state), "environment");
 				if (view.state === "MERGED") return merged(runtime, context, state, task.input);
-				if (view.state === "CLOSED") return stop(runtime, context, state, `PR #${pr.number} was closed`, at("wait-ci", state));
+				if (view.state === "CLOSED") return stop(runtime, context, state, `PR #${pr.number} was closed`, at("wait-ci", state), "pr-closed");
 				const why = view.isDraft ? "it is a draft" : view.head !== state.sha ? `its head moved to ${short(view.head)} (pushed ${short(state.sha)})` : view.checks.failing > 0 ? "a check is failing" : view.checks.pending > 0 ? "checks are pending" : undefined;
 				if (why) {
 					logLine(docPath, dateOf(runtime), `PR #${pr.number} not merged: ${why}; waiting for CI again`);
@@ -788,9 +798,9 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 				// the suite, the push, CI, and a new approval follow. The test is containment, not "moved since the final check": a base that moved before
 				// the check (recorded then, absent from the branch) or a loop from before this version (no recorded base) needs the sync just the same.
 				const base = await live(readBase(deps, cwd));
-				if ("error" in base) return stop(runtime, context, state, `cannot read the base branch before the merge: ${base.error}`, at("ready", state));
+				if ("error" in base) return stop(runtime, context, state, `cannot read the base branch before the merge: ${base.error}`, at("ready", state), "environment");
 				const has = await live(contains(deps, cwd, state.sha, base.sha));
-				if (has === undefined) return stop(runtime, context, state, `git cannot tell whether ${short(state.sha)} contains origin/${base.branch}`, at("ready", state));
+				if (has === undefined) return stop(runtime, context, state, `git cannot tell whether ${short(state.sha)} contains origin/${base.branch}`, at("ready", state), "environment");
 				if (!has) {
 					logLine(docPath, dateOf(runtime), `base moved ${state.base && state.base !== base.sha ? short(state.base) : "before the check"}..${short(base.sha)}; syncing before merge`);
 					return go(runtime, context, { phase: "sync", target: base.sha, ...carryOf(state) });
@@ -801,7 +811,7 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 					// A merge that went through but could not answer is not a failure: look again before stopping.
 					const after = await live(readLive(deps, cwd, pr.number));
 					if (!("error" in after) && after.state === "MERGED") return merged(runtime, context, state, task.input);
-					return stop(runtime, context, state, `gh pr merge failed: ${trimmed(result.stderr || result.stdout)}`, at("ready", state));
+					return stop(runtime, context, state, `gh pr merge failed: ${trimmed(result.stderr || result.stdout)}`, at("ready", state), "environment");
 				}
 				await merged(runtime, context, state, task.input);
 			}),
@@ -817,16 +827,16 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 				// Every git call here runs without the repository's hooks and fsmonitor: `git diff` refreshes the index, which would run a configured fsmonitor.
 				const git = (...args: string[]) => live(gitOut(deps, cwd, ...NO_HOOKS, ...args));
 				const stuck = "git merge --abort failed: the worktree is mid-merge; run `git merge --abort` in it, then resume";
-				if ((await git("rev-parse", "-q", "--verify", "MERGE_HEAD")) && !(await abort())) return stop(runtime, context, carry, stuck, at("check", carry));
+				if ((await git("rev-parse", "-q", "--verify", "MERGE_HEAD")) && !(await abort())) return stop(runtime, context, carry, stuck, at("check", carry), "sync-conflict");
 				const head = await git("rev-parse", "HEAD");
 				if (head && (await live(contains(deps, cwd, head, state.target)))) return go(runtime, context, at("check", carry));
 				const merged = await live(deps.exec("git", [...NO_HOOKS, "merge", "--no-edit", state.target], { cwd, timeout: GIT_TIMEOUT }));
 				if (merged.code === 0) return go(runtime, context, at("check", carry));
 				const conflicts = (await git("diff", "--name-only", "--diff-filter=U")) ?? "";
-				if ((await git("rev-parse", "-q", "--verify", "MERGE_HEAD")) && !(await abort())) return stop(runtime, context, carry, stuck, at("check", carry));
+				if ((await git("rev-parse", "-q", "--verify", "MERGE_HEAD")) && !(await abort())) return stop(runtime, context, carry, stuck, at("check", carry), "sync-conflict");
 				const files = conflicts.split("\n").filter(Boolean);
 				const reason = files.length > 0 ? `base moved and the merge conflicts: ${files.join(", ")}` : `base moved and git merge failed: ${trimmed(merged.stderr || merged.stdout)}`;
-				await stop(runtime, context, carry, reason, at("check", carry));
+				await stop(runtime, context, carry, reason, at("check", carry), "sync-conflict");
 			}),
 
 			// needs-you: one PR comment (when a PR exists), one Log line, then park on `resume`. Both are once per stop.
@@ -840,10 +850,15 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 					const resume = state.cost ? `brigadev-runner resume ${docPath} --cap <dollars>` : `brigadev-runner resume ${docPath}`;
 					warn = await postComment(live, runtime, task.input, state.pr.number, `Needs you: ${state.reason}\n\nWhen it is sorted out, run \`${resume}\`: the runner continues where it stopped.`);
 				}
-				logLine(docPath, dateOf(runtime), `PR loop needs you (${n}): ${state.reason}`);
+				const outcome = prOutcome(state);
+				logLine(docPath, dateOf(runtime), `PR loop needs you (${n}): ${state.reason}${outcome ? tagOf(outcome) : ""}`);
 				const key = resumeKey(n);
 				await runtime.commit(
-					() => ({ status: "sleeping", signals: [RESUME.key(key)], checkpoint: { phase: "resume", reason: state.reason, key, next: { ...state.next, stops: n }, ...(state.cost ? { cost: true as const } : {}), ...carryOf(state, { stops: n, warn }) } }),
+					() => ({
+						status: "sleeping",
+						signals: [RESUME.key(key)],
+						checkpoint: { phase: "resume", reason: state.reason, key, next: { ...state.next, stops: n }, ...(state.cost ? { cost: true as const } : {}), ...(outcome ? { outcome } : {}), ...carryOf(state, { stops: n, warn }) },
+					}),
 					context,
 				);
 			}),

@@ -156,7 +156,7 @@ describe("brigadev-runner status / answer / pause / resume", () => {
 		runner = undefined;
 
 		const status = await cli(["status", ws.docPath]);
-		assert.match(status.stdout, /^loop: paused: two consecutive tickets failed: T1, T2$/m);
+		assert.match(status.stdout, /^loop: paused: two consecutive tickets failed: T1, T2 \[outcome: flawed\]$/m);
 
 		const pause = await cli(["pause", ws.docPath]);
 		assert.equal(pause.code, 1, "already paused");

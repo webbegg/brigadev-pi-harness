@@ -145,7 +145,7 @@ describe("happy path (A2)", () => {
 		assert.equal(gh.pushes().length, 1);
 		assert.equal(gh.creates().length, 1);
 		assert.ok(logLines().some((line) => /PR #1 opened https:\/\/github\.com\/acme\/repo\/pull\/1$/.test(line)));
-		assert.ok(logLines().some((line) => /PR #1 merged [0-9a-f]{7} https:\/\/github\.com\/acme\/repo\/pull\/1$/.test(line)));
+		assert.ok(logLines().some((line) => /PR #1 merged [0-9a-f]{7} https:\/\/github\.com\/acme\/repo\/pull\/1 \[outcome: success\]$/.test(line)));
 		const done = await runner!.status(id);
 		assert.deepEqual([done.state, done.merged?.number], ["done", 1]);
 	});
@@ -220,7 +220,7 @@ describe("CI failure → fix → push again (A3)", () => {
 		assert.equal(gh.pushes().length, 4);
 		assert.match(stopped.reason ?? "", /3 fix attempts used; the last failure: CI failed on/);
 		assert.deepEqual(gh.comments.map((c) => c.body.split("\n")[0]), [`Needs you: ${stopped.reason}`], "one comment");
-		assert.ok(logLines().some((line) => /PR loop needs you \(1\): 3 fix attempts used/.test(line)));
+		assert.ok(logLines().some((line) => /PR loop needs you \(1\): 3 fix attempts used.* \[outcome: flawed\]$/.test(line)));
 		const status = await statusText(runner!, ws.docPath);
 		assert.match(status.text, /pr: needs-you/);
 		assert.match(status.text, /resume: brigadev-runner resume /);
@@ -474,7 +474,8 @@ describe("the merge gate (A5)", () => {
 		assert.equal(git(ws.repo, "status", "--porcelain"), "", "the merge was aborted");
 		assert.throws(() => git(ws.repo, "rev-parse", "-q", "--verify", "MERGE_HEAD"));
 		assert.match(gh.comments.at(-1)!.body, /^Needs you: base moved and the merge conflicts: app\.js/);
-		assert.ok(logLines().some((line) => /PR loop needs you \(1\): base moved and the merge conflicts: app\.js/.test(line)));
+		assert.ok(logLines().some((line) => /PR loop needs you \(1\): base moved and the merge conflicts: app\.js \[outcome: blocked\]$/.test(line)));
+		assert.equal(stopped.outcome, "blocked");
 	});
 
 	it("an approval that does not come in 24 h stops with `merge approval expired`; resume asks again with a new key", async () => {
@@ -483,6 +484,8 @@ describe("the merge gate (A5)", () => {
 		clock.advance(24 * 60 * 60 * 1000 + 1000);
 		const stopped = await atStop(id);
 		assert.equal(stopped.reason, "merge approval expired");
+		assert.equal(stopped.outcome, "manual");
+		assert.ok(logLines().some((line) => /PR loop needs you \(1\): merge approval expired \[outcome: manual\]$/.test(line)));
 		assert.equal(gh.merges().length, 0);
 		assert.equal(gh.comments.length, 2, "the merge-ready comment, then the needs-you one");
 		assert.match(gh.comments[1].body, /^Needs you: merge approval expired/);

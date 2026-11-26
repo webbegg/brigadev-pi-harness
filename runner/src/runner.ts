@@ -18,7 +18,8 @@ import { DEFAULT_CAP, LedgerDoc, setCap, validCap } from "./cost.ts";
 import { LoopStartedDifferently } from "./errors.ts";
 import { ReapingExecutionEnv, verifyReaping } from "./reaping-env.ts";
 import { guardExtension } from "./guard.ts";
-import { PR_TASK, prPhaseLabel, type PrDeps, type PrState } from "./pr.ts";
+import { PR_TASK, prOutcome, prPhaseLabel, type PrDeps, type PrState } from "./pr.ts";
+import { pauseOutcome, type Outcome } from "./outcome.ts";
 import { RunsCache } from "./runs-cache.ts";
 import { decisionKey, deliver } from "./signals.ts";
 import { createTasks, defaultDeps, LOOP_TASK, TICKET_TASK, type LoopInput, type PauseKind, type LoopResult, type LoopState, type OpenDecision, type TicketDeps, type TicketInput, type TicketResult, type TicketState } from "./tasks.ts";
@@ -77,6 +78,8 @@ export interface PrStatus {
 	sha?: string;
 	/** Why it stopped (phase needs-you). */
 	reason?: string;
+	/** The category of the stop (S12: src/outcome.ts); a merge approval waiting is `manual`. */
+	outcome?: Outcome;
 	/** The open decision of a fix ticket, answered with `answer` like a ticket's. */
 	decisions: OpenDecision[];
 	lastKeys: Record<string, string>;
@@ -126,6 +129,8 @@ export interface LoopStatus {
 	reason?: string;
 	/** Why it is paused: `cost` is the cost cap (only `resume --cap` lifts it). */
 	kind?: PauseKind;
+	/** The category of the pause (S12: src/outcome.ts). */
+	outcome?: Outcome;
 	/** What the loop's conversations cost so far (`pi.usage`, failed attempts included) and its cap, in dollars. */
 	cost?: { spent: number; cap: number };
 	/** The ticket IDs a stalled loop waits on. */
@@ -260,6 +265,7 @@ export async function openRunner(options: RunnerOptions): Promise<Runner> {
 			...(state.sha ? { sha: state.sha } : {}),
 			...(state.phase === "stop" || state.phase === "resume" ? { reason: state.reason } : {}),
 			...((state.phase === "stop" || state.phase === "resume") && state.cost === true ? { costCap: true } : {}),
+			...(prOutcome(state) ? { outcome: prOutcome(state) } : {}),
 			decisions: state.decision ? [state.decision] : [],
 			lastKeys: Object.fromEntries(Object.entries(state.rounds ?? {}).map(([id, round]) => [id, decisionKey(id, round)])),
 			...(state.phase === "resume" ? { resumeKey: state.key } : {}),
@@ -441,7 +447,7 @@ export async function openRunner(options: RunnerOptions): Promise<Runner> {
 				lastKeys: Object.fromEntries(Object.entries(working.rounds ?? {}).map(([id, round]) => [id, decisionKey(id, round)])),
 				epoch: working.epoch ?? 0,
 			};
-			if (checkpoint.phase === "resume") return { ...base, ...carried, state: "paused", reason: checkpoint.reason, kind: checkpoint.kind, resumeKey: checkpoint.key };
+			if (checkpoint.phase === "resume") return { ...base, ...carried, state: "paused", reason: checkpoint.reason, kind: checkpoint.kind, outcome: pauseOutcome(checkpoint.kind), resumeKey: checkpoint.key };
 			const pr = checkpoint.phase === "pr-record" ? await prStatusOf(checkpoint.childId as TaskId) : undefined;
 			return { ...base, ...carried, ...(pr ? { pr } : {}), state: record.state.status === "sleeping" ? "sleeping" : "running" };
 		},
