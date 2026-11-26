@@ -41,6 +41,9 @@ export interface FakePr {
 	isDraft: boolean;
 	/** The head commit the PR shows, when it is not the remote branch's (an older PR of a reused branch name). */
 	headSha?: string;
+	/** A merged PR's merge commit (`mergeCommit.oid`), and its commits (`commits`), for the backport. */
+	mergeCommit?: string;
+	commits?: Array<{ oid: string; messageHeadline: string }>;
 }
 
 /** `gh` as the PR loop calls it: `pr view|create|comment|merge`, `run view --log-failed`; every call is recorded. git passes through to the real one. */
@@ -105,6 +108,10 @@ export class FakeGh {
 			reviewDecision: "",
 			headRefOid: sha,
 			statusCheckRollup: this.checks(sha),
+			mergeCommit: pr.mergeCommit ? { oid: pr.mergeCommit } : null,
+			headRefName: pr.head,
+			baseRefName: pr.base,
+			commits: pr.commits ?? [],
 		};
 		return JSON.stringify(Object.fromEntries(fields.map((field) => [field, all[field]])));
 	}
@@ -116,7 +123,9 @@ export class FakeGh {
 		const fail = (stderr: string) => ({ stdout: "", stderr, code: 1 });
 		const numbered = /^\d+$/.test(rest[0] ?? "") ? this.prs.find((pr) => pr.number === Number(rest[0])) : undefined;
 		if (group === "pr" && verb === "view") {
-			const branch = git(cwd, "symbolic-ref", "--short", "HEAD");
+			// `gh pr view <n>`, `gh pr view <branch>` (the newest PR of that head branch, in any state), or the PR of the checked-out branch.
+			const named = rest[0] !== undefined && !rest[0].startsWith("-") && !/^\d+$/.test(rest[0]) ? rest[0] : undefined;
+			const branch = named ?? git(cwd, "symbolic-ref", "--short", "HEAD");
 			const pr = /^\d+$/.test(rest[0] ?? "") ? numbered : [...this.prs].reverse().find((candidate) => candidate.head === branch);
 			if (!pr) return fail(`no pull requests found for branch "${branch}"`);
 			return ok(this.view(pr, flag("--json").split(",")));

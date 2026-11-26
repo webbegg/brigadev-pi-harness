@@ -269,8 +269,8 @@ export function makeWorker(scripts: Record<string, string | Step[] | ((run: numb
 	};
 	const step = (ctx: { messages: Array<{ role: string; content?: unknown; isError?: boolean }> }) => {
 		const user = ctx.messages.filter((m) => m.role === "user").map((m) => text(m.content)).join("\n");
-		// A ticket (`T3`), a PR loop fix ticket (`FIX-1`), or the PR loop's verify conversation (`VERIFY`).
-		const ticketId = /Implement ticket ((?:T|FIX-)\d+[A-Za-z0-9.]*)/.exec(user)?.[1] ?? (/Verify the changes of branch/.test(user) ? "VERIFY" : "?");
+		// A ticket (`T3`), a PR loop fix ticket (`FIX-1`), a backport's conflict ticket (`BP-1-release-2`), or the PR loop's verify conversation (`VERIFY`).
+		const ticketId = /Implement ticket ((?:T|FIX-)\d+[A-Za-z0-9.]*|BP-\d+-[A-Za-z0-9._-]+)/.exec(user)?.[1] ?? (/Verify the changes of branch/.test(user) ? "VERIFY" : "?");
 		const last = ctx.messages.at(-1);
 		if (last?.role === "toolResult") {
 			worker.results.push({ ticketId, text: text(last.content), isError: last.isError === true });

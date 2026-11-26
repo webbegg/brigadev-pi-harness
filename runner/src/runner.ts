@@ -53,6 +53,12 @@ export interface RunnerOptions {
 	env?: NodeJS.ProcessEnv;
 }
 
+/** How a ticket task outside a loop ended (`runTicket`). */
+export type TicketOutcome =
+	| { status: "completed"; result: TicketResult }
+	| { status: "failed"; error: { message: string; detail?: unknown } }
+	| { status: "aborted" | "orphaned" | "faulted"; reason?: string; error?: { message: string } };
+
 export type LoopOutcome =
 	| { status: "completed"; result: LoopResult }
 	| { status: "failed"; error: { message: string; detail?: unknown } }
@@ -172,6 +178,11 @@ export interface Runner {
 	 * in the same commit when (and only when) the signal is delivered.
 	 */
 	deliver<T>(taskId: TaskId, token: SignalToken<T>, key: string, value: T, options?: { cap?: { loop: TaskId; dollars: number } }): Promise<SignalResult>;
+	/**
+	 * Run one `brigadev.ticket` outside a loop (S16: a backport's conflict worker) in this runner's worktree, with its model, and wait for it. A live ticket task for the same
+	 * ticket and worktree (a run that was interrupted) is waited for instead of starting a second. No loop: no cost cap (the run is bounded by `runner.maxTurns`). Enables scheduling.
+	 */
+	runTicket(input: Omit<TicketInput, "model" | "cwd">): Promise<TicketOutcome>;
 	close(): Promise<void>;
 }
 
@@ -479,6 +490,21 @@ export async function openRunner(options: RunnerOptions): Promise<Runner> {
 			for (const [id, run] of loop.final) if (id <= loop.mark && Number(latest.get(run.ticketId)?.taskId) !== id) loop.final.delete(id);
 			runsCache.settle(loop);
 			return [...latest.values()];
+		},
+		async runTicket(ticketInput) {
+			const input: TicketInput = { ...ticketInput, cwd, model: options.model };
+			let id: TaskId<TicketResult> | undefined;
+			let cursor: Awaited<ReturnType<Storage["scanTasks"]>>["next"];
+			do {
+				const page = await options.storage.scanTasks({ kind: TICKET_TASK }, 100, cursor, context);
+				const found = page.items.find((record) => !isFinished(record) && (record.input as TicketInput).ticketId === input.ticketId && canonicalPath((record.input as TicketInput).cwd) === canonicalPath(cwd));
+				if (found) id = found.id as TaskId<TicketResult>;
+				cursor = page.next;
+			} while (cursor && id === undefined);
+			id ??= await root.commit((tx) => tx.createTask(ticket, input, { ownership: { kind: "conversation" } }), context);
+			harness.resume();
+			const settled = await harness.waitForTask(id, context);
+			return settled.state.outcome as TicketOutcome;
 		},
 		deliver: (taskId, token, key, value, deliverOptions) =>
 			deliver(harness, taskId, token, key, value, context, deliverOptions?.cap ? (tx) => setCap(tx, String(deliverOptions.cap!.loop), deliverOptions.cap!.dollars) : undefined),

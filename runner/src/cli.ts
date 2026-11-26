@@ -7,6 +7,8 @@
 //   answer <feature-doc> <T#> <1..n|text> [--approve]   answer a parked ticket decision (--approve also approves its command)
 //   pause <feature-doc>             pause at the next pick;  resume <feature-doc> [--cap <dollars>]   lift a pause (or a PR loop stop); a stop at the cost cap needs --cap
 //   merge <feature-doc>             approve the merge of the PR the PR loop opened (it re-checks the PR before merging)
+//   backport <pr number> --to <branch>[,<branch>...]   after a person merged the PR: one backport PR per target branch (cherry-pick -x, a worker for a
+//                                   conflict, the suite, push, gh pr create); never merges. Safe to rerun: see src/backport.ts
 // Exit codes: 0 loop done / signal delivered; 1 refused, failed, paused, stalled, parked, or a final signal answer (duplicate, closed, not_found);
 // 2 usage or an invalid answer.
 //
@@ -30,6 +32,7 @@ import { pathToFileURL } from "node:url";
 import { onFeatureBranch, readBranchFacts } from "../../lib/commit-branch.ts";
 import { canonicalPath } from "../../lib/paths.ts";
 import { repoDocsDir, repoName } from "../../lib/repo-docs.ts";
+import { backportCli } from "./backport.ts";
 import { serveBoard } from "./board.ts";
 import { hardenGitEnv } from "./contain.ts";
 import { dollars } from "./cost.ts";
@@ -57,6 +60,8 @@ const USAGE = [
 	"       brigadev-runner pause <feature-doc>",
 	"       brigadev-runner resume <feature-doc> [--cap <dollars>]",
 	"       brigadev-runner merge <feature-doc>",
+	"       brigadev-runner backport <pr number> --to <branch>[,<branch>...]",
+	"         opens one backport PR per target branch from the merged PR (never merges it); a target that stops comments on the original PR; safe to rerun",
 ].join("\n");
 
 export interface Io {
@@ -575,6 +580,7 @@ function multiplexerRefusal(found: { variable: string; name: string }): string {
 export async function main(args: string[], env: Env = process.env, io: Io = { out: console.log, err: console.error }, cwd = process.cwd(), terminal: Terminal = processTerminal()): Promise<number> {
 	const [command, ...rest] = args;
 	if (command === "status" || command === "answer" || command === "pause" || command === "resume" || command === "merge") return control(command, rest, env, io, cwd);
+	if (command === "backport") return backportCli(rest, { env, io, cwd, usage: USAGE, model: env.BRIGADEV_RUNNER_MODEL || DEFAULT_MODEL, acquireStore });
 
 	const parsed = parseStartArgs(rest);
 	const [docArg, ...extra] = parsed.positional;

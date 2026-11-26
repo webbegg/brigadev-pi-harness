@@ -38,6 +38,7 @@ brigadev-runner answer <feature-doc> <T#> <1..n|text> [--approve]  # answer a pa
 brigadev-runner pause  <feature-doc>                              # pause at the next pick
 brigadev-runner resume <feature-doc> [--cap <dollars>]            # lift a pause, or a PR loop stop (needs-you); a stop at the cost cap needs --cap
 brigadev-runner merge  <feature-doc>                              # approve the merge of the PR the PR loop opened
+brigadev-runner backport <pr number> --to <branch>[,<branch>...]  # after a person merged the PR: one backport PR per target (never merged by the runner)
 ```
 
 - `status` prints the loop state (`running`, `sleeping`, `paused: <reason>`, `done`, `stalled`, `failed`), every ticket's status from the doc, and each open decision with its numbered options, the `(recommended)` mark, the deadline, and the exact `brigadev-runner answer <doc> <T#> <1..n|text>` command. It opens the store read-only: nothing is recovered, written, or scheduled, and it creates nothing for a doc that was never started.
@@ -138,6 +139,23 @@ A PR merged by someone else ends the loop `merged` too. The loop's result is `{ 
 
 **What the runner publishes is redacted** (`src/redact.ts`): every PR comment, `## Log` line, and ticket note has credentials in URLs (`https://user:tok@host` becomes `https://***@host`), token-looking strings (`ghp_…`, `github_pat_…`, `sk-ant-…`, 32 or more hex or base64 characters), and the home directory (`~`) removed, because they quote git and gh stderr, suite output, and the local doc path.
 
+
+## Backports (S16)
+
+`brigadev-runner backport <pr number> --to <branch>[,<branch>...]` is the step after a person merges: it opens one backport PR per target branch (a release branch) and never merges one. The targets come from the flag only (there is no config key); `--to` may be given more than once, and a name that starts with `-` or is not a branch name is a usage error (exit 2). Run it from any checkout of the repository.
+
+1. **The original PR**: `gh pr view <n> --json state,mergeCommit,title,number,url,headRefName,baseRefName`. Anything but `MERGED` is refused, exit 2, before anything is created. Its base branch is fetched so the merge commit is local.
+2. Per target, **its PR first**: `gh pr view backport/<n>-to-<target>`; when one exists (a rerun, or a crash after `gh pr create`), the target is done (`<target>: already opened <url>`).
+3. **The worktree**: `git fetch origin +refs/heads/<target>:refs/remotes/origin/<target>`, then `git worktree add --no-track -b backport/<n>-to-<target> ../<repo>-backport-<n>-to-<target> origin/<target>` beside the main checkout (not in the harness documents: the worker cannot write there). An existing worktree on that branch is reused; one on another branch stops the target.
+4. **The cherry-pick**, unless the branch is already ahead of `origin/<target>` (an earlier run made it): `git cherry-pick -x -m 1 <merge commit>` when the merge commit has two parents; otherwise the PR's commits when it was rebase-merged (the last `k` commits ending at the reported commit, when their subjects are the PR's `k` commits'), else the one squash commit. Every git call of the runner here runs without the repository's hooks and fsmonitor.
+5. **A conflict**: one worker conversation, the ticket worker (`brigadev.ticket`, the worker's brief and guard, one attempt) with a synthetic ticket `BP-<n>-<target>`, "resolve the cherry-pick conflict of #<n> onto <target>", whose spec lists the conflicting files and says to keep the change's intent, run the suite, and commit (`git commit --no-edit` keeps the `(cherry picked from commit …)` line), and whose `done` is the suite command. It runs in a runner opened in the backport worktree, on a store of that target's own (`<docs>/backports/<n>-to-<target>.sqlite`), so an interrupted worker is found again on a rerun and no other loop's tasks run in this process. No loop, so no cost cap: the run is bounded by `runner.maxTurns`. A question from the worker is not parked (it stops the target). It needs `ANTHROPIC_API_KEY`; without it a conflict stops the target.
+6. **The full suite** in the worktree, as the PR loop's final check (contained environment, pinned settings).
+7. **Push**: `git -c core.hooksPath=/dev/null push --no-verify -u origin HEAD:refs/heads/backport/<n>-to-<target>`, never forced, skipped when `git ls-remote` already shows the commit.
+8. **The PR**: `gh pr create --base <target> --head backport/<n>-to-<target> --title "<original title> (backport to <target>)" --body-file <tmp>`; the body names the original PR and the cherry-picked commit. A person merges it.
+
+**Needs you.** A target that stops (a conflict the worker could not resolve, a failing suite, a refused push, a cherry-pick that fails without a conflict, ...) posts one comment on the **original** PR naming the target and the reason (redacted, as every comment the runner posts), prints `<target>: needs you: <reason>`, and the other targets go on; the exit code is then 1 (0 when every target's PR is open). The worktree is left as it is: sort it out there and run the same command again.
+
+**Safe to rerun, not durable.** `backport` is a one-shot command, not a durable task: each step looks at what is there before acting (the PR, the worktree, the branch ahead of its target, a cherry-pick still in progress, the pushed commit), so a rerun skips what is done and continues what is not, and never opens a second PR. Each target's outcome is written to `<docs>/backports/<n>-to-<target>.json` (status `opened` with the PR url, or `needs-you` with the reason). A second `backport` of the same target while one runs is refused for that target (its store's lock).
 
 ## The board (S6)
 
