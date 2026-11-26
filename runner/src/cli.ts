@@ -3,7 +3,8 @@
 //                                   validate the doc, then run its ticket list durably, then the PR loop (push, PR, CI, fixes, merge approval);
 //                                   `--no-pr` stops after the tickets. `--cap` sets the loop's cost cap (default $5, stored with the loop: see src/cost.ts). Returns when the loop ends or parks on a person. With `--web` it serves the loop board
 //                                   (the web UI) on 127.0.0.1 instead and stays up while the loop waits for a person, on a terminal only: see below
-//   status <feature-doc>            read-only: the loop's state, each ticket's status, open decisions with the exact answer command
+//   status [<feature-doc>]          read-only: the loop's state, each ticket's status, open decisions with the exact answer command;
+//                                   without a doc, the queue: every loop of the store (doc, phase, spend of cap, needs-you count, PR) and the backports
 //   answer <feature-doc> <T#> <1..n|text> [--approve]   answer a parked ticket decision (--approve also approves its command)
 //   pause <feature-doc>             pause at the next pick;  resume <feature-doc> [--cap <dollars>]   lift a pause (or a PR loop stop); a stop at the cost cap needs --cap
 //   merge <feature-doc>             approve the merge of the PR the PR loop opened (it re-checks the PR before merging)
@@ -40,6 +41,7 @@ import { answerDecision, mergeLoop, pauseLoop, resumeLoop, statusText, type Cont
 import { validateDoc } from "./doc.ts";
 import { nodeExec } from "./exec.ts";
 import { LoopStartedDifferently } from "./errors.ts";
+import { queueText, readQueue } from "./queue.ts";
 import type { Runner } from "./runner.ts";
 import { answerCommand, mergeCommand } from "./signals.ts";
 
@@ -55,7 +57,7 @@ const USAGE = [
 	"         --web serves the loop board on 127.0.0.1 (port: --port or BRIGADEV_WEB_PORT, default: any free port) and stays up while the loop waits for you;",
 	"         it needs stdin and stdout to be a terminal (the one-time link is printed there, a new one on Enter) and refuses inside tmux, screen or zellij",
 	"         unless --web-in-multiplexer, and in the foreground of that terminal (not with `&`)",
-	"       brigadev-runner status <feature-doc>",
+	"       brigadev-runner status [<feature-doc>]   (no doc: every loop in the store, and the backports)",
 	"       brigadev-runner answer <feature-doc> <T#> <1..n|text> [--approve]",
 	"       brigadev-runner pause <feature-doc>",
 	"       brigadev-runner resume <feature-doc> [--cap <dollars>]",
@@ -376,8 +378,27 @@ async function loadRunnerModules() {
 	return { createModels, openNodeSqliteStorage, openRunner };
 }
 
+/** `status` with no doc (S15): every loop of the store, with the backports, read-only; no store is an empty queue. */
+async function queueStatus(env: Env, io: Io, cwd: string): Promise<number> {
+	const storePath = storePathFor(cwd, env);
+	const docsDir = repoDocsDir(cwd, env);
+	if (!existsSync(storePath)) {
+		io.out(queueText(await readQueue(undefined, docsDir)));
+		return 0;
+	}
+	const { createModels, openNodeSqliteStorage, openRunner } = await loadRunnerModules();
+	const runner = await openRunner({ storage: await openNodeSqliteStorage(storePath), models: createModels(), cwd, model: { provider: "anthropic", modelId: env.BRIGADEV_RUNNER_MODEL || DEFAULT_MODEL }, readOnly: true });
+	try {
+		io.out(queueText(await readQueue(runner, docsDir)));
+		return 0;
+	} finally {
+		await runner.close();
+	}
+}
+
 /** `status`, `answer`, `pause`, `resume`, `merge`: no worker, no API key, no scheduling. */
 async function control(command: string, args: string[], env: Env, io: Io, cwd: string): Promise<number> {
+	if (command === "status" && args.length === 0) return queueStatus(env, io, cwd);
 	const approve = args.includes("--approve");
 	// `--cap` is a flag of `resume` only: an answer's words may contain it (as before the cap), and elsewhere it stays positional, a usage error.
 	const flagless = args.filter((arg) => arg !== "--approve");

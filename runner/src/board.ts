@@ -4,7 +4,8 @@
 //
 // Source of events: `runner.status()` (the loop and its PR loop), the doc's `## Tasks`, and `runner.ticketRuns()` (each ticket's latest worker run, with its recent tool
 // calls, from storage reads). It is read again when the task graph advances (debounced: the observer only schedules, it never awaits, as pi-durable requires) and on a
-// slow timer as a fallback, and only what changed is published. Everything that leaves goes through `mask` (lib/redact.ts and src/redact.ts, the stricter of the two
+// slow timer as a fallback, and only what changed is published. The queue (S15: every loop of the store, src/queue.ts, and the backport records) is read with it and
+// published as one `brigadev_queue` snapshot. Everything that leaves goes through `mask` (lib/redact.ts and src/redact.ts, the stricter of the two
 // shapes each): reasons, failure output, commands, worker text, and what a refusal says.
 //
 // An answer acts only on what the page showed (R1-001): each open prompt keeps the identity it was published with (the signal key it names, and for the merge the head commit
@@ -22,9 +23,11 @@ import { parseTicketList, type Ticket } from "../../lib/ticket-list.ts";
 import { createWebLog, type WebLog } from "../../lib/web-log.ts";
 import { webPage } from "../../lib/web-page.ts";
 import { ActionRefused, startWebServer, type WebServer } from "../../lib/web-server.ts";
+import { repoDocsDir } from "../../lib/repo-docs.ts";
 import { answerDecision, mergeLoop, pauseLoop, resumeLoop, type ControlResult } from "./control.ts";
 import { dollars } from "./cost.ts";
 import { nodeExec } from "./exec.ts";
+import { readQueue, type Queue } from "./queue.ts";
 import { redact as redactRunner } from "./redact.ts";
 import type { LoopResult, LoopStatus, Runner, TicketRun } from "./runner.ts";
 import type { OpenDecision } from "./tasks.ts";
@@ -87,6 +90,8 @@ export interface BoardView {
 	running: boolean;
 	agents: AgentState[];
 	prompts: Array<{ state: PromptState; target: Target }>;
+	/** S15: every loop of the store and the backports, read-only (`brigadev_queue`). */
+	queue: { scope: "queue" } & Queue;
 }
 
 export interface ViewInput {
@@ -98,6 +103,8 @@ export interface ViewInput {
 	status?: LoopStatus;
 	tickets: Ticket[];
 	runs: TicketRun[];
+	/** Every loop of the store (this one included) and the backports; absent: an empty queue. */
+	queue?: Queue;
 }
 
 const MAX_OUTPUT = 4_000;
@@ -329,6 +336,7 @@ export function viewOf(input: ViewInput): BoardView {
 		running,
 		agents,
 		prompts,
+		queue: { scope: "queue", loops: input.queue?.loops ?? [], backports: input.queue?.backports ?? [] },
 	};
 }
 
@@ -353,6 +361,8 @@ export interface BoardOptions {
 	pollMs?: number;
 	/** Watch the task graph (default true); false leaves the timer as the only trigger. */
 	observe?: boolean;
+	/** The repo's harness documents folder, where the backport records are (default: the runner worktree's). */
+	docsDir?: string;
 	/** The checked-out branch (default: `git symbolic-ref` in the runner's worktree, read at most every 10 s). */
 	readBranch?: () => Promise<string | null>;
 	now?: () => number;
@@ -375,6 +385,9 @@ export async function createBoard(options: BoardOptions): Promise<Board> {
 	const debounceMs = options.debounceMs ?? 300;
 	const pollMs = options.pollMs ?? 5_000;
 	const readBranch = options.readBranch ?? (() => readCurrentBranch(nodeExec, runner.cwd));
+	let docs = options.docsDir;
+	let lastQueue: Queue | undefined;
+	const docsDir = () => (docs ??= repoDocsDir(runner.cwd));
 
 	const published = new Map<string, string>();
 	/** Prompts last published open, by id, with the target they were published for (what an answer to them acts on); a prompt that leaves the view is closed from here. */
@@ -406,7 +419,14 @@ export async function createBoard(options: BoardOptions): Promise<Board> {
 		loopId ??= await runner.find(docPath);
 		const status = loopId === undefined ? undefined : await runner.status(loopId);
 		const runs = loopId === undefined ? [] : await runner.ticketRuns(loopId);
-		return viewOf({ project: basename(runner.cwd), branch: await currentBranch(), doc: basename(docPath), status, tickets, runs });
+		// The queue is a view of the other loops: one that cannot be read shows the last one, it never hides this loop's board.
+		let queue = lastQueue;
+		try {
+			queue = lastQueue = await readQueue(runner, docsDir());
+		} catch {
+			// The store is closing, or a record is mid-write: the next refresh reads it again.
+		}
+		return viewOf({ project: basename(runner.cwd), branch: await currentBranch(), doc: basename(docPath), status, tickets, runs, queue });
 	}
 
 	function publish(type: string, key: string, data: unknown): void {
@@ -439,6 +459,7 @@ export async function createBoard(options: BoardOptions): Promise<Board> {
 		});
 		publish("run", "run", { id: "run", running: view.running, at: runningAt.at });
 		publish("brigadev_todo", "todo", view.todo);
+		publish("brigadev_queue", "queue", view.queue);
 		for (const agent of view.agents) publish("brigadev_agent", agent.id, agent);
 
 		const current = new Set<string>();
@@ -598,7 +619,8 @@ export interface ServedBoard {
  */
 export async function serveBoard(runner: Runner, docPath: string, options: ServeOptions = {}): Promise<ServedBoard> {
 	const { port, ...boardOptions } = options;
-	const log = createWebLog();
+	// The queue is one snapshot, keyed by its scope like the todo list: a replay shows only the newest.
+	const log = createWebLog({ keyed: { brigadev_queue: "scope" } });
 	const board = await createBoard({ ...boardOptions, runner, docPath, log });
 	let server: WebServer;
 	try {

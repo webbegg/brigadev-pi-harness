@@ -199,7 +199,12 @@ describe("brigadev-runner status / answer / pause / resume", () => {
 		assert.equal((await cli(["answer", ws.docPath, "T1"])).code, 2, "choice missing");
 		assert.equal((await cli(["answer", ws.docPath])).code, 2);
 		assert.equal((await cli(["pause"])).code, 2);
-		assert.equal((await cli(["status"])).code, 2);
+		// S15: `status` with no doc is the queue, not a usage error; two docs still are.
+		const queue = await cli(["status"]);
+		assert.equal(queue.code, 0, queue.stderr);
+		assert.match(queue.stdout, /^queue: \d+ loops?\n/);
+		assert.ok(queue.stdout.includes(`  ${ws.docPath}  `), queue.stdout);
+		assert.equal((await cli(["status", ws.docPath, ws.docPath])).code, 2);
 		const missing = await cli(["resume", `${ws.docPath}.missing`]);
 		assert.equal(missing.code, 1);
 		assert.match(missing.stderr, /cannot read/);

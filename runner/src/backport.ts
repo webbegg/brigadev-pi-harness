@@ -8,7 +8,7 @@
 // A one-shot command, not a durable task: each step looks at what is already there first, so running it again continues where it stopped (the worktree, the
 // cherry-pick, a conflict still in progress, the pushed branch, the PR). What is durable is the worker's ticket task, in a store of the target's own
 // (`<docs>/backports/<n>-to-<target>.sqlite`), so an interrupted worker is found again and nothing else's tasks run in this process. The runner never merges a backport.
-// Each target's outcome is written to `<docs>/backports/<n>-to-<target>.json`.
+// Each target's outcome is written to `<docs>/backports/<n>-to-<target>.json`, which the queue reads (src/queue.ts: `status` with no doc, the board).
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";

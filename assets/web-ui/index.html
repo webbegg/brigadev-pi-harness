@@ -222,6 +222,7 @@ body.open .drawer { transform: none; }
 	<h1 id="title">brigadev</h1>
 	<span class="where" id="where"></span>
 	<span class="spacer"></span>
+	<button class="hbtn" id="open-queue" hidden title="Every loop in the runner's store">Queue<span class="n" id="n-queue"></span></button>
 	<button class="hbtn" id="open-tasks" hidden>Tasks<span class="n" id="n-tasks"></span></button>
 	<button class="hbtn" id="open-guard">Guard log<span class="n" id="n-guard"></span></button>
 	<button class="hbtn" id="open-convo">Conversation</button>
@@ -293,9 +294,10 @@ body.open .drawer { transform: none; }
 		session: null, phase: null, mode: null, running: false, runNo: 0, live: { active: false, text: "" },
 		fatal: "", timeline: new Map(), agents: new Map(), agentCol: new Map(), prompts: new Map(), promptCol: new Map(),
 		checks: [], todos: [], guard: [], work: new Map(), commits: new Map(), toolCol: new Map(),
+		queue: null, // the runner's queue: every loop of its store, and the backports
 	};
 	var pending = new Set(); // prompt/agent ids with an action in flight
-	var view = null; // the open drawer: { kind: "agent" | "check" | "convo" | "tasks" | "guard", id?, tab? }
+	var view = null; // the open drawer: { kind: "agent" | "check" | "convo" | "tasks" | "guard" | "queue", id?, tab? }
 
 	// ---- tiny DOM helpers: text only goes in through textContent, never innerHTML ----
 	function h(tag, props) {
@@ -488,6 +490,7 @@ body.open .drawer { transform: none; }
 			case "brigadev_check": state.checks.unshift(d); state.checks.length = Math.min(state.checks.length, 40); break;
 			case "brigadev_guard": state.guard.unshift(d); state.guard.length = Math.min(state.guard.length, 200); break;
 			case "brigadev_todo": state.todos = Array.isArray(d.todos) ? d.todos : []; break;
+			case "brigadev_queue": state.queue = { loops: Array.isArray(d.loops) ? d.loops : [], backports: Array.isArray(d.backports) ? d.backports : [] }; break;
 		}
 	}
 	function putTimeline(key, seq, kind, data) {
@@ -542,6 +545,9 @@ body.open .drawer { transform: none; }
 		$("open-tasks").hidden = !todos.length;
 		$("n-tasks").textContent = todos.length ? todos.filter(function (t) { return /^(done|completed)$/.test(t.status); }).length + "/" + todos.length : "";
 		$("n-guard").textContent = state.guard.length ? String(state.guard.length) : "";
+		var q = state.queue;
+		$("open-queue").hidden = !runner || !q || !(q.loops.length || q.backports.length);
+		$("n-queue").textContent = q ? String(q.loops.length) : "";
 	}
 
 	function drawNow() {
@@ -744,7 +750,7 @@ body.open .drawer { transform: none; }
 			$("d-title").textContent = "Conversation";
 			return;
 		}
-		var content = view.kind === "agent" ? agentDoc() : view.kind === "check" ? checkDoc() : view.kind === "tasks" ? tasksDoc() : guardDoc();
+		var content = view.kind === "agent" ? agentDoc() : view.kind === "check" ? checkDoc() : view.kind === "tasks" ? tasksDoc() : view.kind === "queue" ? queueDoc() : guardDoc();
 		if (!content) { closeView(); return; }
 		$("d-kind").textContent = content.kind;
 		$("d-title").textContent = content.title;
@@ -823,6 +829,30 @@ body.open .drawer { transform: none; }
 			},
 		};
 	}
+	/** The runner's queue: one compact row per loop (doc, phase, spend of cap, how many things need you, PR), its backports under it, then the other backports. Text only. */
+	function queueDoc() {
+		var q = state.queue || { loops: [], backports: [] };
+		function dollars(n) { return "$" + Number(n || 0).toFixed(2); }
+		function backportRow(b) {
+			return h("div", { class: "list-row" }, h("span", { class: "chip " + (b.status === "opened" ? "pass" : "fail"), text: b.status }),
+				h("span", { class: "txt" }, h("span", { class: "mono", text: "#" + b.number + " → " + b.target + "  " }), b.status === "opened" ? String(b.url || "") : String(b.reason || "")));
+		}
+		return {
+			kind: "queue · " + q.loops.length + " loops", title: "Queue", sig: [q],
+			build: function () {
+				if (!q.loops.length && !q.backports.length) return h("p", { class: "note", text: "No loops in the runner's store." });
+				var rows = [];
+				q.loops.forEach(function (l) {
+					rows.push(h("div", { class: "list-row" }, h("span", { class: "chip " + (l.needsYou ? "warn" : "info"), text: l.needsYou ? l.needsYou + " need you" : "ok" }),
+						h("span", { class: "txt" }, h("span", { class: "mono", text: String(l.docPath || "") }),
+							h("div", { class: "sub", text: [l.phase, l.cap != null ? "spend " + dollars(l.spent) + " of " + dollars(l.cap) : "", l.pr && l.pr.url ? l.pr.url : ""].filter(Boolean).join(" · ") }))));
+					(l.backports || []).forEach(function (b) { rows.push(backportRow(b)); });
+				});
+				if (q.backports.length) { rows.push(h("h3", { text: "Backports" })); q.backports.forEach(function (b) { rows.push(backportRow(b)); }); }
+				return h("div", null, rows);
+			},
+		};
+	}
 	function guardDoc() {
 		return {
 			kind: "guard · " + state.guard.length + " decisions", title: "Guard log", sig: [state.guard.length, state.guard[0] && state.guard[0].id],
@@ -895,6 +925,7 @@ body.open .drawer { transform: none; }
 	$("now").addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openView({ kind: "convo" }); } });
 	$("open-convo").addEventListener("click", function () { openView({ kind: "convo" }); });
 	$("open-tasks").addEventListener("click", function () { openView({ kind: "tasks" }); });
+	$("open-queue").addEventListener("click", function () { openView({ kind: "queue" }); });
 	$("open-guard").addEventListener("click", function () { openView({ kind: "guard" }); });
 
 	function sendText(mode) {

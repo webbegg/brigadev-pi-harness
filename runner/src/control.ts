@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import type { SignalResult } from "@earendil-works/pi-durable";
 import { parseTicketList } from "../../lib/ticket-list.ts";
 import { dollars, reached, validCap } from "./cost.ts";
-import type { Runner } from "./runner.ts";
+import type { LoopStatus, Runner } from "./runner.ts";
 import { ANSWER, MERGE, mergeCommand, PAUSE, pauseKey, RESUME, signalExit, signalLine } from "./signals.ts";
 
 export interface ControlResult {
@@ -167,28 +167,28 @@ export async function mergeLoop(runner: Runner, docPath: string, expect?: Expect
 	}
 }
 
+/** The loop's state as the `loop:` line of `status` says it (the queue shows it too). */
+export function loopState(status: LoopStatus): string {
+	switch (status.state) {
+		case "sleeping":
+			return `sleeping${status.decisions.length > 0 ? ` (waiting for ${status.decisions.length} decision${status.decisions.length === 1 ? "" : "s"})` : ""}`;
+		case "paused":
+			return `paused: ${status.reason}`;
+		case "stalled":
+			return `stalled (waiting: ${(status.waiting ?? []).join(", ")})`;
+		case "failed":
+			return `failed: ${status.reason}`;
+		default:
+			return `${status.state}${status.merged ? ` (merged ${status.merged.url})` : ""}`;
+	}
+}
+
 /** Read-only: the loop's state, every ticket's status from the doc, and each open decision with its options and the exact answer command. */
 export async function statusText(runner: Runner, docPath: string): Promise<ControlResult> {
 	const id = await runner.find(docPath);
 	if (id === undefined) return failure(`no runner state for ${docPath}; run \`brigadev-runner start ${docPath}\``);
 	const status = await runner.status(id);
-	const lines: string[] = [];
-	switch (status.state) {
-		case "sleeping":
-			lines.push(`loop: sleeping${status.decisions.length > 0 ? ` (waiting for ${status.decisions.length} decision${status.decisions.length === 1 ? "" : "s"})` : ""}`);
-			break;
-		case "paused":
-			lines.push(`loop: paused: ${status.reason}`);
-			break;
-		case "stalled":
-			lines.push(`loop: stalled (waiting: ${(status.waiting ?? []).join(", ")})`);
-			break;
-		case "failed":
-			lines.push(`loop: failed: ${status.reason}`);
-			break;
-		default:
-			lines.push(`loop: ${status.state}${status.merged ? ` (merged ${status.merged.url})` : ""}`);
-	}
+	const lines: string[] = [`loop: ${loopState(status)}`];
 	if (status.cost) lines.push(`spend ${dollars(status.cost.spent)} of ${dollars(status.cost.cap)}`);
 	if (status.pr) {
 		lines.push(`pr: ${status.pr.phase}${status.pr.url ? `  ${status.pr.url}` : ""}`);

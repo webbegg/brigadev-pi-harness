@@ -163,6 +163,8 @@ export interface Runner {
 	start(docPath: string, options?: { maxAttempts?: number; pr?: boolean; cap?: number }): Promise<TaskId<LoopResult>>;
 	/** The loop already started for a doc, or undefined. Starts nothing. */
 	find(docPath: string): Promise<TaskId<LoopResult> | undefined>;
+	/** S15: every loop in the store (one per doc started with `start`), live or ended, oldest first. A storage read: starts nothing, works read-only. */
+	loops(): Promise<Array<TaskId<LoopResult>>>;
 	/** Wait for the loop's outcome. Enables scheduling, so after a reopen this also resumes interrupted work. Does not return for a loop that sleeps: see `settle`. */
 	wait(taskId: TaskId<LoopResult>): Promise<LoopOutcome>;
 	/**
@@ -399,6 +401,16 @@ export async function openRunner(options: RunnerOptions): Promise<Runner> {
 				cursor = page.next;
 			} while (cursor);
 			return undefined;
+		},
+		async loops() {
+			const ids: Array<TaskId<LoopResult>> = [];
+			let cursor: Awaited<ReturnType<Storage["scanTasks"]>>["next"];
+			do {
+				const page = await options.storage.scanTasks({ kind: LOOP_TASK }, 100, cursor, context);
+				for (const record of page.items) ids.push(record.id as TaskId<LoopResult>);
+				cursor = page.next;
+			} while (cursor);
+			return ids.sort((a, b) => Number(a) - Number(b));
 		},
 		async wait(taskId) {
 			const settled = await harness.waitForTask(taskId, context);
