@@ -3,7 +3,7 @@
 // behind the board's sign-in, every string through the board's redaction.
 import assert from "node:assert/strict";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { repoDocsDir } from "../../lib/repo-docs.ts";
@@ -173,11 +173,13 @@ describe("the queue (S15)", () => {
 		assert.deepEqual(
 			queue.loops.map((loop: any) => [loop.docPath, loop.phase, loop.needsYou, loop.spent, loop.cap]),
 			[
-				[ws.docPath, "sleeping (waiting for 1 decision)", 1, 0, 5],
-				[doc2, "done", 0, 0, 5],
+				[basename(ws.docPath), "sleeping (waiting for 1 decision)", 1, 0, 5],
+				[basename(doc2), "done", 0, 0, 5],
 			],
+			"review R1-003: the page gets the doc's name, as it does for its own doc, not an absolute path",
 		);
 		assert.equal(queue.backports.length, 1);
+		assert.deepEqual(Object.keys(queue.backports[0]).sort(), ["number", "reason", "status", "target", "url"], "only what the page shows");
 		const text = JSON.stringify(queue);
 		assert.equal(text.includes(TOKEN), false, "no token leaves for the page");
 		assert.equal(text.includes("user:"), false, "no URL credential");

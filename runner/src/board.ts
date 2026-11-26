@@ -24,6 +24,7 @@ import { createWebLog, type WebLog } from "../../lib/web-log.ts";
 import { webPage } from "../../lib/web-page.ts";
 import { ActionRefused, startWebServer, type WebServer } from "../../lib/web-server.ts";
 import { repoDocsDir } from "../../lib/repo-docs.ts";
+import type { BackportRecord } from "./backport.ts";
 import { answerDecision, mergeLoop, pauseLoop, resumeLoop, type ControlResult } from "./control.ts";
 import { dollars } from "./cost.ts";
 import { nodeExec } from "./exec.ts";
@@ -91,7 +92,7 @@ export interface BoardView {
 	agents: AgentState[];
 	prompts: Array<{ state: PromptState; target: Target }>;
 	/** S15: every loop of the store and the backports, read-only (`brigadev_queue`). */
-	queue: { scope: "queue" } & Queue;
+	queue: ReturnType<typeof queueForPage>;
 }
 
 export interface ViewInput {
@@ -336,7 +337,25 @@ export function viewOf(input: ViewInput): BoardView {
 		running,
 		agents,
 		prompts,
-		queue: { scope: "queue", loops: input.queue?.loops ?? [], backports: input.queue?.backports ?? [] },
+		queue: queueForPage(input.queue),
+	};
+}
+
+type PageBackport = Pick<BackportRecord, "number" | "target" | "status" | "url" | "reason">;
+
+/** Only what the page shows of the queue: a doc's name (as for the board's own doc), no absolute path, no worktree, no commit. */
+function queueForPage(queue: Queue | undefined): { scope: "queue"; loops: Array<Omit<Queue["loops"][number], "backports"> & { backports: PageBackport[] }>; backports: PageBackport[] } {
+	const backport = (record: BackportRecord): PageBackport => ({
+		number: record.number,
+		target: record.target,
+		status: record.status,
+		...(record.url === undefined ? {} : { url: record.url }),
+		...(record.reason === undefined ? {} : { reason: record.reason }),
+	});
+	return {
+		scope: "queue",
+		loops: (queue?.loops ?? []).map((loop) => ({ ...loop, docPath: basename(loop.docPath), backports: loop.backports.map(backport) })),
+		backports: (queue?.backports ?? []).map(backport),
 	};
 }
 
