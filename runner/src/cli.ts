@@ -7,6 +7,7 @@
 //   answer <feature-doc> <T#> <1..n|text> [--approve]   answer a parked ticket decision (--approve also approves its command)
 //   pause <feature-doc>             pause at the next pick;  resume <feature-doc> [--cap <dollars>]   lift a pause (or a PR loop stop); a stop at the cost cap needs --cap
 //   merge <feature-doc>             approve the merge of the PR the PR loop opened (it re-checks the PR before merging)
+//   intake <issue number|URL> [--doc <path>]   one-shot: a GitHub issue labeled `brigadev` → a feature document to review, then `start` (src/intake.ts)
 // Exit codes: 0 loop done / signal delivered; 1 refused, failed, paused, stalled, parked, or a final signal answer (duplicate, closed, not_found);
 // 2 usage or an invalid answer.
 //
@@ -36,6 +37,7 @@ import { dollars } from "./cost.ts";
 import { answerDecision, mergeLoop, pauseLoop, resumeLoop, statusText, type ControlResult } from "./control.ts";
 import { validateDoc } from "./doc.ts";
 import { nodeExec } from "./exec.ts";
+import type { PrExec } from "../../lib/pr-info.ts";
 import { LoopStartedDifferently } from "./errors.ts";
 import type { Runner } from "./runner.ts";
 import { answerCommand, mergeCommand } from "./signals.ts";
@@ -57,6 +59,8 @@ const USAGE = [
 	"       brigadev-runner pause <feature-doc>",
 	"       brigadev-runner resume <feature-doc> [--cap <dollars>]",
 	"       brigadev-runner merge <feature-doc>",
+	"       brigadev-runner intake <issue number|URL> [--doc <path>]",
+	"         reads the issue with gh (it must be open and labeled `brigadev`), writes a feature document for it (default: <repo docs folder>/tasks/issue-<n>-<slug>.md), and says how to start it",
 ].join("\n");
 
 export interface Io {
@@ -572,9 +576,50 @@ function multiplexerRefusal(found: { variable: string; name: string }): string {
 	return `--web does not run inside a terminal multiplexer (${found.variable} is set, so this is ${found.name}). A pane can be read (\`capture-pane\`) and typed into (\`send-keys\`) by any process of your user, the worker's bash included, and the board's one-time link and the Enter that asks for a new one are on that pane. Run it in a plain terminal window, or pass --web-in-multiplexer to accept that.`;
 }
 
+/** `intake <issue> [--doc <path>]`: no store, no lock, no worktree rule; a model call, so an API key. Exit codes as `runIntake`'s. */
+async function intakeCommand(args: string[], env: Env, io: Io, cwd: string): Promise<number> {
+	const positional: string[] = [];
+	let docPath: string | undefined;
+	let bad = false;
+	for (let i = 0; i < args.length; i += 1) {
+		const arg = args[i];
+		if (arg === "--doc" || arg.startsWith("--doc=")) {
+			docPath = arg === "--doc" ? args[++i] : arg.slice("--doc=".length);
+			if (!docPath) bad = true;
+		} else positional.push(arg);
+	}
+	if (bad || positional.length !== 1) {
+		io.err(USAGE);
+		return 2;
+	}
+	if (!env.ANTHROPIC_API_KEY) {
+		io.err("ANTHROPIC_API_KEY is not set.");
+		return 1;
+	}
+	const [{ createModels }, { anthropicProvider }, { runIntake }] = await Promise.all([
+		import("@earendil-works/pi-ai/models"),
+		import("@earendil-works/pi-ai/providers/anthropic"),
+		import("./intake.ts"),
+	]);
+	const models = createModels();
+	models.setProvider(anthropicProvider());
+	return runIntake({
+		cwd,
+		issue: positional[0],
+		...(docPath ? { docPath } : {}),
+		// gh with the user's environment: the only command intake runs.
+		exec: nodeExec as unknown as PrExec,
+		models,
+		model: { provider: "anthropic", modelId: env.BRIGADEV_RUNNER_MODEL || DEFAULT_MODEL },
+		io,
+		env: env as NodeJS.ProcessEnv,
+	});
+}
+
 export async function main(args: string[], env: Env = process.env, io: Io = { out: console.log, err: console.error }, cwd = process.cwd(), terminal: Terminal = processTerminal()): Promise<number> {
 	const [command, ...rest] = args;
 	if (command === "status" || command === "answer" || command === "pause" || command === "resume" || command === "merge") return control(command, rest, env, io, cwd);
+	if (command === "intake") return intakeCommand(rest, env, io, cwd);
 
 	const parsed = parseStartArgs(rest);
 	const [docArg, ...extra] = parsed.positional;
