@@ -167,6 +167,8 @@ function resultErrors(result: IntakeResult): string[] {
 		if (ticket.specs.length === 0) errors.push(`${ticket.id}: link at least one spec`);
 		for (const spec of ticket.specs) if (!specIds.has(spec)) errors.push(`${ticket.id} links unknown spec ${spec}`);
 		if (/[`\r\n]/.test(ticket.done)) errors.push(`${ticket.id} done: one line of shell, without backticks`);
+		// A title is shown on the ticket line before `deps:` and `done:`: nothing in it may look like either.
+		if (/[`\r\n]| deps: | done: /.test(ticket.title)) errors.push(`${ticket.id} title: plain words, without backticks, "deps:", or "done:"`);
 		// Best effort, before a person reads it: a done check is a test, never a delivery, a removal, or a publish (the classifier the `check` tool refuses with).
 		const refusal = checkRefusal(expectFailInner(ticket.done) ?? ticket.done);
 		if (refusal) errors.push(`${ticket.id} done: is not a test command: ${refusal}`);
@@ -189,7 +191,8 @@ export interface Rendering {
 /** The feature document, in the odd-tracking.md format, redacted as a whole. */
 export function renderDoc({ issue, result, tests, date }: Rendering): string {
 	const type = result.type as Exclude<IssueType, "not-actionable">;
-	const title = sentence(issue.title) || `Issue #${issue.number}`;
+	// The issue's title is anyone's text: it reaches the PR body through Objective, where `Closes #7` would close another issue on merge, and backticks would look like a field.
+	const title = sentence(issue.title).replace(/#(?=\d)/g, "issue ").replace(/`/g, "'") || `Issue #${issue.number}`;
 	const header = [`# ${title}`, `Objective: resolve issue #${issue.number}: ${title}. Branch: \`${branchFor(type, issue)}\`. Delivery: one PR. Tests: ${tests ? `\`${tests}\`` : "none detected"}.`];
 	if (result.confidence === "low") header.push(`Confidence: low (${sentence(result.rationale)}.) Check the type, the specs, and the tickets before starting.`);
 	const specs = result.specs.map((spec) => `- ${spec.id}: ${sentence(spec.text)}. Check: ${sentence(spec.check)}.`);
@@ -311,9 +314,17 @@ function intakeGuard(root: string) {
 					if (call.name === INTAKE_TOOL) return undefined;
 					if (call.name !== "read") return { block: `Blocked by brigadev intake: ${call.name} is not available; you have read and ${INTAKE_TOOL}.` };
 					const raw = String((call.arguments as { path?: unknown } | undefined)?.path ?? "");
-					const absolute = canonicalPath(resolve(root, expandHome(raw)));
+					// The path the read tool opens: it turns Unicode spaces into spaces and drops a leading `@` (pi-durable normalizeToolPath). Check that one.
+					const spaced = raw.replace(/[\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/g, " ");
+					const opened = spaced.startsWith("@") ? spaced.slice(1) : spaced;
+					const absolute = canonicalPath(resolve(root, expandHome(opened)));
 					if (!isInside(root, absolute)) return { block: `Blocked by brigadev intake: ${raw} is outside the project.` };
-					if (isSensitivePath(absolute)) return { block: `Blocked by brigadev intake: ${raw} may hold secrets.` };
+					// The file system may ignore case (macOS): `.ENV` is `.env`.
+					const relative = absolute.slice(root.length);
+					const lower = join(root, relative.toLowerCase());
+					// Also git's own files (a remote url or an auth header in .git/config) and direnv's .envrc.
+					const gitOrEnvrc = /(^|\/)\.git(\/|$)|(^|\/)\.envrc$/.test(relative.toLowerCase());
+					if (isSensitivePath(absolute) || isSensitivePath(lower) || gitOrEnvrc) return { block: `Blocked by brigadev intake: ${raw} may hold secrets.` };
 					return undefined;
 				},
 			}),
@@ -403,7 +414,8 @@ export async function runIntake(options: IntakeOptions): Promise<number> {
 		io.err(`intake: ${JSON.stringify(options.issue)} is not an issue number or an issue URL (https://github.com/<owner>/<repo>/issues/<n>)`);
 		return 2;
 	}
-	const viewed = await options.exec("gh", ["issue", "view", options.issue, "--json", ISSUE_FIELDS], { cwd: options.cwd, timeout: GH_TIMEOUT });
+	// Always this repository's issue (the number only): a URL names any repository, and the label is a trust boundary only in this one. A URL must then be its url.
+	const viewed = await options.exec("gh", ["issue", "view", String(number), "--json", ISSUE_FIELDS], { cwd: options.cwd, timeout: GH_TIMEOUT });
 	if (viewed.code !== 0) {
 		io.err(`gh issue view failed: ${oneLine(redact(viewed.stderr || viewed.stdout)) || `exit ${viewed.code ?? "signal"}`}`);
 		return 1;
@@ -418,6 +430,11 @@ export async function runIntake(options: IntakeOptions): Promise<number> {
 		io.err(`gh issue view answered, but not with issue #${number}`);
 		return 1;
 	}
+	const sameUrl = (a: string, b: string) => a.replace(/\/+$/, "").toLowerCase() === b.replace(/\/+$/, "").toLowerCase();
+	if (!/^\d+$/.test(options.issue) && !sameUrl(options.issue, issue.url)) {
+		io.err(`Refusing ${options.issue}: it is not an issue of this repository (its issue #${number} is ${issue.url}). Run intake from a checkout of the issue's repository. Nothing was written.`);
+		return 2;
+	}
 	// The trust boundary: anyone can open an issue, only people with triage access can label it.
 	if (!issue.labels.some((label) => label.toLowerCase() === TRUST_LABEL)) {
 		io.err(`Refusing issue #${number}: it is not labeled \`${TRUST_LABEL}\`. Its text is anyone's; a maintainer labels an issue \`${TRUST_LABEL}\` to have the runner take it. Nothing was written.`);
@@ -429,8 +446,9 @@ export async function runIntake(options: IntakeOptions): Promise<number> {
 	}
 
 	const root = await projectRoot(options.cwd);
-	const docPath = options.docPath ? canonicalPath(resolve(options.cwd, expandHome(options.docPath))) : join(repoDocsDir(options.cwd, options.env), "tasks", `issue-${number}-${slugOf(issue.title)}.md`);
-	if (isInside(root, docPath)) {
+	// Both through symlinks: a docs folder linked into the project is inside it.
+	const docPath = canonicalPath(options.docPath ? resolve(options.cwd, expandHome(options.docPath)) : join(repoDocsDir(options.cwd, options.env), "tasks", `issue-${number}-${slugOf(issue.title)}.md`));
+	if (isInside(root, docPath) || isInside(root.toLowerCase(), docPath.toLowerCase())) {
 		io.err(`Refusing to write ${docPath}: it is inside the project (${root}). Feature documents live outside it; leave out --doc for ${join(repoDocsDir(options.cwd, options.env), "tasks")}.`);
 		return 1;
 	}
