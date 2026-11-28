@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { installPiStubs } from "./helpers/pi-stubs-loader.ts";
+import { selectVia } from "./helpers/rpc-select.ts";
 
 const OUTSIDE_TITLE = "brigadev · Needs your permission: change files outside the project";
 
@@ -56,7 +57,7 @@ async function session(o: { answer?: boolean; child?: boolean } = {}) {
 		cwd: repo,
 		hasUI: true,
 		sessionManager: { getBranch: () => [] },
-		ui: { confirm: async (title: string) => (asked.push(title), o.answer ?? false), notify: () => {}, setStatus: () => {}, select: async () => undefined },
+		ui: { confirm: async (title: string) => (asked.push(title), o.answer ?? false), notify: () => {}, setStatus: () => {}, select: selectVia(async (title) => (asked.push(title), o.answer ?? false)) },
 	};
 	for (const h of handlers.session_start ?? []) await h({}, ctx);
 	let id = 0;

@@ -7,6 +7,7 @@ import { after, before, describe, it } from "node:test";
 import { BUS, type GuardDecision, type ModeState, type PromptState } from "../lib/bus.ts";
 import { createFakeCtx, createFakePi, type FakeCtx, type FakePi } from "./helpers/fake-pi.ts";
 import { installPiStubs } from "./helpers/pi-stubs-loader.ts";
+import { selectVia } from "./helpers/rpc-select.ts";
 
 const saved = { ...process.env };
 let dir: string, project: string;
@@ -50,7 +51,7 @@ async function session(options: { hasUI?: boolean; mode?: "yolo"; signal?: Abort
 	if (options.signal) (ctx as any).signal = options.signal;
 	const dialogs: Dialog[] = [];
 	(ctx.ui as any).confirm = (title: string, body: string, opts?: { signal?: AbortSignal }) => new Promise<boolean>((resolve) => dialogs.push({ title, body, signal: opts?.signal, resolve }));
-	(ctx.ui as any).select = async () => undefined;
+	(ctx.ui as any).select = selectVia((title, body, opts) => (ctx.ui as any).confirm(title, body, opts));
 	if (options.mode) (ctx as any).sessionManager = { getBranch: () => [{ type: "custom", customType: "brigadev-mode", data: { mode: options.mode } }] };
 	await pi.fire("session_start", {}, ctx);
 

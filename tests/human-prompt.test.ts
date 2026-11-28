@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { BUS, createBus, type PromptState } from "../lib/bus.ts";
-import { askChoice, askConfirm, askPermission, type ChoiceAnswer, type PermissionAnswer } from "../lib/human-prompt.ts";
+import { askChoice, askConfirm, askPermission, DETAILS_LABEL, type ChoiceAnswer, type PermissionAnswer } from "../lib/human-prompt.ts";
 
 /** A bus that records every prompt snapshot. */
 function setup() {
@@ -357,13 +357,28 @@ describe("askPermission", () => {
 		assert.equal(snapshots[1].forSession, undefined);
 	});
 
-	it("an RPC client gets Pi's select for the third answer, the short text in its title", async () => {
-		const calls: Array<{ title: string; options: string[] }> = [];
-		const ctx = { ui: { confirm: async () => true, select: async (title: string, options: string[]) => (calls.push({ title, options }), options[1]) } };
-		assert.equal(await askPermission(undefined, ctx, permission), "session");
-		assert.deepEqual(calls, [{ title: `${spec.title}\n${spec.body}`, options: ["Yes", permission.sessionLabel, "No"] }]);
-		const dismissed = { ui: { confirm: async () => true, select: async () => undefined } };
-		assert.equal(await askPermission(undefined, dismissed, permission), "no");
+	it("an RPC client gets Pi's select with the short text, the third answer, and Show details, which asks again with the details", async () => {
+		const rpc = (picks: Array<string | undefined>) => {
+			const calls: Array<{ title: string; options: string[]; kind?: string }> = [];
+			const ctx = { ui: { confirm: async () => assert.fail("no confirm"), select: async (title: string, options: string[], opts?: { blockedKind?: string }) => (calls.push({ title, options, kind: opts?.blockedKind }), picks.shift()) } };
+			return { calls, ctx };
+		};
+		const short = `${spec.title}\n${spec.body}`;
+		const full = `${short}\n\n${permission.details}`;
+		const session = rpc([permission.sessionLabel]);
+		assert.equal(await askPermission(undefined, session.ctx, permission), "session");
+		assert.deepEqual(session.calls, [{ title: short, options: ["Yes", permission.sessionLabel, DETAILS_LABEL, "No"], kind: "permission" }]);
+		const details = rpc([DETAILS_LABEL, "Yes"]);
+		assert.equal(await askPermission(undefined, details.ctx, permission), "yes");
+		assert.deepEqual(details.calls.map((c) => [c.title, c.options]), [[short, ["Yes", permission.sessionLabel, DETAILS_LABEL, "No"]], [full, ["Yes", permission.sessionLabel, "No"]]]);
+		// Without a third answer it is still a select when there are details to show.
+		const plain = rpc([DETAILS_LABEL, "No"]);
+		assert.equal(await askPermission(undefined, plain.ctx, { ...permission, sessionLabel: undefined }), "no");
+		assert.deepEqual(plain.calls.map((c) => c.options), [["Yes", DETAILS_LABEL, "No"], ["Yes", "No"]]);
+		assert.equal(await askPermission(undefined, rpc([undefined]).ctx, permission), "no", "dismissed");
+		assert.equal(await askPermission(undefined, rpc([DETAILS_LABEL, undefined]).ctx, permission), "no", "dismissed on the details");
+		// No details and no third answer: Pi's confirm.
+		assert.equal(await askPermission(undefined, { ui: { confirm: async () => true, select: async () => assert.fail("no select") } }, spec), "yes");
 	});
 
 	it("the card's dismissal (null) is a no", async () => {

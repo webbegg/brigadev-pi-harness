@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { installPiStubs } from "./helpers/pi-stubs-loader.ts";
+import { selectVia } from "./helpers/rpc-select.ts";
 
 const saved = { ...process.env };
 let dir: string, repo: string, agentDir: string;
@@ -41,7 +42,7 @@ async function session(mode?: string) {
 		cwd: repo,
 		hasUI: true,
 		sessionManager: { getBranch: () => (mode ? [{ type: "custom", customType: "brigadev-mode", data: { mode } }] : []) },
-		ui: { confirm: async (t: string) => (asked.push(t), false), notify: () => {}, setStatus: () => {}, select: async () => undefined },
+		ui: { confirm: async (t: string) => (asked.push(t), false), notify: () => {}, setStatus: () => {}, select: selectVia(async (t) => (asked.push(t), false)) },
 	};
 	for (const h of handlers.session_start ?? []) await h({}, ctx);
 	return {
