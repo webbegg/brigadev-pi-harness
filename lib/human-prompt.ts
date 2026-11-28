@@ -161,7 +161,8 @@ export async function askPermission(bus: Bus | undefined, ctx: ConfirmHost, spec
 				const options = ["Yes", ...(sessionLabel ? [sessionLabel] : []), ...(details && !open ? [DETAILS_LABEL] : []), "No"];
 				const text = open ? `${title}\n${body}\n\n${details}` : `${title}\n${body}`;
 				const picked = await ctx.ui.select(text, options, { signal: tuiSignal, blockedKind: "permission" });
-				if (picked === DETAILS_LABEL && !open && !tuiSignal.aborted) continue;
+				// Only where it was offered (a client may send any string); anything else that is not an answer is a no.
+				if (picked === DETAILS_LABEL && details && !open && !tuiSignal.aborted) continue;
 				return picked === undefined ? null : picked === "Yes" ? "yes" : picked === sessionLabel ? "session" : "no";
 			}
 		}

@@ -506,7 +506,8 @@ export default function (pi: ExtensionAPI) {
 		const current: Judging = { event, asked: false };
 		const result = await judging.run(current, () => decideToolCall(event, ctx));
 		if (result?.block) announce(current, "block", result.reason);
-		// A grant is named even when the PR gate asked on its own: the policy question was skipped on the grant.
+		// A grant is named even when the PR gate asked on its own: the policy question was skipped on the grant (the gate's "yes" is
+		// the confirm before it in the log).
 		else if (current.asked || current.granted) announce(current, "allow", current.granted);
 		return result;
 	});

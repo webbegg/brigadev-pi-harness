@@ -377,8 +377,30 @@ describe("askPermission", () => {
 		assert.deepEqual(plain.calls.map((c) => c.options), [["Yes", DETAILS_LABEL, "No"], ["Yes", "No"]]);
 		assert.equal(await askPermission(undefined, rpc([undefined]).ctx, permission), "no", "dismissed");
 		assert.equal(await askPermission(undefined, rpc([DETAILS_LABEL, undefined]).ctx, permission), "no", "dismissed on the details");
+		// A client that answers "Show details" where it was not offered gets no second question: it is not a yes.
+		const unoffered = rpc([DETAILS_LABEL]);
+		assert.equal(await askPermission(undefined, unoffered.ctx, { ...permission, details: "" }), "no");
+		assert.equal(unoffered.calls.length, 1);
 		// No details and no third answer: Pi's confirm.
 		assert.equal(await askPermission(undefined, { ui: { confirm: async () => true, select: async () => assert.fail("no select") } }, spec), "yes");
+	});
+
+	it("an RPC select: a web answer while the details are open closes them; an abort after Show details asks nothing more", async () => {
+		const { bus, snapshots, answer } = setup();
+		const signals: AbortSignal[] = [];
+		const ctx = { ui: { confirm: async () => assert.fail("no confirm"), select: (_t: string, _o: string[], opts?: { signal?: AbortSignal }) => (signals.push(opts!.signal!), signals.length === 1 ? Promise.resolve(DETAILS_LABEL) : new Promise<string | undefined>(() => {})) } };
+		const result = askPermission(bus, ctx, permission);
+		for (let i = 0; i < 20 && signals.length < 2; i++) await new Promise((r) => setImmediate(r));
+		assert.equal(signals.length, 2, "the details are open");
+		answer(snapshots[0].id, true);
+		assert.equal(await result, "yes");
+		assert.equal(signals[1].aborted, true, "the details select is closed");
+
+		const run = new AbortController();
+		const asked: string[][] = [];
+		const aborting = { ui: { confirm: async () => assert.fail("no confirm"), select: async (_t: string, options: string[]) => (asked.push(options), run.abort(), DETAILS_LABEL) } };
+		assert.equal(await askPermission(undefined, aborting, permission, run.signal), "no");
+		assert.equal(asked.length, 1);
 	});
 
 	it("the card's dismissal (null) is a no", async () => {

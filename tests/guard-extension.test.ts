@@ -69,7 +69,7 @@ const tested = (cwd: string, docs: string, extra: object = {}) =>
  * Pi's confirm, or Pi's select when the question offers the session answer (an RPC client), record each question in `dialogs`;
  * `tui: true` answers through the permission card instead (Pi's `custom`), recording the card in `cards`.
  */
-async function session(cwd: string, options: { mode?: "yolo"; ui?: boolean; answer?: boolean | "session"; tui?: boolean; bus?: boolean } = {}) {
+async function session(cwd: string, options: { mode?: "yolo"; ui?: boolean; answer?: boolean | "session"; tui?: boolean; bus?: boolean; details?: boolean } = {}) {
 	const handlers: Record<string, Function[]> = {};
 	const commands: string[] = [];
 	const emitted: Array<{ channel: string; data: any }> = [];
@@ -100,6 +100,8 @@ async function session(cwd: string, options: { mode?: "yolo"; ui?: boolean; answ
 				if (!choices.includes("Yes")) return undefined;
 				const cut = title.indexOf("\n");
 				dialogs.push({ title: title.slice(0, cut), body: title.slice(cut + 1), options: choices });
+				// `details`: open the details first, then answer.
+				if (options.details && choices.includes(DETAILS_LABEL)) return DETAILS_LABEL;
 				// A session answer where none is offered is a yes, as Pi's confirm answered it before.
 				return answer === "session" && choices.includes(SESSION_LABEL) ? SESSION_LABEL : answer ? "Yes" : "No";
 			},
@@ -650,6 +652,16 @@ describe("guard: yes, and don't ask again this session", () => {
 		assert.deepEqual(log.map((d) => d.action), ["confirm", "allow", "confirm", "allow"]);
 		assert.equal(log[1].reason, undefined, "the first PR ran on the answer");
 		assert.match(String(log[3].reason), /allowed for this session \(open a pull request\)/, "the second ran on the grant; the gate's question was about its own problem");
+	});
+
+	it("an RPC client opens the details, then answers for the session: the grant holds", async () => {
+		const { cwd } = repo(["README.md"]);
+		const s = await session(cwd, { answer: "session", details: true });
+		assert.equal(await s.bash("gh pr comment 1 --body hi"), undefined);
+		assert.deepEqual(s.dialogs.map((d) => d.options), [OFFER, ["Yes", SESSION_LABEL, "No"]]);
+		assert.match(s.dialogs[1].body, /WHAT IT WILL DO[\s\S]*RISK/);
+		assert.equal(await s.bash("gh pr comment 2 --body hi"), undefined);
+		assert.equal(s.dialogs.length, 2, "granted");
 	});
 
 	it("/tree navigation ends the session's grants: the same action asks again", async () => {
