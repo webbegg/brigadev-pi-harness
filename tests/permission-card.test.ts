@@ -158,4 +158,33 @@ describe("showPermissionCard", () => {
 		run.abort();
 		assert.equal(await pending, null);
 	});
+
+	it("answers once: a later key or abort does nothing, and the abort listener is removed when it answers", async () => {
+		const dialog = dialogFor("gh pr create --fill");
+		const open = (signal: AbortSignal) => {
+			const answers: unknown[] = [];
+			let component: { handleInput(data: string): void } | undefined;
+			void card.showPermissionCard({ custom: async (factory: Function) => ((component = factory({ requestRender: () => {} }, { fg: (_t: string, s: string) => s, bold: (s: string) => s }, {}, (value: unknown) => answers.push(value))), undefined) } as never, dialog.title, dialog.card, signal);
+			return { answers, key: (data: string) => component!.handleInput(data) };
+		};
+		// A key answers; a second key and the run's abort after it are ignored.
+		const run = new AbortController();
+		const listeners = { added: 0, removed: 0 };
+		const add = run.signal.addEventListener.bind(run.signal);
+		const remove = run.signal.removeEventListener.bind(run.signal);
+		run.signal.addEventListener = ((...args: Parameters<typeof add>) => (listeners.added++, add(...args))) as typeof add;
+		run.signal.removeEventListener = ((...args: Parameters<typeof remove>) => (listeners.removed++, remove(...args))) as typeof remove;
+		const answered = open(run.signal);
+		answered.key("y");
+		answered.key("n");
+		run.abort();
+		assert.deepEqual(answered.answers, ["yes"]);
+		assert.deepEqual(listeners, { added: 1, removed: 1 }, "the listener goes when the card answers, so a long run does not keep one per card");
+		// An abort dismisses; a key after it is ignored.
+		const late = new AbortController();
+		const dismissed = open(late.signal);
+		late.abort();
+		dismissed.key("y");
+		assert.deepEqual(dismissed.answers, [null]);
+	});
 });
