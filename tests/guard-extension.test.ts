@@ -7,6 +7,11 @@ import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { appendEvidence, evidenceFile, type EvidenceRecord } from "../lib/evidence.ts";
 import { SESSION_LABEL } from "../lib/permission-dialog.ts";
+import { DETAILS_LABEL } from "../lib/human-prompt.ts";
+
+/** The RPC select's answers (T3 Code): with the session yes, and without it. */
+const OFFER = ["Yes", SESSION_LABEL, DETAILS_LABEL, "No"];
+const ASK = ["Yes", DETAILS_LABEL, "No"];
 import { installPiStubs } from "./helpers/pi-stubs-loader.ts";
 
 const saved = { ...process.env };
@@ -64,10 +69,12 @@ const tested = (cwd: string, docs: string, extra: object = {}) =>
  * Pi's confirm, or Pi's select when the question offers the session answer (an RPC client), record each question in `dialogs`;
  * `tui: true` answers through the permission card instead (Pi's `custom`), recording the card in `cards`.
  */
-async function session(cwd: string, options: { mode?: "yolo"; ui?: boolean; answer?: boolean | "session"; tui?: boolean } = {}) {
+async function session(cwd: string, options: { mode?: "yolo"; ui?: boolean; answer?: boolean | "session"; tui?: boolean; bus?: boolean } = {}) {
 	const handlers: Record<string, Function[]> = {};
 	const commands: string[] = [];
+	const emitted: Array<{ channel: string; data: any }> = [];
 	const pi: any = {
+		...(options.bus ? { events: { emit: (channel: string, data: unknown) => emitted.push({ channel, data }), on: () => () => {} } } : {}),
 		on: (e: string, h: Function) => (handlers[e] ??= []).push(h),
 		registerCommand: (name: string) => commands.push(name),
 		registerShortcut: () => {},
@@ -93,7 +100,8 @@ async function session(cwd: string, options: { mode?: "yolo"; ui?: boolean; answ
 				if (!choices.includes("Yes")) return undefined;
 				const cut = title.indexOf("\n");
 				dialogs.push({ title: title.slice(0, cut), body: title.slice(cut + 1), options: choices });
-				return answer === "session" ? choices[1] : answer ? "Yes" : "No";
+				// A session answer where none is offered is a yes, as Pi's confirm answered it before.
+				return answer === "session" && choices.includes(SESSION_LABEL) ? SESSION_LABEL : answer ? "Yes" : "No";
 			},
 			...(options.tui
 				? {
@@ -118,6 +126,12 @@ async function session(cwd: string, options: { mode?: "yolo"; ui?: boolean; answ
 		newSession: async () => {
 			for (const h of handlers.session_start ?? []) await h({}, ctx);
 		},
+		/** `/tree` moved to another point of the conversation. */
+		tree: async () => {
+			for (const h of handlers.session_tree ?? []) await h({}, ctx);
+		},
+		/** What the guard published for the guard log (needs `bus`). */
+		guardLog: () => emitted.filter((e) => e.channel === "brigadev:guard").map((e) => e.data as { action: string; reason?: string }),
 		async bash(command: string, toolName = "bash") {
 			for (const h of handlers.tool_call ?? []) {
 				const input = toolName === "bg_start" ? { command, cwd } : { command };
@@ -576,7 +590,7 @@ describe("guard: yes, and don't ask again this session", () => {
 		mkdirSync(plain, { recursive: true });
 		const s = await session(plain, { answer: "session" });
 		assert.equal(await s.bash(COMMENT), undefined);
-		assert.deepEqual(s.dialogs[0].options, ["Yes", SESSION_LABEL, "No"]);
+		assert.deepEqual(s.dialogs[0].options, OFFER);
 		assert.match(s.notes.join("\n"), /won't ask again this session for: write to GitHub/);
 		// The same action, another form of it: no question.
 		assert.equal(await s.bash("gh pr comment 2 --body again"), undefined);
@@ -597,13 +611,13 @@ describe("guard: yes, and don't ask again this session", () => {
 		mkdirSync(plain, { recursive: true });
 		const s = await session(plain, { answer: "session" });
 		await s.bash("rm -rf build");
-		assert.equal(s.dialogs[0].options, undefined, "Pi's plain confirm: no third answer");
+		assert.deepEqual(s.dialogs[0].options, ASK, "no third answer");
 		await s.bash("rm -rf build");
 		assert.equal(s.dialogs.length, 2, "a High action asks every time");
 		await s.bash(COMMENT);
 		await s.bash("gh pr comment 1 --body x && rm -rf build");
 		assert.equal(s.dialogs.length, 4);
-		assert.equal(s.dialogs[3].options, undefined);
+		assert.deepEqual(s.dialogs[3].options, ASK);
 	});
 
 	it("the TUI card takes `s` for the session yes", async () => {
@@ -620,11 +634,48 @@ describe("guard: yes, and don't ask again this session", () => {
 		const { cwd } = repo(["lib/guard-rules.ts"]);
 		const s = await session(cwd, { answer: "session" });
 		assert.equal(await s.bash(PR), undefined);
-		assert.deepEqual(s.dialogs[0].options, ["Yes", SESSION_LABEL, "No"]);
+		assert.deepEqual(s.dialogs[0].options, OFFER);
 		assert.equal(await s.bash(PR), undefined);
 		assert.equal(s.dialogs.length, 2);
 		assert.match(s.dialogs[1].body, /T2 branch \(security: lib\/guard-rules\.ts\) has no brigadev-verify run/);
-		assert.equal(s.dialogs[1].options, undefined);
+		assert.deepEqual(s.dialogs[1].options, ASK);
+	});
+
+	it("the guard log says a grant let the PR run, also when the PR gate asked about it", async () => {
+		const { cwd } = repo(["lib/guard-rules.ts"]);
+		const s = await session(cwd, { answer: "session", bus: true });
+		assert.equal(await s.bash(PR), undefined);
+		assert.equal(await s.bash(PR), undefined);
+		const log = s.guardLog();
+		assert.deepEqual(log.map((d) => d.action), ["confirm", "allow", "confirm", "allow"]);
+		assert.equal(log[1].reason, undefined, "the first PR ran on the answer");
+		assert.match(String(log[3].reason), /allowed for this session \(open a pull request\)/, "the second ran on the grant; the gate's question was about its own problem");
+	});
+
+	it("/tree navigation ends the session's grants: the same action asks again", async () => {
+		const { cwd } = repo(["README.md"]);
+		const s = await session(cwd, { answer: "session" });
+		assert.equal(await s.bash("gh pr comment 1 --body hi"), undefined);
+		assert.equal(await s.bash("gh pr comment 2 --body hi"), undefined);
+		assert.equal(s.dialogs.length, 1);
+		await s.tree();
+		assert.equal(await s.bash("gh pr comment 3 --body hi"), undefined);
+		assert.equal(s.dialogs.length, 2, "asks again after /tree");
+		assert.deepEqual(s.dialogs[1].options, OFFER);
+	});
+
+	it("a subagent never shows a card or offers the session yes: what would ask is blocked", async () => {
+		const { cwd } = repo(["README.md"]);
+		process.env.BRIGADEV_CHILD = "1";
+		try {
+			const s = await session(cwd, { tui: true, answer: "session" });
+			for (const command of ["gh pr comment 1 --body hi", "gh pr comment 2 --body hi"]) assert.match(String(await s.bash(command)), /./, command);
+			assert.deepEqual(s.cards, []);
+			assert.deepEqual(s.dialogs, []);
+			assert.deepEqual(s.notes.filter((n) => /this session/.test(n)), []);
+		} finally {
+			delete process.env.BRIGADEV_CHILD;
+		}
 	});
 
 	it("a push grant covers plain pushes from a feature branch only", async () => {
@@ -633,7 +684,7 @@ describe("guard: yes, and don't ask again this session", () => {
 		git(cwd, "remote", "add", "other", "https://example.invalid/other.git");
 		const s = await session(cwd, { answer: "session" });
 		assert.equal(await s.bash("# why: share the branch\ngit push -u origin feat/x"), undefined);
-		assert.deepEqual(s.dialogs[0].options, ["Yes", SESSION_LABEL, "No"]);
+		assert.deepEqual(s.dialogs[0].options, OFFER);
 		assert.equal(await s.bash("git push"), undefined);
 		assert.equal(await s.bash("git push origin HEAD"), undefined);
 		assert.equal(s.dialogs.length, 1);
@@ -642,14 +693,14 @@ describe("guard: yes, and don't ask again this session", () => {
 			const before = s.dialogs.length;
 			await s.bash(command);
 			assert.equal(s.dialogs.length, before + 1, command);
-			assert.equal(s.dialogs.at(-1)!.options, undefined, command);
+			assert.deepEqual(s.dialogs.at(-1)!.options, ASK, command);
 		};
 		for (const command of ["git push origin HEAD:main", "git push origin feat/other", "git push --tags", "git checkout main && git push", "git push -uf origin main", "git -c remote.origin.push=HEAD:main push", 'R="origin HEAD:main"; git push $R']) {
 			await asksWithoutOffer(command);
 		}
 		// Another remote is another URL: asks, and may be granted on its own.
 		await s.bash("git push other");
-		assert.deepEqual(s.dialogs.at(-1)!.options, ["Yes", SESSION_LABEL, "No"]);
+		assert.deepEqual(s.dialogs.at(-1)!.options, OFFER);
 		// git is asked where the push lands: a stored refspec, a mirror, or a push.default that can send another branch stop the grant.
 		for (const [key, value] of [["remote.origin.push", "HEAD:main"], ["remote.origin.mirror", "true"], ["push.default", "upstream"], ["push.default", "matching"]]) {
 			git(cwd, "config", key, value);
@@ -673,13 +724,13 @@ describe("guard: yes, and don't ask again this session", () => {
 		// An MCP tool that pushes is never covered by it.
 		await s.tool("mcp__github__push_files", { branch: "main" });
 		assert.match(s.dialogs.at(-1)!.title, /push commits to the remote/);
-		assert.equal(s.dialogs.at(-1)!.options, undefined);
+		assert.deepEqual(s.dialogs.at(-1)!.options, ASK);
 		// On the default branch the push grant does not apply, and is not offered.
 		git(cwd, "checkout", "-q", "main");
 		const count = s.dialogs.length;
 		await s.bash("git push");
 		assert.equal(s.dialogs.length, count + 1);
-		assert.equal(s.dialogs.at(-1)!.options, undefined);
+		assert.deepEqual(s.dialogs.at(-1)!.options, ASK);
 	});
 
 	it("a push grant asks again when the code a push runs changes: its hooks, the hooks folder, the SSH command, a credential helper", async () => {
@@ -690,7 +741,7 @@ describe("guard: yes, and don't ask again this session", () => {
 			const before = s.dialogs.length;
 			await s.bash("git push");
 			assert.equal(s.dialogs.length, before + 1, what);
-			assert.deepEqual(s.dialogs.at(-1)!.options, ["Yes", SESSION_LABEL, "No"], `${what}: may be granted again`);
+			assert.deepEqual(s.dialogs.at(-1)!.options, OFFER, `${what}: may be granted again`);
 		};
 		const granted = async (what: string) => {
 			const before = s.dialogs.length;
@@ -753,7 +804,7 @@ describe("guard: yes, and don't ask again this session", () => {
 			const before = s.dialogs.length;
 			await s.bash(command);
 			assert.equal(s.dialogs.length, before + 1, what);
-			assert.equal(s.dialogs.at(-1)!.options, undefined, what);
+			assert.deepEqual(s.dialogs.at(-1)!.options, ASK, what);
 		};
 		// The push would also send each submodule to the submodule's own remote.
 		for (const [key, value] of [["push.recurseSubmodules", "on-demand"], ["push.recurseSubmodules", "only"], ["submodule.recurse", "true"]]) {
@@ -778,7 +829,7 @@ describe("guard: yes, and don't ask again this session", () => {
 		for (const url of ["git@github.com:o/r.git", "ssh://git@example.invalid/r.git"]) {
 			git(cwd, "remote", "set-url", "origin", url);
 			await s.bash("git push");
-			assert.deepEqual(s.dialogs.at(-1)!.options, ["Yes", SESSION_LABEL, "No"], `${url} may be granted`);
+			assert.deepEqual(s.dialogs.at(-1)!.options, OFFER, `${url} may be granted`);
 		}
 	});
 
@@ -791,7 +842,7 @@ describe("guard: yes, and don't ask again this session", () => {
 			await s.bash(command);
 		}
 		assert.equal(s.dialogs.length, 6);
-		assert.ok(s.dialogs.every((d) => d.options === undefined));
+		assert.ok(s.dialogs.every((d) => JSON.stringify(d.options) === JSON.stringify(ASK)));
 	});
 
 	it("a granted PR with a clean gate runs without asking", async () => {
