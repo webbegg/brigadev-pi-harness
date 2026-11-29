@@ -9,6 +9,7 @@ import { after, before, describe, it } from "node:test";
 import { runCheck } from "../lib/check.ts";
 import { repoDocsDir } from "../lib/repo-docs.ts";
 import { installPiStubs } from "./helpers/pi-stubs-loader.ts";
+import { selectVia } from "./helpers/rpc-select.ts";
 
 const saved = { ...process.env };
 let dir: string, repo: string, agentDir: string;
@@ -65,7 +66,7 @@ async function session(options: { child?: boolean; yolo?: boolean } = {}) {
 		cwd: repo,
 		hasUI: true,
 		sessionManager: { getBranch: () => [] },
-		ui: { confirm: async (title: string) => (asked.push(title), false), notify: () => {}, setStatus: () => {}, select: async () => undefined },
+		ui: { confirm: async (title: string) => (asked.push(title), false), notify: () => {}, setStatus: () => {}, select: selectVia(async (title) => (asked.push(title), false)) },
 	};
 	for (const handler of handlers.session_start ?? []) await handler({}, ctx);
 	if (options.yolo) await commands["brigadev:mode"].handler("yolo", ctx);
@@ -98,7 +99,7 @@ describe("the guard decides a check call like bash", () => {
 	it("asks the sensitive-path question for a secret read, like a read of that path", async () => {
 		const s = await session();
 		assert.match(String(await s.check({ command: "cat ~/.ssh/id_rsa" })), /User declined access to sensitive file/);
-		assert.ok(s.asked.some((title) => /sensitive file/.test(title)));
+		assert.ok(s.asked.some((title) => /may hold secrets/.test(title)));
 		const withFocus = await session();
 		assert.match(String(await withFocus.check({ command: "node --test", focus: ".env" })), /User declined access to sensitive file/);
 	});
