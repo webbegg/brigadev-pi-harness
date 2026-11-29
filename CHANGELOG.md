@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-11-29
+
 ### Added
 
 - Reproduce tickets: a `## Tasks` line whose `done:` is `` `! <cmd>` `` reproduces a bug (it passes while `<cmd>` fails). `parseTicketList` marks it `expectFail` and keeps `done` as written. `brigadev-runner start` refuses a doc whose unfinished reproduce ticket has no ticket that depends on it with `` done: `<cmd>` `` (`T1 reproduces with \`<cmd>\` but no ticket depends on it with that command passing`), so a reproduction is always followed by its fix; the worker's brief asks for a committed failing test and forbids the fix, and the ticket's line and Log entry say `reproduced (<cmd> failed as expected)`. `assets/odd-tracking.md` shows the pattern.
