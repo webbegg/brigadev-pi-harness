@@ -7,7 +7,7 @@ import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { answerDecision, mergeLoop, resumeLoop, statusText } from "../src/control.ts";
-import { POLL_MS, prBody, prTitle, type PrDeps } from "../src/pr.ts";
+import { isRefLockError, POLL_MS, prBody, prTitle, type PrDeps } from "../src/pr.ts";
 import type { LoopStatus } from "../src/runner.ts";
 import { askUser, bash, check, commitFile, docText, fakeClock, FEATURE_BRANCH, git, isolateEnv, makeWorker, makeWorkspace, openFixtureRunner, readDoc, type FixtureRunner, type Isolation, type Step, type Workspace } from "./fixture.ts";
 import { addRemote, FakeGh, FAIL, PASS, PENDING, prDepsOf, until, verdict } from "./pr-fixture.ts";
@@ -70,6 +70,24 @@ const atMerge = (id: Id) => driveTo(id, (pr) => pr.phase === "wait-merge" && pr.
 const atStop = (id: Id) => driveTo(id, (pr) => pr.phase === "needs-you" && pr.asleep && pr.resumeKey !== undefined);
 const logLines = () => readDoc(ws).split("## Log\n")[1].trim().split("\n");
 const outcomeOf = async (id: Id) => (await runner!.wait(id as never)) as { status: string; result: { status: string; url: string; number: number } };
+
+describe("a ref lock in a base fetch's output (S17)", () => {
+	it("matches git's words for a lock another process holds, and nothing that should stop at once", () => {
+		for (const locked of [
+			"error: cannot lock ref 'refs/remotes/origin/main': is at 1111111 but expected 2222222",
+			"error: cannot lock ref 'refs/remotes/origin/main': Unable to create '/r/.git/refs/remotes/origin/main.lock': File exists.",
+			"error: cannot lock references: reference already exists",
+		])
+			assert.equal(isRefLockError(locked), true, locked);
+		for (const other of [
+			"fatal: couldn't find remote ref refs/heads/main",
+			"fatal: unable to access 'https://example.invalid/': Could not resolve host: example.invalid",
+			"fatal: Authentication failed for 'https://github.com/o/r/'",
+			"fatal: 'nowhere' does not appear to be a git repository",
+		])
+			assert.equal(isRefLockError(other), false, other);
+	});
+});
 
 describe("title and body (A2)", () => {
 	it("the type comes from the branch, the subject from the doc's first heading, else the Objective's first sentence", () => {
@@ -475,6 +493,70 @@ describe("the merge gate (A5)", () => {
 		assert.throws(() => git(ws.repo, "rev-parse", "-q", "--verify", "MERGE_HEAD"));
 		assert.match(gh.comments.at(-1)!.body, /^Needs you: base moved and the merge conflicts: app\.js/);
 		assert.ok(logLines().some((line) => /PR loop needs you \(1\): base moved and the merge conflicts: app\.js/.test(line)));
+	});
+
+	/** Deps whose base fetches fail with `stderr` while `failing()` holds (counted), and whose pauses between tries are recorded, not slept. */
+	function failingFetch(stderr: string, failing: (n: number) => boolean) {
+		const real = prDepsOf(gh);
+		let fetches = 0;
+		const pauses: number[] = [];
+		const deps: PrDeps = {
+			...real,
+			exec: async (command, args, options) => {
+				if (command === "git" && args.includes("fetch") && failing(++fetches)) return { code: 128, stdout: "", stderr };
+				return real.exec(command, args, options);
+			},
+			pause: async (ms) => void pauses.push(ms),
+		};
+		return { deps, fetches: () => fetches, pauses };
+	}
+	const LOCKED = "error: cannot lock ref 'refs/remotes/origin/main': is at 1111111 but expected 2222222";
+
+	it("S17: a base fetch that loses a ref lock to a sibling loop is tried again: the PR merges, no stop", async () => {
+		let gate = false;
+		let first = 0;
+		const fetch = failingFetch(LOCKED, (n) => gate && (first ||= n) === n);
+		const { id } = await begin({}, "app.js", fetch.deps);
+		await atMerge(id);
+		gate = true;
+		assert.equal((await mergeLoop(runner!, ws.docPath)).result, "delivered");
+		// A merge or a stop, whichever comes first, so a stop fails here instead of hanging on the outcome.
+		await until(async () => gh.merges().length > 0 || (await prOf(id))?.phase === "needs-you" || undefined, "a merge or a stop");
+		assert.equal((await prOf(id))?.reason, undefined, "no stop");
+		assert.equal((await outcomeOf(id)).result.status, "merged");
+		assert.equal(gh.merges().length, 1);
+		assert.equal(fetch.pauses.length, 1, "one pause before the second try");
+		assert.ok(fetch.pauses[0] >= 2000 && fetch.pauses[0] < 3000, `2 s plus a spread under 1 s: ${fetch.pauses[0]}`);
+	});
+
+	it("S17: a ref lock that does not clear stops after 3 tries", async () => {
+		let gate = false;
+		const locked = failingFetch(LOCKED, () => gate);
+		const { id } = await begin({}, "app.js", locked.deps);
+		await atMerge(id);
+		const before = locked.fetches();
+		gate = true;
+		assert.equal((await mergeLoop(runner!, ws.docPath)).result, "delivered");
+		const stopped = await atStop(id);
+		assert.match(stopped.reason ?? "", /^cannot read the base branch before the merge: git fetch origin main failed: error: cannot lock ref/);
+		assert.equal(locked.fetches() - before, 3);
+		assert.equal(locked.pauses.length, 2);
+		assert.ok(locked.pauses[0] >= 2000 && locked.pauses[0] < 3000 && locked.pauses[1] >= 4000 && locked.pauses[1] < 5000, `2 s then 4 s, each plus a spread under 1 s: ${locked.pauses}`);
+		assert.equal(gh.merges().length, 0);
+	});
+
+	it("S17: a base fetch that fails for another reason is not tried again", async () => {
+		let gate = false;
+		const offline = failingFetch("fatal: unable to access 'https://example.invalid/': Could not resolve host", () => gate);
+		const { id } = await begin({}, "app.js", offline.deps);
+		await atMerge(id);
+		const before = offline.fetches();
+		gate = true;
+		assert.equal((await mergeLoop(runner!, ws.docPath)).result, "delivered");
+		const stopped = await atStop(id);
+		assert.match(stopped.reason ?? "", /git fetch origin main failed: fatal: unable to access/);
+		assert.equal(offline.fetches() - before, 1);
+		assert.deepEqual(offline.pauses, []);
 	});
 
 	it("S17: resume after a sync conflict tries the sync again: unresolved, it stops at once with no suite, push, or approval; resolved, it goes on to the check", async () => {

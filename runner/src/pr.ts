@@ -13,6 +13,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { configure, defineTask, SubmissionSettled } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import type { ModelRef, RunningTask, TaskId, TaskRuntime, ToolRegistration } from "@earendil-works/pi-durable";
@@ -74,10 +75,13 @@ export interface PrDeps {
 	exec: PrExec;
 	/** The full suite in `cwd`, its run recorded as evidence for the runner. It is the agent's code: it runs with `run.shellEnv`. */
 	suite(cwd: string, signal?: AbortSignal, run?: SuiteRun): Promise<SuiteResult>;
+	/** Wait `ms` between tries of a base fetch that lost a ref lock, returning early on `signal`'s abort (tests record it instead). */
+	pause?(ms: number, signal?: AbortSignal): Promise<void>;
 }
 
 export const defaultPrDeps: PrDeps = {
 	exec: nodeExec as unknown as PrExec,
+	pause: (ms, signal) => sleep(ms, undefined, { signal }).catch(() => undefined),
 	async suite(cwd, signal, run) {
 		const timeoutMs = run?.timeoutMs ?? doneTimeoutMs(undefined);
 		const result = await runContainedCheck(
@@ -290,14 +294,30 @@ async function commitsAhead(deps: PrDeps, cwd: string, base: string): Promise<nu
  * The base branch as the remote has it now: `git fetch` of the default branch into `refs/remotes/origin/<branch>`, then its commit. Read before the final check
  * and again before the merge, so a base that moved in between is seen.
  */
-async function readBase(deps: PrDeps, cwd: string): Promise<{ branch: string; sha: string } | { error: string }> {
+async function readBase(deps: PrDeps, cwd: string, signal?: AbortSignal): Promise<{ branch: string; sha: string } | { error: string }> {
 	const branch = (await readBranchFacts(asExec(deps), cwd)).defaultBranch;
 	if (!branch) return { error: "cannot determine the default branch (see `git remote set-head origin <branch>`)" };
-	const fetched = await deps.exec("git", ["fetch", "-q", "--no-tags", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { cwd, timeout: GIT_TIMEOUT });
+	const fetch = () => deps.exec("git", ["fetch", "-q", "--no-tags", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { cwd, timeout: GIT_TIMEOUT });
+	let fetched = await fetch();
+	// Worktrees share the repository's refs: a sibling loop fetching the same base at the same moment holds the ref's lock. That clears by itself, so it
+	// gets more tries before a person is asked; any other failure (offline, auth, a missing branch) stops at once. Each pause has a random spread, so
+	// loops that collided do not try again in step; a closed Harness starts no further fetch (it would hold the lock against the next run's own).
+	for (let tried = 1; fetched.code !== 0 && tried < FETCH_TRIES && isRefLockError(`${fetched.stderr}\n${fetched.stdout}`); tried++) {
+		if (signal?.aborted) break;
+		await (deps.pause ?? defaultPrDeps.pause!)(FETCH_PAUSE_MS * tried + Math.floor(Math.random() * FETCH_SPREAD_MS), signal);
+		if (signal?.aborted) break;
+		fetched = await fetch();
+	}
 	if (fetched.code !== 0) return { error: `git fetch origin ${branch} failed: ${trimmed(fetched.stderr || fetched.stdout)}` };
 	const sha = await gitOut(deps, cwd, "rev-parse", "--verify", "-q", `refs/remotes/origin/${branch}^{commit}`);
 	return sha ? { branch, sha } : { error: `cannot read origin/${branch}` };
 }
+
+const FETCH_TRIES = 3;
+const FETCH_PAUSE_MS = 2_000;
+const FETCH_SPREAD_MS = 1_000;
+/** git's words for a ref lock another process holds: `cannot lock ref '…'` (files backend, also with `Unable to create '….lock': File exists`), `cannot lock references` (reftable). */
+export const isRefLockError = (output: string): boolean => /cannot lock ref|Unable to create '[^']*\.lock'|\.lock': File exists/i.test(output);
 
 /** Whether `ancestor` is in `commit`'s history; undefined when git cannot say. */
 async function contains(deps: PrDeps, cwd: string, commit: string, ancestor: string): Promise<boolean | undefined> {
@@ -472,7 +492,7 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 			// 1. final-check: the full suite, recorded as evidence by the runner. A failure is fixed.
 			check: phase<Plain>(async (task, runtime, context, live) => {
 				// The base this check runs against, so the merge gate can tell it moved. Best effort: unread, the gate goes by whether the pushed commit contains the base.
-				const read = await live(readBase(deps, task.input.cwd));
+				const read = await live(readBase(deps, task.input.cwd, runtime.signal));
 				const state = "sha" in read ? carryOf(task.state.checkpoint, { base: read.sha }) : task.state.checkpoint;
 				const suite = await live(deps.suite(task.input.cwd, runtime.signal, suiteRun));
 				if (suite.error) return stop(runtime, context, state, `the final check could not run: ${trimmed(suite.error)}`, at("check", state));
@@ -790,7 +810,7 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 				// S17: the pushed commit does not contain the base as it is now: what would be merged was never tested against it. Merge the base in first;
 				// the suite, the push, CI, and a new approval follow. The test is containment, not "moved since the final check": a base that moved before
 				// the check (recorded then, absent from the branch) or a loop from before this version (no recorded base) needs the sync just the same.
-				const base = await live(readBase(deps, cwd));
+				const base = await live(readBase(deps, cwd, runtime.signal));
 				if ("error" in base) return stop(runtime, context, state, `cannot read the base branch before the merge: ${base.error}`, at("ready", state));
 				const has = await live(contains(deps, cwd, state.sha, base.sha));
 				if (has === undefined) return stop(runtime, context, state, `git cannot tell whether ${short(state.sha)} contains origin/${base.branch}`, at("ready", state));

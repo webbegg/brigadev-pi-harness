@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Two runner PR loops fetching the base at the same moment from sibling worktrees (which share refs) could fail on `cannot lock ref`, and the merge gate stopped for a person over an error that clears by itself (#81). A base fetch that loses a ref lock (before the final check or at the merge gate) is now tried up to 3 times, about 2 s then 4 s apart with a random spread so colliding loops do not retry in step; any other fetch error still stops at once, and a runner that is closing starts no further try.
 - The runner's PR loop resumed a base-sync conflict at the final check, so a conflict nobody resolved ran the suite, push, CI, and a new merge approval only to conflict again (#80). `resume` now tries the sync again: unresolved, it stops at once with the same reason; once the base is merged into the branch, it goes on to the final check. The same holds after a failed `git merge --abort`. A merge the person resolved and staged but did not commit is no longer aborted: the loop stops with `commit it (git commit --no-edit), then resume`. The conflict stop names the base commit to merge and the worktree.
 
 ## [0.29.0] - 2026-11-29
