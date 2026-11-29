@@ -7,20 +7,23 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { isToolCallEventType, type ExtensionAPI, type ExtensionContext, type ToolCallEvent, type ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import { writesOutsideSurfaces } from "../lib/bash-writes.ts";
 import { BUS, publish, type GuardDecision, type ModeState } from "../lib/bus.ts";
-import { classifyCommand } from "../lib/command-classifier.ts";
-import { readBranchFacts } from "../lib/commit-branch.ts";
+import { classifyCommand, COMMAND_KIND, type CommandMatch } from "../lib/command-classifier.ts";
+import { onFeatureBranch, readBranchFacts } from "../lib/commit-branch.ts";
 import { branchSlug, evidenceFile, readEvidence } from "../lib/evidence.ts";
 import { checkRefusal, resolveCommand } from "../lib/check.ts";
-import { askConfirm } from "../lib/human-prompt.ts";
+import { askPermission } from "../lib/human-prompt.ts";
+import { showPermissionCard, type CardHost } from "../lib/permission-card.ts";
+import { actionsOf, commandDialog, grantable, outsideWriteDialog, sensitiveFileDialog, toolDialog, whyNote, type PermissionDialog } from "../lib/permission-dialog.ts";
+import { classifyMcpTool, mcpInputPreview } from "../lib/mcp-tools.ts";
 import { bashWritesEvidence, CHECK_TOOL, decideBashCommand, decideFileAccess, EVIDENCE_BLOCK, hideSensitiveResults, isProtectedPath, runYoloDirCommand, secureYoloDirs, sensitiveWords, shellCallOf, tempRoots, trustedTempRoots, type PathVerdict } from "../lib/guard-rules.ts";
-import { commandPreview, isPermissionMode, isSensitivePath, MODE_PROMPT, PERMISSION_MODE, type PermissionMode } from "../lib/permission-policy.ts";
+import { decideCommand, isPermissionMode, isSensitivePath, MODE_PROMPT, PERMISSION_MODE, type PermissionMode } from "../lib/permission-policy.ts";
 import { canonicalPath, expandHome, isInside } from "../lib/paths.ts";
 import { decidePrGate, opensPrCreate, PR_FACTS_ERROR_REASON, prCreateDirectory, prGateBlockMessage, prGateDialogText, riskMapFor, UNRESOLVED_DIRECTORY_REASON, type PrGateDecision } from "../lib/pr-gate.ts";
 import { brigadevHome, repoDocsDir } from "../lib/repo-docs.ts";
@@ -55,6 +58,102 @@ export default function (pi: ExtensionAPI) {
 	let mode: PermissionMode = PERMISSION_MODE.NORMAL;
 	// Per-session grants for directories outside the project root.
 	const outsideGrants = new Set<string>();
+	// Actions ("open a pull request") the user said yes to for the rest of the session; only those `grantable` allows, memory only.
+	const sessionGrants = new Set<string>();
+	// The push URLs a "yes for this session" to a push covered, each with the fingerprint of the hooks and settings it ran with
+	// (`pushCode`): a later push is covered only to one of them, running the same code.
+	const pushGrants = new Set<string>();
+	/**
+	 * The grant that lets these matches run without asking, or undefined: each must be grantable, every action granted, and a push must go
+	 * to a granted URL (`pushUrls`: where git says the command's pushes land; undefined when they may not be granted).
+	 */
+	const grantFor = (matches: readonly CommandMatch[], pushUrls: readonly string[] | undefined): string | undefined => {
+		if (isChild || !grantable(matches)) return undefined;
+		if (matches.some((match) => match.push) && (!pushUrls || !pushUrls.every((url) => pushGrants.has(url)))) return undefined;
+		const actions = actionsOf(matches);
+		if (!actions.every(({ action }) => sessionGrants.has(action))) return undefined;
+		return `brigadev: allowed for this session (${actions.map(({ action }) => action).join(" + ")})`;
+	};
+
+	/**
+	 * A fingerprint of the code a push from `cwd` to `remote` runs besides git: the `pre-push` and `reference-transaction` hooks (wherever
+	 * `core.hooksPath` puts them; content and executable bit), hooks written in the config (`hook.*`), and the settings that name a program
+	 * or change how git reaches the remote (`core.hooksPath`, `sshCommand`, `fsmonitor`, `askPass`, `gitProxy`, credential helpers, signing
+	 * (`push.gpgSign`, `gpg.*`), `url.*`, `protocol.*`, the remote's `receivepack` and `vcs`). Undefined when it cannot be read.
+	 * Only the hook files are read, not what they call (`npm test`, husky's own script).
+	 */
+	const pushCode = async (cwd: string, remote: string): Promise<string | undefined> => {
+		const hash = createHash("sha256");
+		for (const hook of ["pre-push", "reference-transaction"]) {
+			const found = await exec("git", ["rev-parse", "--git-path", `hooks/${hook}`], { cwd, timeout: 10_000 }).catch(() => undefined);
+			if (found?.code !== 0 || !found.stdout.trim()) return undefined;
+			const file = resolve(cwd, found.stdout.trim());
+			try {
+				const executable = (statSync(file).mode & 0o111) !== 0;
+				hash.update(`${hook}:${executable}:`).update(readFileSync(file)).update("\0");
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
+				hash.update(`${hook}:none\0`);
+			}
+		}
+		const keys = `^(core\\.(hookspath|sshcommand|fsmonitor|askpass|gitproxy)|credential\\..*helper|hook\\..*|push\\.gpgsign|gpg\\..*|url\\..*|protocol\\..*|remote\\.${remote.replace(/\./g, "\\.")}\\.(receivepack|vcs))$`;
+		const settings = await exec("git", ["config", "--get-regexp", keys], { cwd, timeout: 10_000 }).catch(() => undefined);
+		if (settings?.code !== 0 && settings?.code !== 1) return undefined;
+		return hash.update(settings.code === 0 ? settings.stdout : "").digest("hex");
+	};
+
+	/**
+	 * Where the command's plain pushes land, asked of git at `cwd`: for each one, the push URLs of its remote, each with the fingerprint of
+	 * the code the push runs (`pushCode`), so a grant asks again when a hook or such a setting appears or changes. Undefined (no grant) unless
+	 * HEAD is on a feature branch, each push sends that branch to the same name (no ref, `HEAD`, or its name), `push.default` is unset,
+	 * `simple`, or `current`, and the remote has no `push` refspec or `mirror` setting. Any git failure is undefined. [] when nothing pushes.
+	 */
+	const pushDestinations = async (matches: readonly CommandMatch[], cwd: string): Promise<string[] | undefined> => {
+		const pushes = matches.filter((match) => match.push);
+		if (pushes.length === 0) return [];
+		const facts = await readBranchFacts(exec, cwd).catch(() => undefined);
+		if (!facts || !onFeatureBranch(facts) || !facts.currentBranch) return undefined;
+		const branch = facts.currentBranch;
+		/** A setting's value; "" when unset (exit 1); undefined when git fails. */
+		const setting = async (...args: string[]): Promise<string | undefined> => {
+			const result = await exec("git", ["config", ...args], { cwd, timeout: 10_000 }).catch(() => undefined);
+			return result?.code === 0 ? result.stdout.trim() : result?.code === 1 ? "" : undefined;
+		};
+		const pushDefault = await setting("--get", "push.default");
+		if (pushDefault === undefined || !["", "simple", "current"].includes(pushDefault)) return undefined;
+		// A push that recurses into submodules also sends each one to the submodule's own remote, which nobody granted. git takes whichever
+		// of the two settings it reads last, so each must keep the push out of submodules on its own.
+		const recurse = await setting("--get", "push.recurseSubmodules");
+		const recurseAll = await setting("--type=bool", "--get", "submodule.recurse");
+		if (recurse === undefined || recurseAll === undefined || recurseAll === "true") return undefined;
+		if (!["", "no", "false", "check"].includes(recurse.toLowerCase())) return undefined;
+		const urls: string[] = [];
+		for (const { push } of pushes) {
+			if (!push || (push.ref !== undefined && push.ref !== "HEAD" && push.ref !== branch)) return undefined;
+			let remote = push.remote;
+			// git's default remote for a push: the branch's pushRemote, remote.pushDefault, the branch's remote, then origin.
+			for (const key of [`branch.${branch}.pushRemote`, "remote.pushDefault", `branch.${branch}.remote`]) {
+				if (remote) break;
+				const value = await setting("--get", key);
+				if (value === undefined) return undefined;
+				remote = value || undefined;
+			}
+			remote ??= "origin";
+			if (!/^[A-Za-z0-9._-]+$/.test(remote)) return undefined;
+			if ((await setting("--get-all", `remote.${remote}.push`)) !== "" || (await setting("--get", `remote.${remote}.mirror`)) !== "") return undefined;
+			// git pushes to every push URL of the remote (several `pushurl`s, or several `url`s): each one must be granted.
+			const found = await exec("git", ["remote", "get-url", "--push", "--all", remote], { cwd, timeout: 10_000 }).catch(() => undefined);
+			const remoteUrls = found?.code === 0 ? found.stdout.split("\n").map((line) => line.trim()).filter(Boolean) : [];
+			if (remoteUrls.length === 0) return undefined;
+			// A remote on this machine (a path, `file://`) runs its own hooks and config during the push, which `pushCode` does not read; a
+			// `<helper>::<address>` URL (`ext::`, `hg::`) runs a transport program.
+			if (remoteUrls.some((url) => /^file:/i.test(url) || /^[A-Za-z0-9+.-]+::/.test(url) || !(/^[a-z][a-z0-9+.-]*:\/\//i.test(url) || /^[^/:]+:/.test(url)))) return undefined;
+			const code = await pushCode(cwd, remote);
+			if (code === undefined) return undefined;
+			urls.push(...remoteUrls.map((url) => `${url}\0${code}`));
+		}
+		return urls;
+	};
 
 	const projectRoot = (ctx: ExtensionContext) => canonicalPath(process.env[CHILD_ENV.PROJECT_ROOT] ?? ctx.cwd);
 
@@ -116,6 +215,8 @@ export default function (pi: ExtensionAPI) {
 	interface Judging {
 		event: { toolCallId: string; toolName: string; input: unknown };
 		asked: boolean;
+		/** Set when a session grant let the call run unasked: published, so the guard log shows what ran on it. */
+		granted?: string;
 	}
 	const judging = new AsyncLocalStorage<Judging>();
 	const announce = (current: Judging, action: GuardDecision["action"], reason?: string) => {
@@ -127,15 +228,35 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	/** Asks the user, in the TUI or from the web (first answer wins); without a UI (print mode, subagents) the answer is no. */
-	const confirm = async (ctx: ExtensionContext, title: string, body: string): Promise<boolean> => {
+	/** `busReason`: what the guard bus records for the confirm (the classifier's terse reason); the dialog's plain title otherwise. */
+	/** Marks the call being judged as allowed by a session grant. */
+	const noteGrant = (reason: string) => {
+		const current = judging.getStore();
+		if (current) current.granted = reason;
+	};
+
+	/**
+	 * The TUI shows the permission card (details behind `d`); an RPC client (T3 Code) gets Pi's select with the short text and "Show details".
+	 * A "yes for this session" records the card's actions as granted. Returns whether the call may run.
+	 */
+	const confirm = async (ctx: ExtensionContext, dialog: PermissionDialog, busReason?: string, pushUrls: readonly string[] = []): Promise<boolean> => {
 		if (isChild || !ctx.hasUI) return false;
 		const current = judging.getStore();
 		if (current) {
 			current.asked = true;
-			announce(current, "confirm", title);
+			announce(current, "confirm", busReason ?? dialog.title);
 		}
+		const ui = ctx.ui as unknown as Partial<CardHost>;
+		const show = ctx.mode === "tui" && typeof ui.custom === "function" ? (signal: AbortSignal) => showPermissionCard(ui as CardHost, dialog.title, dialog.card, signal) : undefined;
+		const spec = { source: "guard", title: dialog.title, body: dialog.body, details: dialog.details, level: dialog.card.level, ...(dialog.sessionLabel ? { sessionLabel: dialog.sessionLabel } : {}) };
 		// The run's abort signal (Esc, the web Abort) closes the dialog and the web prompt, so a late answer cannot resume an aborted call.
-		return askConfirm(pi.events, ctx, { source: "guard", title, body }, ctx.signal);
+		const answer = await askPermission(pi.events, ctx, spec, ctx.signal, show);
+		if (answer === "session" && dialog.card.sessionActions) {
+			for (const action of dialog.card.sessionActions) sessionGrants.add(action);
+			for (const url of pushUrls) pushGrants.add(url);
+			ctx.ui.notify(`brigadev: won't ask again this session for: ${dialog.card.sessionActions.join(", ")}`, "info");
+		}
+		return answer !== "no";
 	};
 
 	/** Top of the repository that holds `dir` (canonical); `dir` itself when git cannot tell (not a repository, a failure). */
@@ -148,9 +269,9 @@ export default function (pi: ExtensionAPI) {
 	 * One file-access decision for a path a tool call touches (read, write, edit, the `path` of grep/find/ls, or the working directory a background
 	 * process starts in): sensitive-path question, outside-project grant. Returns a block, or undefined to let it run.
 	 * `isDirectory`: the path is a working directory, so a sensitive folder (`.ssh`) counts as sensitive and an outside
-	 * directory is granted as itself, not as its parent (the folder of a file).
+	 * directory is granted as itself, not as its parent (the folder of a file). `why`: the `# why:` note of a shell tool's command, for the dialog.
 	 */
-	const checkPath = async (toolName: string, rawPath: string, absolute: string, isWrite: boolean, ctx: ExtensionContext, isDirectory = false): Promise<{ block: true; reason: string } | undefined> => {
+	const checkPath = async (toolName: string, rawPath: string, absolute: string, isWrite: boolean, ctx: ExtensionContext, isDirectory = false, why?: string): Promise<{ block: true; reason: string } | undefined> => {
 		const root = projectRoot(ctx);
 		// Protected paths (the agent folder, ~/.pi, the harness install, credential and shell startup files, git config and hooks) are never
 		// trusted folder content, in any mode: a write there falls back to the outside-project question even under the temp dir or a secure folder.
@@ -172,7 +293,8 @@ export default function (pi: ExtensionAPI) {
 
 		let verdict: PathVerdict;
 		if (decision.action === "ask" && decision.kind === "sensitive") {
-			const ok = await confirm(ctx, "brigadev: sensitive file", `${toolName} ${rawPath}\n\nThis path commonly holds secrets or credentials. Allow?`);
+			const dialog = sensitiveFileDialog(toolName, rawPath, isWrite, why, isDirectory && toolName === "bg_start");
+			const ok = await confirm(ctx, dialog, "brigadev: sensitive file");
 			if (!ok) return { block: true, reason: `User declined access to sensitive file ${rawPath}` };
 			verdict = decision.then;
 		} else verdict = decision;
@@ -181,7 +303,8 @@ export default function (pi: ExtensionAPI) {
 		if (verdict.action === "ask") {
 			if ([...outsideGrants].some((granted) => isInside(granted, absolute))) return undefined;
 			const target = isDirectory ? absolute : verdict.target;
-			const ok = await confirm(ctx, "brigadev: write outside project", `${toolName} ${absolute}\n\nOutside the project root ${root}. Allow writes under ${target} for this session?`);
+			const dialog = outsideWriteDialog(toolName, absolute, root, target, why);
+			const ok = await confirm(ctx, dialog, "brigadev: write outside project");
 			if (!ok) return { block: true, reason: `User declined write outside the project root: ${absolute}` };
 			outsideGrants.add(target);
 		}
@@ -195,9 +318,22 @@ export default function (pi: ExtensionAPI) {
 	 * failing) asks instead of passing, and so does a `gh pr create` whose directory cannot be resolved.
 	 */
 	const prGate = async (command: string, commandCwd: string): Promise<{ decision: PrGateDecision; categories: RiskCategory[] } | undefined> => {
+		let dir: string | undefined;
 		try {
-			const dir = prCreateDirectory(command, commandCwd);
-			if (!dir) return opensPrCreate(command) ? { decision: { action: "ask", reasons: [UNRESOLVED_DIRECTORY_REASON] }, categories: [] } : undefined;
+			dir = prCreateDirectory(command, commandCwd);
+		} catch (error) {
+			return prFactsError(error);
+		}
+		if (!dir) return opensPrCreate(command) ? { decision: { action: "ask", reasons: [UNRESOLVED_DIRECTORY_REASON] }, categories: [] } : undefined;
+		return prGateAt(dir);
+	};
+	const prFactsError = (error: unknown): { decision: PrGateDecision; categories: RiskCategory[] } => ({
+		decision: { action: "ask", reasons: [`${PR_FACTS_ERROR_REASON} (${String((error as Error)?.message ?? error).split("\n")[0].slice(0, 200)})`] },
+		categories: [],
+	});
+	/** The PR gate for a PR opened from `dir` (a `gh pr create`'s directory, or the session's for an MCP tool that opens one). */
+	const prGateAt = async (dir: string): Promise<{ decision: PrGateDecision; categories: RiskCategory[] } | undefined> => {
+		try {
 			const settings = readSettings();
 			const risk = await branchRisk(exec, dir, riskMapFor(settings));
 			if (!risk?.branch) return undefined;
@@ -217,7 +353,7 @@ export default function (pi: ExtensionAPI) {
 			});
 			return { decision, categories: (Object.keys(risk.categories) as RiskCategory[]).filter((category) => category === "security" || category === "data" || category === "contract") };
 		} catch (error) {
-			return { decision: { action: "ask", reasons: [`${PR_FACTS_ERROR_REASON} (${String((error as Error)?.message ?? error).split("\n")[0].slice(0, 200)})`] }, categories: [] };
+			return prFactsError(error);
 		}
 	};
 
@@ -228,8 +364,20 @@ export default function (pi: ExtensionAPI) {
 		return "command" in choice ? { command: choice.command } : undefined;
 	};
 
-	pi.on("session_start", async (_event, ctx) => restoreMode(ctx));
-	pi.on("session_tree", async (_event, ctx) => restoreMode(ctx));
+	// A new, resumed, or forked session, and a `/tree` move to another point of the conversation, start with no "yes for this session":
+	// the answer belonged to the conversation the user left.
+	const clearSessionGrants = () => {
+		sessionGrants.clear();
+		pushGrants.clear();
+	};
+	pi.on("session_start", async (_event, ctx) => {
+		clearSessionGrants();
+		return restoreMode(ctx);
+	});
+	pi.on("session_tree", async (_event, ctx) => {
+		clearSessionGrants();
+		return restoreMode(ctx);
+	});
 	// A compaction drops the notice from the model's context: announce the mode again on the next turn.
 	pi.on("session_compact", async () => {
 		announcedMode = undefined;
@@ -266,12 +414,12 @@ export default function (pi: ExtensionAPI) {
 				const refusal = checkRefusal(command);
 				if (refusal) return { block: true, reason: `Blocked by brigadev guard: ${refusal}` };
 				for (const { word, absolute } of sensitiveWords(command, commandCwd)) {
-					const blocked = await checkPath(event.toolName, word, absolute, false, ctx, true);
+					const blocked = await checkPath(event.toolName, word, absolute, false, ctx, true, whyNote(command));
 					if (blocked) return blocked;
 				}
 			}
 			if (shell.cwd !== undefined) {
-				const blocked = await checkPath(event.toolName, shell.cwd, commandCwd, true, ctx, true);
+				const blocked = await checkPath(event.toolName, shell.cwd, commandCwd, true, ctx, true, whyNote(command));
 				if (blocked) return blocked;
 			}
 			const surfaces = writerSurfaces();
@@ -292,19 +440,51 @@ export default function (pi: ExtensionAPI) {
 			// The PR gate shares the PR confirmation (every mode: a PR creation always asks; one dialog, the reasons and the note appended). It asks on its own only if the policy let a PR command run unasked.
 			const pr = isChild ? undefined : await prGate(command, commandCwd);
 			const prBlock = pr?.decision.action === "ask" ? { block: true as const, reason: prGateBlockMessage(pr.decision, pr.categories) } : undefined;
-			if (decision.action === "confirm") {
+			// A session grant skips the policy question; the PR gate still asks on its own when it finds a problem.
+			const pushUrls = decision.action === "confirm" && !isChild && grantable(decision.matches) ? await pushDestinations(decision.matches, commandCwd) : undefined;
+			const granted = decision.action === "confirm" ? grantFor(decision.matches, pushUrls) : undefined;
+			if (decision.action === "confirm" && !granted) {
 				const prText = pr ? prGateDialogText(pr.decision) : "";
-				const ok = await confirm(ctx, `brigadev: ${decision.reason}`, `${commandPreview(command)}${prText ? `\n\n${prText}` : ""}\n\nRun it?`);
+				const dialog = commandDialog(command, decision.matches, prText || undefined, undefined, { sessionGrant: pushUrls !== undefined });
+				const ok = await confirm(ctx, dialog, `brigadev: ${decision.reason}`, pushUrls);
 				if (!ok) return prBlock ?? { block: true, reason: `User declined: ${decision.reason}` };
 			} else if (pr && prBlock) {
-				const ok = await confirm(ctx, "brigadev: PR risk gate", `${commandPreview(command)}\n\n${prGateDialogText(pr.decision)}\n\nOpen the PR anyway?`);
+				const matches = classifyCommand(command);
+				const dialog = commandDialog(command, matches.length > 0 ? matches : [{ kind: COMMAND_KIND.DELIVERY, reason: "gh pr create" }], prGateDialogText(pr.decision), "Open the PR anyway?", { sessionGrant: false });
+				const ok = await confirm(ctx, dialog, "brigadev: PR risk gate");
 				if (!ok) return prBlock;
 			}
+			if (granted) noteGrant(granted);
 			// The command will run: remember the tree so tool_result can see what it changed.
 			if (surfaces) {
 				const snapshot = await takeSnapshot(exec, projectRoot(ctx));
 				if (snapshot) beforeBash.set(event.toolCallId, snapshot);
 			}
+			return undefined;
+		}
+
+		// MCP tools that deliver or publish (T3 Code's or GitHub's pull_request_create, a merge, a push, a PR comment) follow the
+		// same policy as the gh/git command they stand for; opening a PR also runs the PR gate, on the session's directory.
+		const mcp = classifyMcpTool(event.toolName);
+		if (mcp) {
+			const decision = decideCommand([mcp], mode, isChild);
+			if (decision.action === "block") return { block: true, reason: decision.reason };
+			const pr = mcp.opensPr && !isChild ? await prGateAt(projectRoot(ctx)) : undefined;
+			const prBlock = pr?.decision.action === "ask" ? { block: true as const, reason: prGateBlockMessage(pr.decision, pr.categories, event.toolName) } : undefined;
+			const prText = pr ? prGateDialogText(pr.decision) : "";
+			const preview = `${event.toolName}\n${mcpInputPreview(event.input)}`;
+			// An MCP push is never plain (`CommandMatch.push`), so no grant covers it.
+			const granted = decision.action === "confirm" ? grantFor(decision.matches, undefined) : undefined;
+			if (decision.action === "confirm" && !granted) {
+				const dialog = toolDialog(preview, decision.matches, prText || undefined);
+				const ok = await confirm(ctx, dialog, `brigadev: ${decision.reason}`);
+				if (!ok) return prBlock ?? { block: true, reason: `User declined: ${decision.reason}` };
+			} else if (pr && prBlock) {
+				const dialog = toolDialog(preview, [mcp], prText, "Open the PR anyway?", { sessionGrant: false });
+				const ok = await confirm(ctx, dialog, "brigadev: PR risk gate");
+				if (!ok) return prBlock;
+			}
+			if (granted) noteGrant(granted);
 			return undefined;
 		}
 
@@ -326,7 +506,9 @@ export default function (pi: ExtensionAPI) {
 		const current: Judging = { event, asked: false };
 		const result = await judging.run(current, () => decideToolCall(event, ctx));
 		if (result?.block) announce(current, "block", result.reason);
-		else if (current.asked) announce(current, "allow");
+		// A grant is named even when the PR gate asked on its own: the policy question was skipped on the grant (the gate's "yes" is
+		// the confirm before it in the log).
+		else if (current.asked || current.granted) announce(current, "allow", current.granted);
 		return result;
 	});
 

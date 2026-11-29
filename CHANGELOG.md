@@ -15,6 +15,86 @@
 
 - `check` with a leading `cd` into the run's repository (`cd .worktrees/x && npm test` from the main checkout) recorded the run as `unknown`; it now records `pass` or `fail` like the bash recorder, so a worktree's RED and GREEN count for its PR gate.
 
+## [0.28.3] - 2026-11-29
+
+### Changed
+
+- T3 Code and other RPC clients can open a permission's details: every guard question is a list with **Show details**, which asks again with the full WHAT IT WILL DO and RISK sections, like `d` on the card and "Show details" on the web page. The question waits as a permission (`blockedKind`), not as a plain question.
+
+### Fixed
+
+- A "yes for this session" survived `/tree` navigation to another point of the conversation. It now ends there, like on a new session: the same action asks again.
+- The guard log showed a bare "allow" when a session grant let a PR open and the PR gate still asked about its own problem. It now names the grant.
+
+## [0.28.2] - 2026-11-28
+
+### Fixed
+
+- `brigadev-verify` launched from a worktree was judged against the main checkout's branch and tree, so it was rejected as "already verified" (and would have reviewed the wrong code). The `subagent` tool takes `cwd`, a checkout inside the project such as `.worktrees/<name>`: the children run there, and the verify budget and its evidence record use that worktree's branch and tree. A path outside the project, or a folder that is not a checkout root, is rejected; so is a writer, whose surfaces and checks stay the project's.
+- A push granted for the session ran whatever hooks and settings came later. The grant now remembers the code a push runs besides git: the `pre-push` and `reference-transaction` hooks wherever `core.hooksPath` puts them, hooks written in the config (`hook.*`), and the settings that run a program or change how git reaches the remote (`core.sshCommand`, `core.fsmonitor`, `core.askPass`, `core.gitProxy`, credential helpers, `push.gpgSign` and `gpg.*`, `url.*`, `protocol.*`, the remote's `receivepack` and `vcs`). When any of it appears or changes, the push asks again, and may be granted again. A repository whose hooks stay the same (husky included) keeps its grant. Only the hook files are read, not what they call.
+- A push grant is no longer offered when the push may reach a place nobody granted: when `push.recurseSubmodules` or `submodule.recurse` makes it push submodules (git takes whichever it reads last, so either one counts); to a remote on this machine (a path or `file://`), whose own hooks run during the push; or to a `<helper>::` URL (`ext::`, `hg::`), which runs a transport program.
+
+## [0.28.1] - 2026-11-28
+
+### Fixed
+
+- gh writes outside PRs and issues ran without a question. They now ask with their own words, in every mode except repository settings, which stay unasked in yolo like issue writes:
+  - deletes (High): `gh issue delete`, `gh label delete`, `gh run delete`, `gh cache delete`, `gh gist delete`, `gh repo deploy-key delete`, `gh repo autolink delete`, `gh release delete-asset`, `gh ssh-key delete`, `gh gpg-key delete`, `gh codespace delete`, `gh project delete|item-delete|field-delete`, `gh repo sync --force`;
+  - secrets and variables (High): `gh secret set|delete|remove`, `gh variable set|delete|remove`;
+  - visibility and access (High): `gh repo edit --visibility`, `gh repo deploy-key add`, `gh ssh-key add`, `gh gpg-key add`;
+  - credentials (High): `gh auth token|login|logout|refresh|switch|setup-git`;
+  - aliases (High): `gh alias set|import`, since an alias runs any command under a name the guard does not know;
+  - repository settings (Medium): `gh repo create`, `gh repo edit`, `gh repo rename`, `gh repo autolink create`, `gh issue transfer`, `gh label create|edit|clone`;
+  - CI workflows (Medium): `gh workflow run|enable|disable`, `gh run rerun|cancel`;
+  - gists (Medium): `gh gist create|edit`;
+  - pushes (Medium): `gh pr update-branch`;
+  - dependencies (Medium): `gh extension install|upgrade`.
+- `-R`/`--repo` written before the group (`gh -R o/r secret set X`, `gh -R o/r pr create`) hid the command from the guard. gh's own aliases (`gh ext`, `gh cs`, `gh gist new`, `gh repo new`, `gh release new`) now read as the commands they stand for.
+- `gh api`'s method is read the way gh reads it: the last `-X`/`--method`, written `-XDELETE`, `-X=DELETE`, `-iX DELETE`, or lowercase, and never another flag's value (`-p -XGET`, `--jq --method=GET`). A joined field (`-fbody=x`, `--field=k=v`) counts as a write.
+
+## [0.28.0] - 2026-11-27
+
+### Added
+
+- Permission questions offer a third answer for a closed list of actions: "Yes, and don't ask again this session". It covers opening a PR (`gh pr create`), writing to a PR or issue (`gh pr comment`, `gh issue create`, the MCP comment tools), and a plain `git push` of the current feature branch: a literal `git push [-u|-q|-v|-n] [<remote> [<branch>]]` with nothing else on the command line but `gh pr`/`gh issue` calls and comments, where git confirms it lands on the same branch name (`push.default` unset, `simple`, or `current`; no `push` refspec or mirror on the remote), and only to push URLs the grant was given for (every push URL of the remote). The guard then stops asking about that action until the session ends; it is kept in memory only, and a new session starts with no grant. Everything else always asks: High-risk actions (deletes, force pushes, publishing, `sudo`, downloaded code), and Medium ones too wide for one yes (any `gh api` write, merges, dependency changes, commits on the default branch, MCP pushes, a push from the default branch or to another branch). A command that adds an action not granted still asks, and the PR risk gate still asks when it finds a problem. In the TUI it is the `s` key; in RPC clients (T3 Code) a three-option select; on the web prompt an "Approve for this session" button.
+
+### Changed
+
+- The permission dialog is short by default. In the TUI it is a card bordered in the risk color (red High, yellow Medium, green Low) that shows the action, one sentence of what it does, Why, a one-line Risk (level · can it be undone · who it affects), the command, and the PR gate's reasons; the full WHAT IT WILL DO and RISK sections open with `d`. RPC clients (T3 Code) get the same short text in Pi's confirm, and the web prompt folds the details under "Show details" and borders the card in the risk color.
+
+### Fixed
+
+- `gh pr close --delete-branch` (`-d`) deletes the PR's remote branch; it now asks as a delete (High) instead of a PR write.
+- A force push or a remote delete written with combined short flags (`git push -uf origin main`, `git push -ud origin old`) was read as a plain push (Medium); it now asks as a rewrite of remote refs (High).
+- The PR gate's reasons and the folder in the outside-project question show their control characters as escapes, like the command, so they cannot draw over the dialog.
+
+## [0.27.0] - 2026-11-27
+
+Permission dialogs say what the action will do, why the agent wants it (its `# why:` comment), and the risk: level, whether it can be undone, and who it affects. The guard also closes a gap where a quote inside a shell comment hid the next lines of a command from it.
+
+### Changed
+
+- The guard's permission dialogs explain the action in plain words: WHAT IT WILL DO (a sentence and the command), WHY (the agent's reason), and RISK (level, what could go wrong, whether it can be undone, who it affects). The agent gives its reason with a `# why: <reason>` comment on the command; without one the dialog warns that no reason was given. The reason's control characters are shown as escapes, so it cannot draw fake lines. Dialog titles change from `brigadev: <reason>` to `brigadev · Needs your permission: <action>` (also on the web prompt); the guard bus keeps the terse `brigadev: <reason>`.
+
+### Fixed
+
+- A quote or `<<` inside a shell comment (`# why: it's stale`) hid the next lines from the guard, so a push, a removal, or a publish after it ran without asking. The guard now judges each command both as written and with its comments blanked, and combines what it finds, so neither reading can hide a command from the other.
+- `$'…'` (ANSI-C quoting): `\'` no longer ends the quote for the guard, so `echo $'\' #'; rm -rf build` asks like `rm -rf build`.
+
+## [0.26.0] - 2026-11-26
+
+brigadev runs well inside T3 Code: an optional `brigadev-t3` add-on shows status chips and settles where the two sets of rules overlap, and `ask_user_choice` opens real dialogs in RPC clients. MCP tools that open a PR, merge, or push now go through the guard like their gh/git commands, and subagents no longer inherit MCP server credentials.
+
+### Added
+
+- `t3/`: brigadev-t3, an optional add-on for T3 Code (load it with `-e <path>/t3` in Pi's launch arguments in T3 Code's settings). It adds status chips for the loop phase, todo progress, and the last check, and a prompt section that settles where brigadev's and T3's rules overlap (subagents, PR tools, CI waits). It reads only the `brigadev:*` bus and does nothing outside T3 Code; `tests/t3-contract.test.ts` checks the channels it reads.
+- `ask_user_choice` asks with Pi's standard select and input dialogs in an RPC client with a UI (T3 Code, any `pi --mode rpc` front end) instead of telling the model to ask in chat.
+
+### Fixed
+
+- MCP tools that open a PR, merge, or push (T3 Code's `pull_request_create` / `pull_request_merge`, GitHub MCP's `create_pull_request`, `merge_pull_request`, `push_files`, …) ran with no guard decision. They now follow the policy of the gh/git commands they stand for, and opening a PR runs the PR gate. Names Pi cut to 64 characters are read as the strictest tool they could be.
+- Subagents no longer inherit environment variables named for an MCP server (`T3_MCP_URL`, `T3_MCP_BEARER_TOKEN`, …).
+
 ## [0.25.0] - 2026-11-25
 
 The pull request becomes the gate: commits are never blocked on test evidence, `gh pr create` needs a passing full-suite run on the committed HEAD, and every push and PR creation asks you in every mode (YOLO included). Deletes in the temp folders stop asking, and the runner gets a dollar cost cap per loop. Breaking: `/brigadev:force-commit` is gone, and YOLO asks before pushes and PRs.
