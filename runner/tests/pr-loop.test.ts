@@ -477,6 +477,39 @@ describe("the merge gate (A5)", () => {
 		assert.ok(logLines().some((line) => /PR loop needs you \(1\): base moved and the merge conflicts: app\.js/.test(line)));
 	});
 
+	it("S17: resume after a sync conflict tries the sync again: unresolved, it stops at once with no suite, push, or approval; resolved, it goes on to the check", async () => {
+		const suite = countedSuite();
+		const { id } = await begin({}, "app.js", suite.deps);
+		await atMerge(id);
+		const moved = pushMain("app.js", "conflicting line from main\n");
+		assert.equal((await mergeLoop(runner!, ws.docPath)).result, "delivered");
+		await atStop(id);
+		const runs = suite.runs();
+		const pushes = gh.pushes().length;
+		const comments = gh.comments.length;
+
+		// Nobody resolved it: the same stop again, right away.
+		assert.equal((await resumeLoop(runner!, ws.docPath)).result, "delivered");
+		// Wait for the next park, a stop or a merge approval, so the old behavior (on to the check) fails here instead of hanging.
+		const again = await driveTo(id, (pr) => pr.asleep && (pr.resumeKey === "resume-2" || pr.mergeKey === "merge-2"));
+		assert.equal(again!.phase, "needs-you", "stopped again, not asking for a merge approval");
+		assert.equal(again!.reason, "base moved and the merge conflicts: app.js");
+		assert.equal(suite.runs(), runs, "no suite run for a conflict nobody resolved");
+		assert.equal(gh.pushes().length, pushes, "no push");
+		assert.equal(gh.comments.length, comments + 1, "only the second needs-you comment: no merge-ready one");
+		assert.equal(git(ws.repo, "status", "--porcelain"), "");
+
+		// The person merges the base in and resolves the conflict: the sync sees the base in HEAD and goes on to the check.
+		git(ws.repo, "merge", "-q", "--no-edit", "-X", "ours", moved);
+		assert.equal((await resumeLoop(runner!, ws.docPath)).result, "delivered");
+		const ready = await atMerge(id);
+		assert.equal(ready.mergeKey, "merge-2");
+		assert.equal(suite.runs(), runs + 1, "the suite ran on the resolved merge");
+		assert.equal(gh.remoteSha(FEATURE_BRANCH), git(ws.repo, "rev-parse", "HEAD"));
+		assert.equal((await mergeLoop(runner!, ws.docPath)).result, "delivered");
+		assert.equal((await outcomeOf(id)).result.status, "merged");
+	});
+
 	it("an approval that does not come in 24 h stops with `merge approval expired`; resume asks again with a new key", async () => {
 		const { id } = await begin({});
 		await atMerge(id);

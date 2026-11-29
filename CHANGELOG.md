@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The runner's PR loop resumed a base-sync conflict at the final check, so a conflict nobody resolved ran the suite, push, CI, and a new merge approval only to conflict again (#80). `resume` now tries the sync again: unresolved, it stops at once with the same reason; once the base is merged into the branch, it goes on to the final check. The same holds after a failed `git merge --abort`.
+
 ## [0.29.0] - 2026-11-29
 
 ### Added
