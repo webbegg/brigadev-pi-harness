@@ -494,7 +494,8 @@ test("web-server: SSE sends a heartbeat comment and drops the subscriber when th
 	try {
 		const secret = await login(server);
 		const c = await sse(server, "/events", auth(secret));
-		await new Promise((r) => setTimeout(r, 90));
+		// Wait for the comment instead of a fixed 90 ms: a loaded machine can delay the 20 ms timer past any short sleep.
+		for (const deadline = Date.now() + 3000; !c.raw.some((m) => m.startsWith(":")) && Date.now() < deadline; ) await new Promise((r) => setTimeout(r, 10));
 		assert.ok(c.raw.some((m) => m.startsWith(":")), "heartbeat comment");
 		c.close();
 		await new Promise((r) => setTimeout(r, 50));

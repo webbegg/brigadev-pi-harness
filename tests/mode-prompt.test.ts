@@ -7,6 +7,7 @@ import { after, before, describe, it } from "node:test";
 import { MODE_PROMPT } from "../lib/permission-policy.ts";
 import { createFakeCtx, createFakePi } from "./helpers/fake-pi.ts";
 import { installPiStubs } from "./helpers/pi-stubs-loader.ts";
+import { selectVia } from "./helpers/rpc-select.ts";
 
 const saved = { ...process.env };
 let dir: string, repo: string;
@@ -37,7 +38,7 @@ async function session(branch: unknown[] = []) {
 	guard(pi);
 	const ctx: any = createFakeCtx({ cwd: repo, hasUI: true });
 	ctx.sessionManager = { getBranch: () => branch };
-	ctx.ui.select = async () => undefined;
+	ctx.ui.select = selectVia((title, body, opts) => ctx.ui.confirm(title, body, opts));
 	await pi.fire("session_start", {}, ctx);
 	return {
 		pi,

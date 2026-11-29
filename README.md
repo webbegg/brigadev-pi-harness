@@ -28,12 +28,14 @@ Check it loaded: `/brigadev:status`. Run `/brigadev:doctor` if something looks o
 | 5. Verify | A path-based risk tier (shown by `check`) decides the checks: T2 (data, security, contract) branches get one independent `brigadev-verify` before the PR; blocker fixes are proven by a repro test RED→GREEN. | `subagent`, `Risk: <category>` line |
 | 6. Commit / PR | Each finished unit is committed on a `type/description` branch; push, PR, and merge go through the guard. `brigadev-review` runs only on request or once before the PR, with the tier's lenses ([review tiers](docs/configuration.md#review-tiers)). | `brigadev-branch-pr`, `brigadev-review` |
 
-Large multi-session work gets one feature document in the repo docs folder (`/track`); small work leaves no artifacts. A long session compacts itself (see Configuration). Start a day-to-day task from `alt+w` or `/brigadev:start`: feature, ticket, bug fix, refactor, my PRs' feedback, or a team PR review.
+Large multi-session work gets one feature document in the repo docs folder (`/track`); small work leaves no artifacts. A long session compacts itself (see Configuration). Start a day-to-day task from `alt+w` or `/brigadev:start`: a GitHub issue (read, typed as bug, feature, docs, or refactor with a confidence, then worked in that lane), feature, ticket, bug fix, docs change, refactor, my PRs' feedback, or a team PR review. Bugs show a `Reproduced:` block before any source edit; features (except quick changes) an `Analysis:` block with a probe that fails on the current code. PR bodies carry a `Review depth` (glance, focused, deep, from the tier) and side-effect, performance, and backward-compatibility ratings.
+
+Every close ends with an `Outcome:`: **success** (the work shipped as asked), **flawed** (the agent produced the wrong thing: fix the prompt, the context, or add an eval case), **blocked** (the environment lacked something: a credential, a service, a dependency), or **manual** (a boundary drawn on purpose that a person handles).
 
 ## Safety
 
 - **Modes:** `NORMAL` (default) and `YOLO`, switched with `/brigadev:mode`. The mode is announced as a context message, never written into the system prompt, so switching keeps the prompt cache.
-- **Always asks, in both modes:** destructive commands (`rm -rf dir`, `git reset --hard`, force push), publish (`npm publish`, `gh pr merge`), privileged (`sudo`, `curl | sh`), dependency installs, writes outside the project, secret files, and protected paths (`.git/hooks`, shell rc files, `~/.pi`). Catastrophic commands (`rm -rf ~`, `mkfs`) are blocked. Every push and PR creation asks too, in both modes (`git push`, `git subtree push`, `gh repo create --push`, `gh pr create`/`new`, and a PR opened through `gh api`): no code leaves your machine without your yes. NORMAL also asks before issue writes and commits on the default branch; YOLO runs them. Without a UI, "ask" means block.
+- **Always asks, in both modes:** destructive commands (`rm -rf dir`, `git reset --hard`, force push), publish (`npm publish`, `gh pr merge`), privileged (`sudo`, `curl | sh`), dependency installs, writes outside the project, secret files, and protected paths (`.git/hooks`, shell rc files, `~/.pi`). Catastrophic commands (`rm -rf ~`, `mkfs`) are blocked. Every push and PR creation asks too, in both modes (`git push`, `git subtree push`, `gh repo create --push`, `gh pr create`/`new`, a PR opened through `gh api`, and MCP tools that open a PR, merge, or push, such as T3 Code's or GitHub's): no code leaves your machine without your yes. NORMAL also asks before issue writes and commits on the default branch; YOLO runs them. Without a UI, "ask" means block.
 - **Evidence gate (at the PR):** commits are never gated. `gh pr create` on a branch that commits source asks (and blocks without a UI) until a passing full-suite run is recorded for the committed HEAD; docs-only edits after the run do not invalidate it. The same gate asks for a `brigadev-verify` run on T2 branches and a RED→GREEN test after verify blockers, and it asks instead of passing when it cannot read the facts. Only you can open the PR past it, in the dialog.
 - **Subagents** never wait on a person: the guard denies what would need confirmation, and writers are held to their allowed edit surfaces.
 
@@ -46,7 +48,9 @@ The `subagent` tool runs an agent in its own `pi --mode json` process, synchrono
 - `brigadev-explore`: read-only exploration.
 - `brigadev-worker`: bounded writer; needs narrow `allowedEditSurfaces`, parallel writers must be disjoint.
 - `brigadev-verify`: independent verifier for high-risk changes; needs `Risk: <category>`; works with or without a feature document.
-- `review-4r`: one pass over a frozen diff with the four lenses (Risk, Readability, Reliability, Resilience).
+- `review-4r`: one pass over a frozen diff with the four lenses (Risk, Readability, Reliability, Resilience), plus side-effect, performance, and backward-compatibility ratings.
+- `brigadev-reproduce`: bug lane; writes one failing test that shows the reported symptom (test paths only), or reports what was tried. Never fixes.
+- `brigadev-analyze`: feature lane, read-only; a probe that fails on the current code, numbered specs, docs scope, backward compatibility.
 
 Children return a compact result (verdicts, blockers, paths) and the full one is saved under `~/.brigadev/<repo>/runs/<runId>/`. A stall watchdog stops a silent child.
 
@@ -132,10 +136,14 @@ Guard confirmations and `ask_user_choice` can be answered in the terminal or the
 
 The same channels feed [pi-agent-dashboard](https://github.com/BlackBeltTechnology/pi-agent-dashboard) when it is installed. They are declared for its event forwarding, along with a loop breadcrumb and footer segments. Its own prompt bus shows guard dialogs.
 
+## T3 Code
+
+The harness runs in T3 Code as it is: T3 drives Pi over RPC, so guard confirmations show as T3 approvals and `ask_user_choice` as a T3 question. The optional add-on in [t3/](t3/README.md) adds status chips for the loop and a prompt section that settles where brigadev's and T3's rules overlap. The harness never depends on it.
+
 ## Development
 
 ```bash
-npm test   # node --test tests/*.test.ts; no build step (Node >= 22.19 runs TypeScript directly)
+npm test   # node --test tests/*.test.ts t3/tests/*.test.ts; no build step (Node >= 22.19 runs TypeScript directly)
 ```
 
 Pure logic lives in `lib/` and is covered by `tests/`; extensions in `extensions/` are thin adapters over the Pi API.

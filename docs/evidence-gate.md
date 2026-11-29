@@ -14,6 +14,8 @@ Before `gh pr create`, a branch that commits source since its base needs a passi
 - **Docs-only branches** need no test run. Docs are `*.md`, `*.markdown`, `*.rst`, `*.adoc`, and `LICENSE`/`NOTICE`/`CHANGELOG`/`COPYING`/`AUTHORS`. `.txt` and `.mdx` count as source. An unknown base branch, or a `git diff` that fails, counts as source changed; deletions and renames of source count as source.
 - **It asks instead of passing** when it cannot look: HEAD's tree cannot be computed, the evidence log cannot be read, or the directory of `gh pr create` cannot be resolved.
 
+On a `fix/` branch that commits source, the gate also asks for the bug's reproduction: a failing `test` run on the branch followed by a passing one (a failing lint or an `unknown` outcome does not count). A branch that fixes no bug should not be named `fix/`.
+
 The same gate also asks for a `brigadev-verify` run on a T2 branch and for a RED→GREEN repro test after verify blockers (see [configuration.md](configuration.md)). A PR creation always asks for your approval, in every mode, and the gate's reasons ride that one dialog; without a UI it blocks. Only you can open the PR past it, in that dialog. Subagents never reach it: they cannot open PRs.
 
 ## The exit-code rule
@@ -28,6 +30,6 @@ Nested repositories: a test run is recorded against the repository of its cwd (`
 
 ## Limits
 
-It is quality control, not a security boundary. It recognizes `gh pr create` (and gh's alias `gh pr new`) the way the command classifier does, so a PR opened another way (`gh api`, the web UI, a script) is not gated. To keep a model from forging a pass, `write`/`edit` into the evidence folder and bash commands naming it together with a write are blocked; a deliberately obfuscated command is not prevented.
+It is quality control, not a security boundary. It recognizes `gh pr create` (and gh's alias `gh pr new`) the way the command classifier does, and MCP tools that open a PR by name (`pull_request_create`, `create_pull_request`; judged against the session's directory), so a PR opened another way (`gh api`, the web UI, a script) is not gated. To keep a model from forging a pass, `write`/`edit` into the evidence folder and bash commands naming it together with a write are blocked; a deliberately obfuscated command is not prevented.
 
 Older logs may hold `type: "force"` records from the removed commit gate (`/brigadev:force-commit`); `brigadev-branch-pr` still discloses them in the PR body.

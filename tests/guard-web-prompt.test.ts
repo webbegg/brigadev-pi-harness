@@ -7,6 +7,7 @@ import { after, before, describe, it } from "node:test";
 import { BUS, type GuardDecision, type ModeState, type PromptState } from "../lib/bus.ts";
 import { createFakeCtx, createFakePi, type FakeCtx, type FakePi } from "./helpers/fake-pi.ts";
 import { installPiStubs } from "./helpers/pi-stubs-loader.ts";
+import { selectVia } from "./helpers/rpc-select.ts";
 
 const saved = { ...process.env };
 let dir: string, project: string;
@@ -50,7 +51,7 @@ async function session(options: { hasUI?: boolean; mode?: "yolo"; signal?: Abort
 	if (options.signal) (ctx as any).signal = options.signal;
 	const dialogs: Dialog[] = [];
 	(ctx.ui as any).confirm = (title: string, body: string, opts?: { signal?: AbortSignal }) => new Promise<boolean>((resolve) => dialogs.push({ title, body, signal: opts?.signal, resolve }));
-	(ctx.ui as any).select = async () => undefined;
+	(ctx.ui as any).select = selectVia((title, body, opts) => (ctx.ui as any).confirm(title, body, opts));
 	if (options.mode) (ctx as any).sessionManager = { getBranch: () => [{ type: "custom", customType: "brigadev-mode", data: { mode: options.mode } }] };
 	await pi.fire("session_start", {}, ctx);
 
@@ -85,7 +86,7 @@ describe("guard confirm answered from the bus", () => {
 		const prompt = await s.open();
 		assert.equal(prompt.kind, "confirm");
 		assert.equal(prompt.source, "guard");
-		assert.match(prompt.title, /^brigadev: /);
+		assert.match(prompt.title, /^brigadev · Needs your permission: /);
 		assert.match(prompt.body ?? "", /rm -rf build/);
 
 		s.answer(prompt.id, true);
@@ -96,6 +97,7 @@ describe("guard confirm answered from the bus", () => {
 		assert.deepEqual([final.id, final.status, final.answer, final.by], [prompt.id, "answered", true, "web"]);
 		assert.deepEqual(s.decisions().map((d) => [d.action, d.toolCallId, d.tool]), [["confirm", toolCallId, "bash"], ["allow", toolCallId, "bash"]]);
 		assert.equal(s.decisions()[0].subject, "rm -rf build");
+		assert.equal(s.decisions()[0].reason, "brigadev: rm recursive removal", "the bus keeps the classifier's terse reason");
 	});
 
 	it("a web no blocks the call and publishes confirm then block with the reason", async () => {
@@ -116,7 +118,7 @@ describe("guard confirm answered from the bus", () => {
 		const s = await session();
 		const { result } = s.call("read", { path: ".env" });
 		const prompt = await s.open();
-		assert.match(prompt.title, /sensitive file/);
+		assert.match(prompt.title, /may hold secrets/);
 		s.dialogs[0].resolve(true);
 		assert.equal(await result, undefined);
 		assert.equal(s.dialogs[0].signal?.aborted, false);

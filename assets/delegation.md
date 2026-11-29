@@ -7,7 +7,9 @@ Parent session only. Load before launching a writer or verifier, or when one ret
 | `brigadev-explore` | Read-only mapping, ≤ ~2k token handoff with `path:line` | read, grep, find, ls | exploration |
 | `brigadev-worker` | Bounded writer, no commits | read, grep, find, ls, edit, write, bash | parallel writers or context handoff, with `allowedEditSurfaces` |
 | `brigadev-verify` | Independent spec-derived verification | read, grep, find, ls, bash | `Risk: <category> (why)` |
-| `review-4r` | One-pass 4R review (via `brigadev-review`) | read, grep, find, ls | review request |
+| `review-4r` | One-pass 4R review (via `brigadev-review`), with side-effect, performance, and backward-compatibility ratings | read, grep, find, ls | review request |
+| `brigadev-reproduce` | Bug lane: one failing test that shows the symptom, or what was tried; never fixes | read, grep, find, ls, edit, write, bash | context handoff, with `allowedEditSurfaces` limited to test paths |
+| `brigadev-analyze` | Feature lane: a probe that fails on the current code, numbered specs, docs scope, backward compatibility | read, grep, find, ls, bash, codemode | exploration |
 
 `/brigadev:agents` shows the effective list, including user and trusted project overrides.
 
@@ -23,7 +25,7 @@ After a writer returns: read its report (covered `S#`/`A#`, commands with observ
 
 ## Verification
 
-Risk `none`: your checks and the spot check suffice. A named risk category: verify once per branch, before the PR (not per unit), with `reason: "Risk: <category> (why)"` and the task's `S#`.
+Risk `none`: your checks and the spot check suffice. A named risk category: verify once per branch, before the PR (not per unit), with `reason: "Risk: <category> (why)"` and the task's `S#`. Work in a worktree: pass `cwd: ".worktrees/<name>"`, so the verify judges and reviews that branch, not the main checkout (read-only agents only; a writer such as `brigadev-reproduce` gets no `cwd`: its surfaces are `.worktrees/<name>/tests/...` and it runs `cd .worktrees/<name> && <test>`).
 
 Handoff: `featureDoc` and the linked `S#`, or the task's numbered acceptance criteria `A1..An` when there is no feature document; the baseline commit; the exact test, CLI, and typecheck commands it may run. It probes in a `mktemp -d` scratch copy, never the workspace, and returns a compact result (verdicts, blockers, paths); its full result is in the run folder.
 
