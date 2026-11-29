@@ -147,6 +147,9 @@ export type PrCarry = {
 
 type PlainPhase = "check" | "verify" | "push" | "open" | "wait-ci" | "ready";
 type Plain = { phase: PlainPhase } & PrCarry;
+type Sync = { phase: "sync"; target: string } & PrCarry;
+/** Where `resume` continues after a stop: a plain phase, or the sync with the base it was merging (a conflict is tried again, not run past). */
+type Next = Plain | Sync;
 type FixInfo = { origin: Origin; failure: string };
 
 export type PrState =
@@ -159,9 +162,9 @@ export type PrState =
 	| ({ phase: "poll" } & PrCarry)
 	| ({ phase: "nap" } & PrCarry)
 	| ({ phase: "merge"; key: string } & PrCarry)
-	| ({ phase: "sync"; target: string } & PrCarry)
-	| ({ phase: "stop"; reason: string; next: Plain; cost?: true } & PrCarry)
-	| ({ phase: "resume"; reason: string; key: string; next: Plain; cost?: true } & PrCarry);
+	| Sync
+	| ({ phase: "stop"; reason: string; next: Next; cost?: true } & PrCarry)
+	| ({ phase: "resume"; reason: string; key: string; next: Next; cost?: true } & PrCarry);
 
 const CARRY_KEYS = ["branch", "sha", "base", "pr", "budget", "fixSeq", "verifyRound", "mergeRound", "waits", "stops", "decision", "rounds", "answers", "warn"] as const;
 
@@ -441,7 +444,7 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 	const failTask = (runtime: Rt, context: Context, message: string) => runtime.commit(() => ({ status: "terminal", outcome: { status: "failed", error: { message } } }), context);
 	const dateOf = (runtime: Rt) => new Date(runtime.now()).toISOString().slice(0, 10);
 	/** Stop for a person: the `stop` phase comments, logs, and parks on `resume`; `resume` continues at `next` with a fresh fix budget. */
-	const stop = (runtime: Rt, context: Context, state: PrCarry, reason: string, next: Plain) => go(runtime, context, { phase: "stop", reason, next, ...carryOf(state) });
+	const stop = (runtime: Rt, context: Context, state: PrCarry, reason: string, next: Next) => go(runtime, context, { phase: "stop", reason, next, ...carryOf(state) });
 	/** The loop's spend is at its cap: a stop that only `resume --cap` lifts (`cost` marks it for `status`, the comment, and the control). */
 	const capStop = (runtime: Rt, context: Context, state: PrCarry, reason: string, next: Plain) => go(runtime, context, { phase: "stop", reason, next, cost: true, ...carryOf(state) });
 	/** The loop's spend and cap, when this PR loop belongs to a loop with a ledger and its spend is at the cap. */
@@ -828,7 +831,8 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 
 			// S17: merge the moved base (the exact commit the merge gate read) into the branch, then the final check again. Safe to rerun: a merge that already landed
 			// (the target is in HEAD's history) is not repeated, and one a crash left half done (MERGE_HEAD) is aborted and made again. A conflict is aborted, so the
-			// worktree is clean, and stops for a person; `resume` starts again at the final check.
+			// worktree is clean, and stops for a person; `resume` comes back here with the same target: a conflict nobody resolved stops again at
+			// once, and a base the person merged in (the target in HEAD's history) goes on to the final check.
 			sync: phase<Extract<PrState, { phase: "sync" }>>(async (task, runtime, context, live) => {
 				const state = task.state.checkpoint;
 				const { cwd } = task.input;
@@ -837,16 +841,22 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 				// Every git call here runs without the repository's hooks and fsmonitor: `git diff` refreshes the index, which would run a configured fsmonitor.
 				const git = (...args: string[]) => live(gitOut(deps, cwd, ...NO_HOOKS, ...args));
 				const stuck = "git merge --abort failed: the worktree is mid-merge; run `git merge --abort` in it, then resume";
-				if ((await git("rev-parse", "-q", "--verify", "MERGE_HEAD")) && !(await abort())) return stop(runtime, context, carry, stuck, at("check", carry));
+				const again: Sync = { phase: "sync", target: state.target, ...carry };
+				if (await git("rev-parse", "-q", "--verify", "MERGE_HEAD")) {
+					// A merge in progress with nothing left unmerged is a resolution the person staged and has not committed: never abort it.
+					const unmerged = await git("diff", "--name-only", "--diff-filter=U");
+					if (unmerged === "") return stop(runtime, context, carry, `the merge of the base is resolved but not committed in ${cwd}: commit it (\`git commit --no-edit\`), then resume`, again);
+					if (!(await abort())) return stop(runtime, context, carry, stuck, again);
+				}
 				const head = await git("rev-parse", "HEAD");
 				if (head && (await live(contains(deps, cwd, head, state.target)))) return go(runtime, context, at("check", carry));
 				const merged = await live(deps.exec("git", [...NO_HOOKS, "merge", "--no-edit", state.target], { cwd, timeout: GIT_TIMEOUT }));
 				if (merged.code === 0) return go(runtime, context, at("check", carry));
 				const conflicts = (await git("diff", "--name-only", "--diff-filter=U")) ?? "";
-				if ((await git("rev-parse", "-q", "--verify", "MERGE_HEAD")) && !(await abort())) return stop(runtime, context, carry, stuck, at("check", carry));
+				if ((await git("rev-parse", "-q", "--verify", "MERGE_HEAD")) && !(await abort())) return stop(runtime, context, carry, stuck, again);
 				const files = conflicts.split("\n").filter(Boolean);
-				const reason = files.length > 0 ? `base moved and the merge conflicts: ${files.join(", ")}` : `base moved and git merge failed: ${trimmed(merged.stderr || merged.stdout)}`;
-				await stop(runtime, context, carry, reason, at("check", carry));
+				const reason = files.length > 0 ? `base moved and the merge conflicts: ${files.join(", ")} (merge ${short(state.target)} into the branch in ${cwd}, then resume)` : `base moved and git merge failed: ${trimmed(merged.stderr || merged.stdout)}`;
+				await stop(runtime, context, carry, reason, again);
 			}),
 
 			// needs-you: one PR comment (when a PR exists), one Log line, then park on `resume`. Both are once per stop.

@@ -486,7 +486,7 @@ describe("the merge gate (A5)", () => {
 
 		assert.equal((await mergeLoop(runner!, ws.docPath)).result, "delivered");
 		const stopped = await atStop(id);
-		assert.equal(stopped.reason, "base moved and the merge conflicts: app.js");
+		assert.match(stopped.reason ?? "", /^base moved and the merge conflicts: app\.js \(merge [0-9a-f]{7} into the branch in .+, then resume\)$/);
 		assert.equal(gh.merges().length, 0);
 		assert.equal(git(ws.repo, "rev-parse", "HEAD"), head, "no merge commit");
 		assert.equal(git(ws.repo, "status", "--porcelain"), "", "the merge was aborted");
@@ -557,6 +557,51 @@ describe("the merge gate (A5)", () => {
 		assert.match(stopped.reason ?? "", /git fetch origin main failed: fatal: unable to access/);
 		assert.equal(offline.fetches() - before, 1);
 		assert.deepEqual(offline.pauses, []);
+	});
+
+	it("S17: resume after a sync conflict tries the sync again: unresolved, it stops at once with no suite, push, or approval; resolved, it goes on to the check", async () => {
+		const suite = countedSuite();
+		const { id } = await begin({}, "app.js", suite.deps);
+		await atMerge(id);
+		const moved = pushMain("app.js", "conflicting line from main\n");
+		assert.equal((await mergeLoop(runner!, ws.docPath)).result, "delivered");
+		await atStop(id);
+		const runs = suite.runs();
+		const pushes = gh.pushes().length;
+		const comments = gh.comments.length;
+
+		// Nobody resolved it: the same stop again, right away.
+		assert.equal((await resumeLoop(runner!, ws.docPath)).result, "delivered");
+		// Wait for the next park, a stop or a merge approval, so the old behavior (on to the check) fails here instead of hanging.
+		const again = await driveTo(id, (pr) => pr.asleep && (pr.resumeKey === "resume-2" || pr.mergeKey === "merge-2"));
+		assert.equal(again.phase, "needs-you", "stopped again, not asking for a merge approval");
+		assert.match(again.reason ?? "", new RegExp(`^base moved and the merge conflicts: app\\.js \\(merge ${moved.slice(0, 7)} into the branch in .+, then resume\\)$`));
+		assert.equal(suite.runs(), runs, "no suite run for a conflict nobody resolved");
+		assert.equal(gh.pushes().length, pushes, "no push");
+		assert.equal(gh.comments.length, comments + 1, "only the second needs-you comment: no merge-ready one");
+		assert.equal(git(ws.repo, "status", "--porcelain"), "");
+
+		// The person merges the base in and resolves the conflict, but resumes before committing: the staged resolution is kept, and the loop asks for the commit.
+		assert.throws(() => git(ws.repo, "merge", "-q", "--no-edit", moved));
+		writeFileSync(join(ws.repo, "app.js"), "resolved\n");
+		git(ws.repo, "add", "app.js");
+		assert.equal((await resumeLoop(runner!, ws.docPath)).result, "delivered");
+		const commitIt = await driveTo(id, (pr) => pr.asleep && (pr.resumeKey === "resume-3" || pr.mergeKey === "merge-2"));
+		assert.equal(commitIt.phase, "needs-you");
+		assert.match(commitIt.reason ?? "", /^the merge of the base is resolved but not committed in .+: commit it \(`git commit --no-edit`\), then resume$/);
+		assert.equal(git(ws.repo, "rev-parse", "MERGE_HEAD"), moved, "the person's merge is still in progress");
+		assert.equal(git(ws.repo, "show", ":app.js"), "resolved", "the staged resolution is kept");
+		assert.equal(suite.runs(), runs);
+
+		// Committed: the sync sees the base in HEAD and goes on to the check.
+		git(ws.repo, "commit", "-q", "--no-edit");
+		assert.equal((await resumeLoop(runner!, ws.docPath)).result, "delivered");
+		const ready = await atMerge(id);
+		assert.equal(ready.mergeKey, "merge-2");
+		assert.equal(suite.runs(), runs + 1, "the suite ran on the resolved merge");
+		assert.equal(gh.remoteSha(FEATURE_BRANCH), git(ws.repo, "rev-parse", "HEAD"));
+		assert.equal((await mergeLoop(runner!, ws.docPath)).result, "delivered");
+		assert.equal((await outcomeOf(id)).result.status, "merged");
 	});
 
 	it("an approval that does not come in 24 h stops with `merge approval expired`; resume asks again with a new key", async () => {
