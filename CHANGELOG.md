@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Two runner PR loops fetching the base at the same moment from sibling worktrees (which share refs) could fail on `cannot lock ref`, and the merge gate stopped for a person over an error that clears by itself (#81). A base fetch that loses a ref lock is now tried up to 3 times, 2 s then 4 s apart; any other fetch error still stops at once.
+
 ## [0.29.0] - 2026-11-29
 
 ### Added

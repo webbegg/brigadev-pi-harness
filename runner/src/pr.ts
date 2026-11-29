@@ -74,10 +74,13 @@ export interface PrDeps {
 	exec: PrExec;
 	/** The full suite in `cwd`, its run recorded as evidence for the runner. It is the agent's code: it runs with `run.shellEnv`. */
 	suite(cwd: string, signal?: AbortSignal, run?: SuiteRun): Promise<SuiteResult>;
+	/** Wait `ms` between tries of a base fetch that lost a ref lock (tests record it instead). */
+	pause?(ms: number): Promise<void>;
 }
 
 export const defaultPrDeps: PrDeps = {
 	exec: nodeExec as unknown as PrExec,
+	pause: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 	async suite(cwd, signal, run) {
 		const timeoutMs = run?.timeoutMs ?? doneTimeoutMs(undefined);
 		const result = await runContainedCheck(
@@ -290,11 +293,23 @@ async function commitsAhead(deps: PrDeps, cwd: string, base: string): Promise<nu
 async function readBase(deps: PrDeps, cwd: string): Promise<{ branch: string; sha: string } | { error: string }> {
 	const branch = (await readBranchFacts(asExec(deps), cwd)).defaultBranch;
 	if (!branch) return { error: "cannot determine the default branch (see `git remote set-head origin <branch>`)" };
-	const fetched = await deps.exec("git", ["fetch", "-q", "--no-tags", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { cwd, timeout: GIT_TIMEOUT });
+	const fetch = () => deps.exec("git", ["fetch", "-q", "--no-tags", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { cwd, timeout: GIT_TIMEOUT });
+	let fetched = await fetch();
+	// Worktrees share the repository's refs: a sibling loop fetching the same base at the same moment holds the ref's lock. That clears by itself, so it
+	// gets more tries before a person is asked; any other failure (offline, auth, a missing branch) stops at once.
+	for (let tried = 1; fetched.code !== 0 && tried < FETCH_TRIES && REF_LOCK.test(`${fetched.stderr}\n${fetched.stdout}`); tried++) {
+		await (deps.pause ?? defaultPrDeps.pause!)(FETCH_PAUSE_MS * tried);
+		fetched = await fetch();
+	}
 	if (fetched.code !== 0) return { error: `git fetch origin ${branch} failed: ${trimmed(fetched.stderr || fetched.stdout)}` };
 	const sha = await gitOut(deps, cwd, "rev-parse", "--verify", "-q", `refs/remotes/origin/${branch}^{commit}`);
 	return sha ? { branch, sha } : { error: `cannot read origin/${branch}` };
 }
+
+const FETCH_TRIES = 3;
+const FETCH_PAUSE_MS = 2_000;
+/** git's words for a ref (or packed-refs) lock another process holds. */
+const REF_LOCK = /cannot lock ref|Unable to create '[^']*\.lock'|\.lock': File exists/i;
 
 /** Whether `ancestor` is in `commit`'s history; undefined when git cannot say. */
 async function contains(deps: PrDeps, cwd: string, commit: string, ancestor: string): Promise<boolean | undefined> {

@@ -477,6 +477,68 @@ describe("the merge gate (A5)", () => {
 		assert.ok(logLines().some((line) => /PR loop needs you \(1\): base moved and the merge conflicts: app\.js/.test(line)));
 	});
 
+	/** Deps whose base fetches fail with `stderr` while `failing()` holds (counted), and whose pauses between tries are recorded, not slept. */
+	function failingFetch(stderr: string, failing: (n: number) => boolean) {
+		const real = prDepsOf(gh);
+		let fetches = 0;
+		const pauses: number[] = [];
+		const deps: PrDeps = {
+			...real,
+			exec: async (command, args, options) => {
+				if (command === "git" && args.includes("fetch") && failing(++fetches)) return { code: 128, stdout: "", stderr };
+				return real.exec(command, args, options);
+			},
+			pause: async (ms) => void pauses.push(ms),
+		};
+		return { deps, fetches: () => fetches, pauses };
+	}
+	const LOCKED = "error: cannot lock ref 'refs/remotes/origin/main': is at 1111111 but expected 2222222";
+
+	it("S17: a base fetch that loses a ref lock to a sibling loop is tried again: the PR merges, no stop", async () => {
+		let gate = false;
+		let first = 0;
+		const fetch = failingFetch(LOCKED, (n) => gate && (first ||= n) === n);
+		const { id } = await begin({}, "app.js", fetch.deps);
+		await atMerge(id);
+		gate = true;
+		assert.equal((await mergeLoop(runner!, ws.docPath)).result, "delivered");
+		// A merge or a stop, whichever comes first, so a stop fails here instead of hanging on the outcome.
+		await until(async () => gh.merges().length > 0 || (await prOf(id))?.phase === "needs-you" || undefined, "a merge or a stop");
+		assert.equal((await prOf(id))?.reason, undefined, "no stop");
+		assert.equal((await outcomeOf(id)).result.status, "merged");
+		assert.equal(gh.merges().length, 1);
+		assert.equal(fetch.pauses.length, 1, "one pause before the second try");
+	});
+
+	it("S17: a ref lock that does not clear stops after 3 tries", async () => {
+		let gate = false;
+		const locked = failingFetch(LOCKED, () => gate);
+		const { id } = await begin({}, "app.js", locked.deps);
+		await atMerge(id);
+		const before = locked.fetches();
+		gate = true;
+		assert.equal((await mergeLoop(runner!, ws.docPath)).result, "delivered");
+		const stopped = await atStop(id);
+		assert.match(stopped.reason ?? "", /^cannot read the base branch before the merge: git fetch origin main failed: error: cannot lock ref/);
+		assert.equal(locked.fetches() - before, 3);
+		assert.equal(locked.pauses.length, 2);
+		assert.equal(gh.merges().length, 0);
+	});
+
+	it("S17: a base fetch that fails for another reason is not tried again", async () => {
+		let gate = false;
+		const offline = failingFetch("fatal: unable to access 'https://example.invalid/': Could not resolve host", () => gate);
+		const { id } = await begin({}, "app.js", offline.deps);
+		await atMerge(id);
+		const before = offline.fetches();
+		gate = true;
+		assert.equal((await mergeLoop(runner!, ws.docPath)).result, "delivered");
+		const stopped = await atStop(id);
+		assert.match(stopped.reason ?? "", /git fetch origin main failed: fatal: unable to access/);
+		assert.equal(offline.fetches() - before, 1);
+		assert.deepEqual(offline.pauses, []);
+	});
+
 	it("an approval that does not come in 24 h stops with `merge approval expired`; resume asks again with a new key", async () => {
 		const { id } = await begin({});
 		await atMerge(id);
