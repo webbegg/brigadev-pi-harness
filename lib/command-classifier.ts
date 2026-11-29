@@ -32,6 +32,19 @@ export interface CommandMatch {
 	 * `--work-tree` style redirection.
 	 */
 	elsewhere?: boolean;
+	/**
+	 * Set on a `git push` that may be the only push a "yes for this session" covers: a literal `git push [-u|-q|-v|-n] [<remote> [<branch>]]`
+	 * (`remote` and `ref` as written; none: git's default), with no git option before `push`, no wrapper, variable, or substitution, and no
+	 * other command in the whole command line but `gh` and comments (a `git config` or a move before it could change where it lands).
+	 * The guard still asks git where it lands. Dropped by a move before it.
+	 */
+	push?: { remote?: string; ref?: string };
+}
+
+/** A commit or a push may not run where the guard reads the branch facts: a move, a branch switch, or a git location setting before it. */
+function markElsewhere(match: CommandMatch): void {
+	if (match.commit) match.elsewhere = true;
+	delete match.push;
 }
 
 const SEPARATORS = new Set([";", "&&", "||", "|", "&", "\n", "(", ")"]);
@@ -56,6 +69,71 @@ export interface Segment {
 	before: string;
 	/** Output redirections; only filled when tokenizing with `redirections`. */
 	redirects: Redirect[];
+}
+
+/** Characters that end a word for bash: blanks and operator characters. */
+const WORD_END = new Set([" ", "\t", "\n", ";", "&", "|", "(", ")", "<", ">"]);
+
+/** Index just past the region that opens at `i` and that bash reads as one piece of a word (a quote, `$'…'`, a backtick, `${…}`, an escape); -1 if none opens there. Unclosed: the end. */
+function opaqueEnd(text: string, i: number): number {
+	const ch = text[i];
+	const scan = (from: number, close: string, escapes: boolean, nest?: string): number => {
+		let depth = 1;
+		for (let j = from; j < text.length; j++) {
+			if (escapes && text[j] === "\\") j++;
+			else if (nest && text[j] === nest) depth++;
+			else if (text[j] === close && --depth === 0) return j + 1;
+		}
+		return text.length;
+	};
+	if (ch === "\\") return Math.min(i + 2, text.length);
+	if (ch === "'") return scan(i + 1, "'", false);
+	if (ch === '"') return scan(i + 1, '"', true);
+	if (ch === "`") return scan(i + 1, "`", true);
+	if (ch === "$" && text[i + 1] === "'") return scan(i + 2, "'", true);
+	if (ch === "$" && text[i + 1] === "{") return scan(i + 2, "}", true, "{");
+	return -1;
+}
+
+/**
+ * Blanks shell comments (a `#` that begins a word, to the end of its line), keeping offsets and newlines. A quote or a heredoc
+ * marker inside a comment (`# why: it's stale`) is text, so it must not change how the lines after it are read. Best effort:
+ * `classifyCommand` reads both the raw and the blanked text, so a wrong blank never hides a command.
+ */
+export function blankComments(command: string): string {
+	return scanComments(command).blanked;
+}
+
+/** The shell comments of a command, each from its `#` to the end of its line, in order. */
+export function shellComments(command: string): string[] {
+	return scanComments(command).comments;
+}
+
+function scanComments(command: string): { blanked: string; comments: string[] } {
+	const comments: string[] = [];
+	let out = "";
+	let inWord = false;
+	for (let i = 0; i < command.length; i++) {
+		const ch = command[i];
+		const end = opaqueEnd(command, i);
+		if (end !== -1) {
+			out += command.slice(i, end);
+			inWord = true;
+			i = end - 1;
+			continue;
+		}
+		if (ch === "#" && !inWord) {
+			const end = command.indexOf("\n", i);
+			const stop = end === -1 ? command.length : end;
+			comments.push(command.slice(i, stop));
+			out += " ".repeat(stop - i);
+			i = stop - 1;
+			continue;
+		}
+		inWord = !WORD_END.has(ch);
+		out += ch;
+	}
+	return { blanked: out, comments };
 }
 
 /** Literal heredoc bodies are data, not commands. */
@@ -228,6 +306,15 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 		}
 		if (ch === "'" || ch === '"') {
 			quote = ch;
+			inToken = true;
+			continue;
+		}
+		// `$'…'` (ANSI-C quoting): a backslash escapes the next character, so `\'` does not close it.
+		if (ch === "$" && command[i + 1] === "'") {
+			for (i += 2; i < command.length && command[i] !== "'"; i++) {
+				if (command[i] === "\\" && i + 1 < command.length) i++;
+				current += command[i];
+			}
 			inToken = true;
 			continue;
 		}
@@ -545,6 +632,45 @@ function gitSubcommand(args: string[]): number {
 	return -1;
 }
 
+/** Flags that change neither what a push sends nor where: upstream tracking, output, a dry run. */
+const PLAIN_PUSH_FLAGS = new Set(["--set-upstream", "--quiet", "--verbose", "--dry-run", "--porcelain", "--progress", "--no-progress"]);
+
+/** A word with nothing the shell or git could expand or redirect: no `$`, backtick, quote, glob, `:`, `@`, `+`, `=`, or `~`. */
+const LITERAL_WORD = /^[A-Za-z0-9._/-]+$/;
+
+/**
+ * `git push [flags] [<remote> [<branch>]]` with harmless flags and literal words only, and the branch neither `main` nor `master`:
+ * `{ remote, ref }` as written. Undefined for anything else (`--tags`, `--all`, `-o`, a refspec, several refs, `$R`).
+ */
+function plainPush(rest: string[]): { remote?: string; ref?: string } | undefined {
+	const words: string[] = [];
+	for (const a of rest) {
+		if (!LITERAL_WORD.test(a)) return undefined;
+		if (a.startsWith("--")) {
+			if (!PLAIN_PUSH_FLAGS.has(a)) return undefined;
+		} else if (a.startsWith("-")) {
+			if (!/^-[uqvn]+$/.test(a)) return undefined;
+		} else words.push(a);
+	}
+	if (words.length > 2) return undefined;
+	const [remote, ref] = words;
+	if (ref !== undefined && PROTECTED_NAMES.has(ref)) return undefined;
+	return { ...(remote === undefined ? {} : { remote }), ...(ref === undefined ? {} : { ref }) };
+}
+
+/** `gh pr|issue` actions that may stand next to a plain push: they write to a PR or issue, or only read. Never an alias, an extension, `repo`, or `config`. */
+const GH_BESIDE_PUSH = new Set(["create", "comment", "review", "edit", "close", "reopen", "view", "list", "status", "checks", "diff"]);
+
+/** A segment that may stand next to a plain push: a comment, a PR or issue `gh` call, or the literal `git push` itself (no wrapper, no pipe into it). */
+function allowsPlainPush(argv: readonly string[], before: string): boolean {
+	if (argv.length === 0 || argv[0].startsWith("#")) return true;
+	if (argv[0] === "gh") {
+		const { group, action = "" } = ghGroupAction(argv.slice(1));
+		return (group === "pr" || group === "issue") && GH_BESIDE_PUSH.has(action);
+	}
+	return argv[0] === "git" && argv[1] === "push" && before !== "|" && plainPush(argv.slice(2)) !== undefined;
+}
+
 function classifyGit(args: string[]): CommandMatch | undefined {
 	const index = gitSubcommand(args);
 	if (index === -1) return undefined;
@@ -597,10 +723,11 @@ function classifyGit(args: string[]): CommandMatch | undefined {
 		case "worktree":
 			return rest[0] === "remove" && hasAny(rest, "-f", "--force") ? destructive("worktree force-remove") : undefined;
 		case "push": {
-			const forced = hasAny(rest, "--force", "-f", "--force-with-lease", "--mirror", "--delete", "-d", "--prune");
+			const forced = hasAny(rest, "--force", "--force-with-lease", "--mirror", "--delete", "--prune") || hasShortFlag(rest, "f") || hasShortFlag(rest, "d");
 			const forcedRefspec = rest.some((a) => !a.startsWith("-") && (a.startsWith("+") || a.startsWith(":")));
 			if (forced || forcedRefspec) return destructive("push rewrites or deletes remote refs");
-			return { kind: COMMAND_KIND.DELIVERY, reason: "git push", alwaysConfirm: true };
+			const push = plainPush(rest);
+			return { kind: COMMAND_KIND.DELIVERY, reason: "git push", alwaysConfirm: true, ...(push ? { push } : {}) };
 		}
 		case "subtree":
 			return rest[0] === "push" ? { kind: COMMAND_KIND.DELIVERY, reason: "git subtree push", alwaysConfirm: true } : undefined;
@@ -611,24 +738,107 @@ function classifyGit(args: string[]): CommandMatch | undefined {
 	}
 }
 
+/** gh actions that delete something on GitHub, by group. */
+const GH_DELETES: Readonly<Record<string, readonly string[]>> = {
+	issue: ["delete"],
+	label: ["delete"],
+	run: ["delete"],
+	cache: ["delete"],
+	gist: ["delete"],
+	"ssh-key": ["delete"],
+	"gpg-key": ["delete"],
+	codespace: ["delete"],
+	project: ["delete", "item-delete", "field-delete"],
+};
+
 /**
- * The group and action of a gh command (`gh <group> [--repo <o/r>] <action>`). `--repo`/`-R` is a persistent flag gh
- * also accepts between the group and the action; `gh pr new` and `gh issue new` are gh's own aliases of `create`.
+ * A gh write outside PRs and issues (secrets, credentials, keys, aliases, repository settings, CI workflows, gists): its reason, which
+ * names the profile the dialog shows; undefined for anything else. Deletes of secrets and variables are asked here too, as changes.
  */
-export function ghGroupAction(args: readonly string[]): { group: string | undefined; action: string | undefined } {
-	const [group, ...rest] = args;
-	let i = 0;
-	while (i < rest.length) {
-		if (rest[i] === "-R" || rest[i] === "--repo") i += 2;
-		else if (/^(?:-R.+|--repo=.*)$/.test(rest[i])) i += 1;
+function ghAdminWrite(group: string | undefined, action: string, sub: string | undefined, args: readonly string[]): string | undefined {
+	if ((group === "secret" || group === "variable") && ["set", "delete", "remove"].includes(action)) return `gh ${group} ${action} changes a secret or variable`;
+	if (group === "repo" && action === "edit") {
+		return args.some((a) => a === "--visibility" || a.startsWith("--visibility=")) ? "gh repo edit changes the visibility" : "gh repo edit changes repository settings";
+	}
+	if (group === "repo" && action === "rename") return "gh repo rename changes repository settings";
+	if (group === "repo" && action === "deploy-key" && sub === "add") return "gh repo deploy-key add grants a key access";
+	if ((group === "ssh-key" || group === "gpg-key") && action === "add") return `gh ${group} add grants a key access`;
+	if (group === "repo" && action === "autolink" && sub === "create") return "gh repo autolink create changes repository settings";
+	if (group === "repo" && action === "create") return "gh repo create creates a repository";
+	// A token printed lands in the transcript; the rest change which credentials gh and git use.
+	if (group === "auth" && ["token", "refresh", "logout", "login", "setup-git", "switch"].includes(action)) return `gh auth ${action} reveals or changes GitHub credentials`;
+	// An alias can run any guarded gh command under a name the guard does not know.
+	if (group === "alias" && ["set", "import"].includes(action)) return `gh alias ${action} adds a gh alias`;
+	if (group === "pr" && action === "update-branch") return "gh pr update-branch pushes to a remote branch";
+	if (group === "issue" && action === "transfer") return "gh issue transfer changes repository settings";
+	if (group === "label" && ["create", "edit", "clone"].includes(action)) return `gh label ${action} changes repository settings`;
+	if (group === "workflow" && ["run", "enable", "disable"].includes(action)) return `gh workflow ${action} runs or changes a CI workflow`;
+	if (group === "run" && ["rerun", "cancel"].includes(action)) return `gh run ${action} runs or changes a CI workflow`;
+	if (group === "gist" && ["create", "edit"].includes(action)) return `gh gist ${action} uploads a gist`;
+	return undefined;
+}
+
+/** Past the `-R <o/r>`, `-Ro/r`, `--repo <o/r>`, `--repo=<o/r>` flags at `from`: the index of the next word. */
+function skipRepoFlags(args: readonly string[], from: number): number {
+	let i = from;
+	while (i < args.length) {
+		if (args[i] === "-R" || args[i] === "--repo") i += 2;
+		else if (/^(?:-R.+|--repo=.*)$/.test(args[i])) i += 1;
 		else break;
 	}
-	const written = rest[i];
-	return { group, action: (group === "pr" || group === "issue") && written === "new" ? "create" : written };
+	return i;
+}
+
+/** gh's own names for a group (`gh ext`, `gh cs`) and, per group, for an action (`gh pr new`, `gh gist new`). */
+const GH_GROUP_ALIASES: Readonly<Record<string, string>> = { ext: "extension", extensions: "extension", cs: "codespace" };
+const GH_ACTION_ALIASES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+	pr: { new: "create" },
+	issue: { new: "create" },
+	gist: { new: "create" },
+	repo: { new: "create" },
+	release: { new: "create" },
+};
+
+/**
+ * The group and action of a gh command (`gh [--repo <o/r>] <group> [--repo <o/r>] <action> [<sub>]`), and `rest`: the words after the
+ * group with the repo flags it starts with taken out. `--repo`/`-R` is a persistent flag gh accepts before the group or between the group
+ * and the action. gh's own aliases (`gh ext`, `gh pr new`) read as the names they stand for.
+ */
+export function ghGroupAction(args: readonly string[]): { group: string | undefined; action: string | undefined; sub?: string; rest: string[] } {
+	const start = skipRepoFlags(args, 0);
+	const written = args[start];
+	const group = written === undefined ? undefined : (GH_GROUP_ALIASES[written] ?? written);
+	const at = skipRepoFlags(args, start + 1);
+	const action = args[at] === undefined ? undefined : (GH_ACTION_ALIASES[group ?? ""]?.[args[at]] ?? args[at]);
+	const sub = args.slice(at + 1).find((a) => !a.startsWith("-"));
+	return { group, action, ...(sub === undefined ? {} : { sub }), rest: args.slice(start + 1) };
+}
+
+/** gh api's flags that take a value (written next to the flag or as the next word); `-i` is its only short yes/no flag. */
+const GH_API_VALUE_SHORT = "HpqtfFX";
+const GH_API_VALUE_LONG = new Set(["--header", "--preview", "--jq", "--template", "--raw-field", "--field", "--input", "--hostname", "--cache"]);
+
+/**
+ * `gh api`'s method as gh reads it: the last `-X`/`--method`, written `-X v`, `-Xv`, `-X=v`, `-iX v`, `--method v`, or `--method=v`.
+ * Another flag's value (`-p -XGET`, `--jq --method=GET`) is skipped, as gh does.
+ */
+function ghApiMethod(args: readonly string[]): string | undefined {
+	let method: string | undefined;
+	for (let i = 0; i < args.length; i++) {
+		const a = args[i];
+		const short = new RegExp(`^-i*([${GH_API_VALUE_SHORT}])(.*)$`).exec(a);
+		if (short) {
+			const value = short[2] ? short[2].replace(/^=/, "") : args[++i];
+			if (short[1] === "X") method = value;
+		} else if (a === "--method") method = args[++i];
+		else if (a.startsWith("--method=")) method = a.slice("--method=".length);
+		else if (GH_API_VALUE_LONG.has(a)) i++;
+	}
+	return method?.toUpperCase();
 }
 
 function classifyGh(args: string[]): CommandMatch | undefined {
-	const { group, action = "" } = ghGroupAction(args);
+	const { group, action = "", sub } = ghGroupAction(args);
 	if (group === "repo" && (action === "delete" || action === "archive")) {
 		return { kind: COMMAND_KIND.DESTRUCTIVE, reason: `gh repo ${action}` };
 	}
@@ -638,15 +848,32 @@ function classifyGh(args: string[]): CommandMatch | undefined {
 	if ((group === "pr" && action === "merge") || (group === "release" && ["create", "delete", "upload", "edit"].includes(action))) {
 		return { kind: COMMAND_KIND.PUBLISH, reason: `gh ${group} ${action}` };
 	}
+	// Closing a PR with --delete-branch deletes its head branch on the remote, like `git push --delete`.
+	if (group === "pr" && action === "close" && (hasAny(args, "--delete-branch") || hasShortFlag(args, "d"))) {
+		return { kind: COMMAND_KIND.DESTRUCTIVE, reason: "gh pr close --delete-branch deletes the remote branch" };
+	}
+	const deletes = GH_DELETES[group ?? ""];
+	if (deletes?.includes(action) || (group === "repo" && (action === "deploy-key" || action === "autolink") && sub === "delete")) {
+		return { kind: COMMAND_KIND.DESTRUCTIVE, reason: `gh ${group} ${action}${sub === "delete" && !deletes?.includes(action) ? " delete" : ""}` };
+	}
+	// A forced sync hard-resets the local branch, or overwrites the fork's branch on the remote.
+	if (group === "repo" && action === "sync" && hasAny(args, "--force")) return { kind: COMMAND_KIND.DESTRUCTIVE, reason: "gh repo sync --force overwrites a branch" };
+	// An extension is third-party code that gh runs.
+	if (group === "extension" && (action === "install" || action === "upgrade")) return { kind: COMMAND_KIND.DEPENDENCY, reason: `gh extension ${action} changes installed dependencies` };
+	if (group === "release" && action === "delete-asset") return { kind: COMMAND_KIND.DESTRUCTIVE, reason: "gh release delete-asset" };
+	const write = ghAdminWrite(group, action, sub, args);
+	// Repository settings stay unasked in yolo, like issue writes; the rest leave the machine, run CI, or touch credentials: every mode asks.
+	if (write) return { kind: COMMAND_KIND.DELIVERY, reason: write, ...(/changes repository settings$|creates a repository$/.test(write) ? {} : { alwaysConfirm: true }) };
 	if ((group === "pr" || group === "issue") && ["create", "comment", "review", "edit", "close", "reopen"].includes(action)) {
 		return { kind: COMMAND_KIND.DELIVERY, reason: `gh ${group} ${action}`, ...(group === "pr" && action === "create" ? { alwaysConfirm: true } : {}) };
 	}
 	if (group === "api") {
-		const all = args.slice(1);
-		const methodIndex = all.findIndex((a) => a === "-X" || a === "--method");
-		const method = methodIndex >= 0 ? all[methodIndex + 1]?.toUpperCase() : all.find((a) => a.startsWith("--method="))?.split("=")[1]?.toUpperCase();
+		const all = ghGroupAction(args).rest;
+		const method = ghApiMethod(all);
 		if (method === "DELETE") return { kind: COMMAND_KIND.DESTRUCTIVE, reason: "gh api DELETE" };
-		const writes = (method !== undefined && method !== "GET") || all.some((a) => a === "-f" || a === "-F" || a === "--field" || a === "--raw-field" || a === "--input");
+		// A field (`-f k=v`, `-fk=v`, `-if k=v`, `--field=k=v`) or an input file makes gh send a POST.
+		const fields = all.some((a) => /^-i*[fF]/.test(a) || ["--field", "--raw-field", "--input"].some((flag) => a === flag || a.startsWith(`${flag}=`)));
+		const writes = (method !== undefined && method !== "GET") || fields;
 		// A POST to a repo's pulls endpoint, or the GraphQL createPullRequest mutation, opens a PR like `gh pr create`.
 		const opensPr = all.some((a) => /^\/?repos\/[^/\s]+\/[^/\s]+\/pulls\/?$/.test(a)) || all.some((a) => /\bcreatePullRequest\b/.test(a));
 		if (writes && opensPr && method !== "PATCH" && method !== "PUT") return { kind: COMMAND_KIND.DELIVERY, reason: "gh api opens a PR", alwaysConfirm: true };
@@ -679,7 +906,7 @@ function classifySegment(rawArgv: string[], before: string, scratch: ScratchCont
 		if (script) {
 			const nested = classifyCommand(script);
 			// A location variable set on the wrapper applies to every git call inside its script.
-			if (setsGitLocation(rawArgv)) for (const match of nested) if (match.commit) match.elsewhere = true;
+			if (setsGitLocation(rawArgv)) for (const match of nested) markElsewhere(match);
 			matches.push(...nested);
 		}
 		else if (before === "|") matches.push({ kind: COMMAND_KIND.PRIVILEGED, reason: `piping into ${name} executes downloaded or generated code` });
@@ -695,7 +922,7 @@ function classifySegment(rawArgv: string[], before: string, scratch: ScratchCont
 			break;
 		case "git":
 			match = classifyGit(args);
-			if (match?.commit && gitTargetsElsewhere(args, rawArgv)) match.elsewhere = true;
+			if (match && (match.commit || match.push) && gitTargetsElsewhere(args, rawArgv)) markElsewhere(match);
 			break;
 		case "gh":
 			match = classifyGh(args);
@@ -793,16 +1020,33 @@ function classifySegment(rawArgv: string[], before: string, scratch: ScratchCont
  * command (`cd dir && git commit`) marks a later commit as `elsewhere`.
  */
 export function classifyCommand(command: string): CommandMatch[] {
+	const raw = classifyText(command);
+	const blanked = blankComments(command);
+	if (blanked === command) return raw;
+	// Fail closed: the raw reading (comments as words) and the comment-blanked one are both judged, and their matches combined.
+	// A quote or `<<` inside a comment hides later lines from the raw reading; a wrong blank would hide them from the other one.
+	// A push's remote and ref are part of its key: a reading that shows another push keeps it, so the guard checks where each one lands.
+	const seen = new Set(raw.map(matchKey));
+	return [...raw, ...classifyText(blanked).filter((match) => !seen.has(matchKey(match)))];
+}
+
+const matchKey = (match: CommandMatch) => `${match.kind}\u0000${match.reason}\u0000${match.commit ? 1 : 0}\u0000${match.elsewhere ? 1 : 0}\u0000${match.push ? `push:${match.push.remote ?? ""}:${match.push.ref ?? ""}` : ""}`;
+
+function classifyText(command: string): CommandMatch[] {
 	const matches: CommandMatch[] = [];
 	let moved = false;
 	const text = blankHeredocs(command);
 	const scratch = scratchContext(text);
+	let pushOnly = true;
 	for (const segment of tokenize(text)) {
 		const found = classifySegment(segment.argv, segment.before, scratch);
-		if (moved) for (const match of found) if (match.commit) match.elsewhere = true;
+		if (moved) for (const match of found) markElsewhere(match);
 		matches.push(...found);
 		moved ||= changesCommitTarget(segment.argv);
+		pushOnly &&= allowsPlainPush(segment.argv, segment.before);
 	}
+	// Any other command beside it (a `git config`, an assignment, a wrapper, a nested shell) could change where a push lands.
+	if (!pushOnly) for (const match of matches) delete match.push;
 	return matches;
 }
 

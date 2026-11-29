@@ -92,9 +92,9 @@ describe("web markdown: inline", () => {
 		assert.deepEqual(md.inline("ask_user_choice and BRIGADEV_WEB_PORT"), [text("ask_user_choice and BRIGADEV_WEB_PORT")]);
 	});
 
-	// About 120k chars each: a linear parse takes ~10-20 ms, a quadratic one seconds, so the 250 ms bound holds under a loaded machine
-	// and still fails a quadratic path (a 15k input with 50 ms could not tell the two apart under load).
-	it("stays linear on unmatched emphasis, link openers and code spans (each ~120k chars parses in under 250 ms)", () => {
+	// About 120k chars each: a linear parse takes ~10-20 ms, a quadratic one ~10^10 steps, many seconds. Up to 3 tries drop a pause
+	// from a loaded machine (GC, a busy CPU: one run took 268 ms), and the 1 s bound still fails a quadratic path by far.
+	it("stays linear on unmatched emphasis, link openers and code spans (each ~120k chars parses in under 1 s, up to 3 tries)", () => {
 		const cases: Array<[string, string]> = [
 			["*a ", "*a ".repeat(40_000)],
 			["_a ", "_a ".repeat(40_000)],
@@ -107,10 +107,13 @@ describe("web markdown: inline", () => {
 			["``a`", "``a`".repeat(30_000)],
 		];
 		for (const [name, source] of cases) {
-			const started = performance.now();
-			md.parse(source);
-			const took = performance.now() - started;
-			assert.ok(took < 250, `${JSON.stringify(name)} x ${source.length} chars took ${took.toFixed(0)} ms`);
+			let took = Infinity;
+			for (let run = 0; run < 3 && took >= 1000; run++) {
+				const started = performance.now();
+				md.parse(source);
+				took = Math.min(took, performance.now() - started);
+			}
+			assert.ok(took < 1000, `${JSON.stringify(name)} x ${source.length} chars took ${took.toFixed(0)} ms at best`);
 		}
 	});
 
