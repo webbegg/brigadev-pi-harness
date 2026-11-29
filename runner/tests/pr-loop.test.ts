@@ -438,6 +438,29 @@ describe("the merge gate (A5)", () => {
 		const line = logLines().find((entry) => /not the tested base/.test(entry));
 		assert.ok(line, `a Log line about the untested merge: ${logLines().join(" | ")}`);
 		assert.match(line!, new RegExp(`PR #1 merged onto ${moved.slice(0, 7)}, not the tested base ${tested.slice(0, 7)}: the merged tree was never tested`));
+		const lines = logLines();
+		assert.ok(lines.findIndex((entry) => /PR #1 merged [0-9a-f]{7} /.test(entry)) < lines.indexOf(line!), "the warning follows the merged line");
+	});
+
+	it("S17 (#82): gh pr merge exits 0 but the PR is only queued: no merged outcome; it stops, and resume ends the loop once the PR shows merged", async () => {
+		gh.queueMerges = true;
+		const { id } = await begin({});
+		await atMerge(id);
+		assert.equal((await mergeLoop(runner!, ws.docPath)).result, "delivered");
+		// A stop or a merged Log line, whichever comes first, so the old behavior (reported merged) fails here instead of hanging.
+		await until(async () => (await prOf(id))?.phase === "needs-you" || logLines().some((entry) => /PR #1 merged/.test(entry)) || undefined, "a stop or a merged line");
+		const queued = await prOf(id);
+		assert.equal(queued?.phase, "needs-you", `not reported merged: ${logLines().join(" | ")}`);
+		assert.match(queued?.reason ?? "", /^gh pr merge answered but PR #1 is not merged yet \(a merge queue\?\): resume once it has merged$/);
+		assert.ok(!logLines().some((entry) => /PR #1 merged/.test(entry)), logLines().join(" | "));
+
+		// The queue merges it: resume waits for CI again, sees it merged, and ends the loop without merging again.
+		gh.prs[0].state = "MERGED";
+		assert.equal((await resumeLoop(runner!, ws.docPath)).result, "delivered");
+		await asleepAt(id, "wait-ci");
+		clock.advance(POLL_MS);
+		assert.equal((await outcomeOf(id)).result.status, "merged");
+		assert.equal(gh.merges().length, 1);
 	});
 
 	it("S17 (#82): the base did not move before gh pr merge: the merge's first parent is the tested base, no warning", async () => {

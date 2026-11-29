@@ -59,6 +59,8 @@ export class FakeGh {
 	logs: Record<string, string> = { "101": "FAIL: expected 1, got 2\n  at suite.test" };
 	/** `pr merge` also makes the merge commit on the remote's base, as GitHub does (first parent: the base as it is then; second: the head). Off by default. */
 	mergeOnRemote = false;
+	/** `pr merge` answers 0 and leaves the PR open, as a repository with a merge queue does (the PR is only enqueued). */
+	queueMerges = false;
 	/** Runs around each command, to interrupt it (crash tests) or to change the world (a draft, a moved head). */
 	before?: (command: string, args: string[]) => Promise<void> | void;
 	after?: (command: string, args: string[]) => Promise<void> | void;
@@ -154,6 +156,7 @@ export class FakeGh {
 			// As GitHub: with --match-head-commit, a head that moved since refuses the merge.
 			const match = args.indexOf("--match-head-commit");
 			if (match >= 0 && args[match + 1] !== this.remoteSha(numbered.head)) return fail("Head branch was modified. Review and try the merge again.");
+			if (this.queueMerges) return ok("");
 			if (this.mergeOnRemote) numbered.mergeCommit = this.mergeOnBase(numbered);
 			numbered.state = "MERGED";
 			return ok("Merged\n");
