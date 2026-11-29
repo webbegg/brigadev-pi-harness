@@ -41,7 +41,6 @@ function surfacesOf(taskText: string): string[] | undefined {
 	return items?.length ? items : undefined;
 }
 
-/** The text under `## Task` of the composed message, the fallback when result.json lacks the task. */
 /** The `## Task` section of a run's task.md, every line of it (up to the next `## ` heading or the end), else the whole text. */
 export const taskSection = (taskText: string): string => /^## Task\n([\s\S]*?)(?=\n## |(?![\s\S]))/m.exec(taskText)?.[1].trim() ?? taskText.trim();
 

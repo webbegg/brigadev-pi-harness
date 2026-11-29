@@ -3,7 +3,7 @@
 // and assertions on the agent's structured result and on the files it left behind.
 // Pure loading, validation, and matching: no model calls, so every rule here has a unit test.
 
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
@@ -137,14 +137,34 @@ export function loadCases(evalsDir: string, agent?: string): { cases: EvalCase[]
 /**
  * Why a case's fixture cannot be copied as the agent's cwd, or undefined. It must be a real folder strictly inside the case
  * folder: `.` would hand the agent the case's own `expect`, and a symlink or `..` would copy (and let the agent write into)
- * a folder outside the case.
+ * a folder outside the case. The check is on real paths, so a symlinked parent folder (`link/sub`) does not pass, and the
+ * fixture holds no symlink, since a copied link could lead the agent out of its temp folder.
  */
 function fixtureProblem(caseDir: string, fixture: string, declared: string): string | undefined {
-	const rel = relative(caseDir, fixture);
-	if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return "must be a folder inside the case folder";
+	const outside = (from: string, to: string) => {
+		const rel = relative(from, to);
+		return rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+	};
+	if (outside(caseDir, fixture)) return "must be a folder inside the case folder";
 	if (!existsSync(fixture) && !lstatOrUndefined(fixture)) return `no such directory ${declared}`;
 	if (lstatOrUndefined(fixture)?.isSymbolicLink()) return "must not be a symlink";
-	return statSync(fixture).isDirectory() ? undefined : `no such directory ${declared}`;
+	if (outside(realpathSync(caseDir), realpathSync(fixture))) return "must be a folder inside the case folder";
+	if (!statSync(fixture).isDirectory()) return `no such directory ${declared}`;
+	const link = symlinkIn(fixture);
+	return link === undefined ? undefined : `must not contain a symlink (${link})`;
+}
+
+/** The first symlink under `dir` (relative to it), or undefined. */
+function symlinkIn(dir: string, at = ""): string | undefined {
+	for (const entry of readdirSync(join(dir, at), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+		const path = at ? join(at, entry.name) : entry.name;
+		if (entry.isSymbolicLink()) return path;
+		if (entry.isDirectory()) {
+			const found = symlinkIn(dir, path);
+			if (found !== undefined) return found;
+		}
+	}
+	return undefined;
 }
 
 function lstatOrUndefined(path: string): ReturnType<typeof lstatSync> | undefined {

@@ -23,7 +23,7 @@ const USAGE = "Usage: npm run eval -- [agent] [--model provider/id]";
 /** The fixture copied into `<root>/work`, committed so the agent starts from a clean tree. */
 function prepareWorkdir(root: string, fixture: string | undefined): string {
 	const work = join(root, "work");
-	// verbatimSymlinks: a relative link stays relative, so it cannot point the agent back into the repository's fixture.
+	// loadCases refuses a fixture that holds a symlink; verbatimSymlinks stays as a second line: a link is copied as written.
 	if (fixture) cpSync(fixture, work, { recursive: true, verbatimSymlinks: true });
 	else mkdirSync(work);
 	// The user's global git config must not sign, hook, or otherwise act on the throwaway commit.

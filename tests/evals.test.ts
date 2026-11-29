@@ -143,9 +143,23 @@ describe("loadCases", () => {
 			kase("up", "../dot");
 			kase("link", "fixture");
 			symlinkSync(outside, join(dir, "evals", "review-4r", "link", "fixture"));
+			// A symlinked parent folder: the path reads as inside the case, but leads outside it.
+			mkdirSync(join(outside, "sub"));
+			kase("parent", "link/sub");
+			symlinkSync(outside, join(dir, "evals", "review-4r", "parent", "link"));
+			// A link inside the fixture would be copied as a link the agent could follow out of its temp folder.
+			kase("inner", "fixture");
+			mkdirSync(join(dir, "evals", "review-4r", "inner", "fixture", "src"), { recursive: true });
+			symlinkSync("/etc", join(dir, "evals", "review-4r", "inner", "fixture", "src", "etc"));
 			const { cases, errors } = loadCases(join(dir, "evals"));
 			assert.deepEqual(cases, []);
-			assert.deepEqual(errors, ["review-4r/dot: fixture: must be a folder inside the case folder", "review-4r/link: fixture: must not be a symlink", "review-4r/up: fixture: must be a relative directory inside the case"]);
+			assert.deepEqual(errors, [
+				"review-4r/dot: fixture: must be a folder inside the case folder",
+				`review-4r/inner: fixture: must not contain a symlink (${join("src", "etc")})`,
+				"review-4r/link: fixture: must not be a symlink",
+				"review-4r/parent: fixture: must be a folder inside the case folder",
+				"review-4r/up: fixture: must be a relative directory inside the case",
+			]);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
