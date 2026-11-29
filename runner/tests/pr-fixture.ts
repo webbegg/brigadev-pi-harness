@@ -41,6 +41,8 @@ export interface FakePr {
 	isDraft: boolean;
 	/** The head commit the PR shows, when it is not the remote branch's (an older PR of a reused branch name). */
 	headSha?: string;
+	/** The merge commit on the base, when `mergeOnRemote` made one. */
+	mergeCommit?: string;
 }
 
 /** `gh` as the PR loop calls it: `pr view|create|comment|merge`, `run view --log-failed`; every call is recorded. git passes through to the real one. */
@@ -55,6 +57,10 @@ export class FakeGh {
 	/** The checks a PR shows for its head sha (default: one passing check). */
 	checks: (sha: string) => unknown[] = () => [PASS];
 	logs: Record<string, string> = { "101": "FAIL: expected 1, got 2\n  at suite.test" };
+	/** `pr merge` also makes the merge commit on the remote's base, as GitHub does (first parent: the base as it is then; second: the head). Off by default. */
+	mergeOnRemote = false;
+	/** `pr merge` answers 0 and leaves the PR open, as a repository with a merge queue does (the PR is only enqueued). */
+	queueMerges = false;
 	/** Runs around each command, to interrupt it (crash tests) or to change the world (a draft, a moved head). */
 	before?: (command: string, args: string[]) => Promise<void> | void;
 	after?: (command: string, args: string[]) => Promise<void> | void;
@@ -105,8 +111,20 @@ export class FakeGh {
 			reviewDecision: "",
 			headRefOid: sha,
 			statusCheckRollup: this.checks(sha),
+			mergeCommit: pr.mergeCommit ? { oid: pr.mergeCommit } : null,
 		};
 		return JSON.stringify(Object.fromEntries(fields.map((field) => [field, all[field]])));
+	}
+
+	/** A merge commit of the PR's head onto its base, in the bare remote (`git merge-tree --write-tree`, no worktree); the base ref moves to it. */
+	private mergeOnBase(pr: FakePr): string {
+		const bare = (...args: string[]) => execFileSync("git", ["--git-dir", this.remote, ...args], { encoding: "utf8" }).trim();
+		const base = bare("rev-parse", `refs/heads/${pr.base}`);
+		const head = bare("rev-parse", `refs/heads/${pr.head}`);
+		const tree = bare("merge-tree", "--write-tree", base, head);
+		const commit = bare("-c", "user.name=gh", "-c", "user.email=gh@example.invalid", "commit-tree", tree, "-p", base, "-p", head, "-m", `Merge pull request #${pr.number}`);
+		bare("update-ref", `refs/heads/${pr.base}`, commit, base);
+		return commit;
 	}
 
 	private gh(args: string[], cwd: string) {
@@ -138,6 +156,8 @@ export class FakeGh {
 			// As GitHub: with --match-head-commit, a head that moved since refuses the merge.
 			const match = args.indexOf("--match-head-commit");
 			if (match >= 0 && args[match + 1] !== this.remoteSha(numbered.head)) return fail("Head branch was modified. Review and try the merge again.");
+			if (this.queueMerges) return ok("");
+			if (this.mergeOnRemote) numbered.mergeCommit = this.mergeOnBase(numbered);
 			numbered.state = "MERGED";
 			return ok("Merged\n");
 		}

@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The runner's merge gate checks that the pushed commit contains the base, but `gh pr merge --match-head-commit` pins only the head, so a base that moved in between was merged untested without a word (#82). After the merge the runner reads the merge commit's first parent and logs `merged onto <sha>, not the tested base <sha>` when the pushed commit does not contain it. The runner README says how to close the window: require branches to be up to date before merging.
+- A `gh pr merge` that exited 0 without merging (a repository with a merge queue only enqueues the PR) ended the loop as merged. Now the loop re-reads the PR and, when it is not merged, stops with `not merged yet (a merge queue?)`; `resume` waits for CI again and ends the loop once the PR shows merged.
+
 ## [0.29.1] - 2026-11-29
 
 ### Fixed
