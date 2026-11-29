@@ -222,6 +222,17 @@ describe("guard: PR risk gate", () => {
 		onlyApproval(after);
 	});
 
+	it("a session grant for the PR does not skip the fix/ branch reproduction check", async () => {
+		const { cwd, docs } = repo(["src/a.ts"], "fix/crash");
+		appendEvidence(evidenceFile(docs, "fix/crash"), record({ type: "run", kind: "test", outcome: "pass", branch: "fix/crash", tree: headTree(cwd), root: cwd, cwd, agent: "parent", command: "npm test", tail: "" }));
+		const s = await session(cwd, { answer: "session" });
+		assert.equal(await s.bash(PR), undefined);
+		assert.equal(await s.bash(PR), undefined);
+		assert.equal(s.dialogs.length, 2, "the granted PR asks again: the reproduction is missing");
+		assert.match(s.dialogs[1].body, /fix branch shows no reproduction/);
+		assert.deepEqual(s.dialogs[1].options, ASK, "no session answer on the gate's question");
+	});
+
 	it("T0 in yolo: only the PR approval, with no gate reason", async () => {
 		const { cwd, docs } = repo(["tests/a.test.ts"]);
 		tested(cwd, docs);
