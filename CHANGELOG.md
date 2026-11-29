@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.28.3] - 2026-11-29
+
 ### Changed
 
 - T3 Code and other RPC clients can open a permission's details: every guard question is a list with **Show details**, which asks again with the full WHAT IT WILL DO and RISK sections, like `d` on the card and "Show details" on the web page. The question waits as a permission (`blockedKind`), not as a plain question.
