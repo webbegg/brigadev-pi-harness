@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { BUS, createBus, type PromptState } from "../lib/bus.ts";
-import { askChoice, askConfirm, type ChoiceAnswer } from "../lib/human-prompt.ts";
+import { askChoice, askConfirm, askPermission, DETAILS_LABEL, type ChoiceAnswer, type PermissionAnswer } from "../lib/human-prompt.ts";
 
 /** A bus that records every prompt snapshot. */
 function setup() {
@@ -329,5 +329,83 @@ describe("an aborted run closes a pending prompt", () => {
 		run.abort();
 		assert.equal(await askChoice(bus, choice, async () => (shown++, null), run.signal), null);
 		assert.deepEqual([shown, snapshots.length], [0, 0]);
+	});
+});
+
+describe("askPermission", () => {
+	const permission = { ...spec, details: "RISK  ● High", level: "Medium" as const, sessionLabel: "Yes, and don't ask again this session" };
+
+	it("publishes the details, level, and session label; a web `session` answer is a yes for the session", async () => {
+		const { bus, snapshots, answer } = setup();
+		let signal: AbortSignal | undefined;
+		const result = askPermission(bus, { ui: { confirm: async () => true } }, permission, undefined, (s) => ((signal = s), new Promise<PermissionAnswer | null>(() => {})));
+		assert.deepEqual([snapshots[0].details, snapshots[0].level, snapshots[0].sessionLabel], ["RISK  ● High", "Medium", permission.sessionLabel]);
+		answer(snapshots[0].id, "session");
+		assert.equal(await result, "session");
+		assert.equal(signal?.aborted, true, "the card is closed");
+		assert.deepEqual([snapshots[1].answer, snapshots[1].forSession, snapshots[1].by], [true, true, "web"]);
+	});
+
+	it("without a session label, a web `session` answer is ignored", async () => {
+		const { bus, snapshots, answer } = setup();
+		const tui = tuiConfirm();
+		const result = askPermission(bus, tui.ctx, spec);
+		answer(snapshots[0].id, "session");
+		assert.equal(snapshots.length, 1);
+		tui.resolve(true);
+		assert.equal(await result, "yes");
+		assert.equal(snapshots[1].forSession, undefined);
+	});
+
+	it("an RPC client gets Pi's select with the short text, the third answer, and Show details, which asks again with the details", async () => {
+		const rpc = (picks: Array<string | undefined>) => {
+			const calls: Array<{ title: string; options: string[]; kind?: string }> = [];
+			const ctx = { ui: { confirm: async () => assert.fail("no confirm"), select: async (title: string, options: string[], opts?: { blockedKind?: string }) => (calls.push({ title, options, kind: opts?.blockedKind }), picks.shift()) } };
+			return { calls, ctx };
+		};
+		const short = `${spec.title}\n${spec.body}`;
+		const full = `${short}\n\n${permission.details}`;
+		const session = rpc([permission.sessionLabel]);
+		assert.equal(await askPermission(undefined, session.ctx, permission), "session");
+		assert.deepEqual(session.calls, [{ title: short, options: ["Yes", permission.sessionLabel, DETAILS_LABEL, "No"], kind: "permission" }]);
+		const details = rpc([DETAILS_LABEL, "Yes"]);
+		assert.equal(await askPermission(undefined, details.ctx, permission), "yes");
+		assert.deepEqual(details.calls.map((c) => [c.title, c.options]), [[short, ["Yes", permission.sessionLabel, DETAILS_LABEL, "No"]], [full, ["Yes", permission.sessionLabel, "No"]]]);
+		// Without a third answer it is still a select when there are details to show.
+		const plain = rpc([DETAILS_LABEL, "No"]);
+		assert.equal(await askPermission(undefined, plain.ctx, { ...permission, sessionLabel: undefined }), "no");
+		assert.deepEqual(plain.calls.map((c) => c.options), [["Yes", DETAILS_LABEL, "No"], ["Yes", "No"]]);
+		assert.equal(await askPermission(undefined, rpc([undefined]).ctx, permission), "no", "dismissed");
+		assert.equal(await askPermission(undefined, rpc([DETAILS_LABEL, undefined]).ctx, permission), "no", "dismissed on the details");
+		// A client that answers "Show details" where it was not offered gets no second question: it is not a yes.
+		const unoffered = rpc([DETAILS_LABEL]);
+		assert.equal(await askPermission(undefined, unoffered.ctx, { ...permission, details: "" }), "no");
+		assert.equal(unoffered.calls.length, 1);
+		// No details and no third answer: Pi's confirm.
+		assert.equal(await askPermission(undefined, { ui: { confirm: async () => true, select: async () => assert.fail("no select") } }, spec), "yes");
+	});
+
+	it("an RPC select: a web answer while the details are open closes them; an abort after Show details asks nothing more", async () => {
+		const { bus, snapshots, answer } = setup();
+		const signals: AbortSignal[] = [];
+		const ctx = { ui: { confirm: async () => assert.fail("no confirm"), select: (_t: string, _o: string[], opts?: { signal?: AbortSignal }) => (signals.push(opts!.signal!), signals.length === 1 ? Promise.resolve(DETAILS_LABEL) : new Promise<string | undefined>(() => {})) } };
+		const result = askPermission(bus, ctx, permission);
+		for (let i = 0; i < 20 && signals.length < 2; i++) await new Promise((r) => setImmediate(r));
+		assert.equal(signals.length, 2, "the details are open");
+		answer(snapshots[0].id, true);
+		assert.equal(await result, "yes");
+		assert.equal(signals[1].aborted, true, "the details select is closed");
+
+		const run = new AbortController();
+		const asked: string[][] = [];
+		const aborting = { ui: { confirm: async () => assert.fail("no confirm"), select: async (_t: string, options: string[]) => (asked.push(options), run.abort(), DETAILS_LABEL) } };
+		assert.equal(await askPermission(undefined, aborting, permission, run.signal), "no");
+		assert.equal(asked.length, 1);
+	});
+
+	it("the card's dismissal (null) is a no", async () => {
+		const { bus, snapshots } = setup();
+		assert.equal(await askPermission(bus, { ui: { confirm: async () => true } }, permission, undefined, async () => null), "no");
+		assert.equal(snapshots[1].status, "dismissed");
 	});
 });
