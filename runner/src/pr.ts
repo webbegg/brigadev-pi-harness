@@ -349,6 +349,26 @@ async function readLive(deps: PrDeps, cwd: string, number: number): Promise<Live
 	}
 }
 
+/**
+ * #82: the base GitHub merged the PR onto, the first parent of its merge commit. `--match-head-commit` pins only the head, so a base that moved after the
+ * gate's check is merged untested; this reads what happened, to say so (it cannot undo it). The fetch brings the merge commit in.
+ */
+async function mergedOnto(deps: PrDeps, cwd: string, number: number, signal?: AbortSignal): Promise<{ parent: string } | { error: string }> {
+	const view = await deps.exec("gh", ["pr", "view", String(number), "--json", "mergeCommit"], { cwd, timeout: GH_TIMEOUT });
+	if (view.code !== 0) return { error: trimmed(view.stderr || view.stdout) || "gh pr view failed" };
+	let oid = "";
+	try {
+		oid = String((JSON.parse(view.stdout) as { mergeCommit?: { oid?: unknown } | null }).mergeCommit?.oid ?? "");
+	} catch {
+		return { error: "gh pr view did not return JSON" };
+	}
+	if (!/^[0-9a-f]{40,64}$/.test(oid)) return { error: "GitHub shows no merge commit" };
+	const base = await readBase(deps, cwd, signal);
+	if ("error" in base) return base;
+	const parent = await gitOut(deps, cwd, "rev-parse", "--verify", "-q", `${oid}^1`);
+	return parent ? { parent } : { error: `cannot read the first parent of ${short(oid)}` };
+}
+
 const checkName = (entry: unknown): string => {
 	const record = (entry ?? {}) as Record<string, unknown>;
 	return String(record.name ?? record.context ?? record.workflowName ?? "check");
@@ -826,6 +846,16 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 					if (!("error" in after) && after.state === "MERGED") return merged(runtime, context, state, task.input);
 					return stop(runtime, context, state, `gh pr merge failed: ${trimmed(result.stderr || result.stdout)}`, at("ready", state));
 				}
+				// #82: the base can still move between the containment check and the merge. A first parent the pushed commit contains merges the tested tree;
+				// any other was never tested with this branch: the Log says so. Best effort: the PR is merged either way.
+				const onto = await live(mergedOnto(deps, cwd, pr.number, runtime.signal));
+				if ("error" in onto) logLine(docPath, dateOf(runtime), `PR #${pr.number} merged; cannot check the base it merged onto: ${onto.error}`);
+				else if (onto.parent !== base.sha && (await live(contains(deps, cwd, state.sha, onto.parent))) !== true)
+					logLine(
+						docPath,
+						dateOf(runtime),
+						`PR #${pr.number} merged onto ${short(onto.parent)}, not the tested base ${short(base.sha)}: the merged tree was never tested (require branches to be up to date before merging, or use a merge queue)`,
+					);
 				await merged(runtime, context, state, task.input);
 			}),
 

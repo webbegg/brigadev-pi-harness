@@ -424,6 +424,32 @@ describe("the merge gate (A5)", () => {
 		assert.ok(!logLines().some((line) => /base moved/.test(line)));
 	});
 
+	it("S17 (#82): the base moves between the merge gate's check and gh pr merge: the PR merges, and the Log says the merged tree is not the tested one", async () => {
+		gh.mergeOnRemote = true;
+		const { id } = await begin({});
+		await atMerge(id);
+		const tested = gh.remoteSha("main")!;
+		let moved = "";
+		// Another PR lands on main after the gate read the base, just before GitHub merges this one.
+		gh.before = (command, args) => void (command === "gh" && args[0] === "pr" && args[1] === "merge" && !moved && (moved = pushMain("other.js")));
+		assert.equal((await mergeLoop(runner!, ws.docPath)).result, "delivered");
+		assert.equal((await outcomeOf(id)).result.status, "merged");
+		assert.equal(gh.merges().length, 1);
+		const line = logLines().find((entry) => /not the tested base/.test(entry));
+		assert.ok(line, `a Log line about the untested merge: ${logLines().join(" | ")}`);
+		assert.match(line!, new RegExp(`PR #1 merged onto ${moved.slice(0, 7)}, not the tested base ${tested.slice(0, 7)}: the merged tree was never tested`));
+	});
+
+	it("S17 (#82): the base did not move before gh pr merge: the merge's first parent is the tested base, no warning", async () => {
+		gh.mergeOnRemote = true;
+		const { id } = await begin({});
+		await atMerge(id);
+		assert.equal((await mergeLoop(runner!, ws.docPath)).result, "delivered");
+		assert.equal((await outcomeOf(id)).result.status, "merged");
+		assert.ok(gh.ghOf("pr", "view").some((args) => args.join(" ").includes("mergeCommit")), "the merge commit is read");
+		assert.ok(!logLines().some((entry) => /not the tested base|cannot check the base/.test(entry)), logLines().join(" | "));
+	});
+
 	it("S17: the base moved but the pushed commit already contains it: merges with no sync", async () => {
 		const { id } = await begin({});
 		await atMerge(id);
