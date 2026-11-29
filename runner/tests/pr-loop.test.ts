@@ -7,7 +7,7 @@ import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { answerDecision, mergeLoop, resumeLoop, statusText } from "../src/control.ts";
-import { POLL_MS, prBody, prTitle, type PrDeps } from "../src/pr.ts";
+import { isRefLockError, POLL_MS, prBody, prTitle, type PrDeps } from "../src/pr.ts";
 import type { LoopStatus } from "../src/runner.ts";
 import { askUser, bash, check, commitFile, docText, fakeClock, FEATURE_BRANCH, git, isolateEnv, makeWorker, makeWorkspace, openFixtureRunner, readDoc, type FixtureRunner, type Isolation, type Step, type Workspace } from "./fixture.ts";
 import { addRemote, FakeGh, FAIL, PASS, PENDING, prDepsOf, until, verdict } from "./pr-fixture.ts";
@@ -70,6 +70,24 @@ const atMerge = (id: Id) => driveTo(id, (pr) => pr.phase === "wait-merge" && pr.
 const atStop = (id: Id) => driveTo(id, (pr) => pr.phase === "needs-you" && pr.asleep && pr.resumeKey !== undefined);
 const logLines = () => readDoc(ws).split("## Log\n")[1].trim().split("\n");
 const outcomeOf = async (id: Id) => (await runner!.wait(id as never)) as { status: string; result: { status: string; url: string; number: number } };
+
+describe("a ref lock in a base fetch's output (S17)", () => {
+	it("matches git's words for a lock another process holds, and nothing that should stop at once", () => {
+		for (const locked of [
+			"error: cannot lock ref 'refs/remotes/origin/main': is at 1111111 but expected 2222222",
+			"error: cannot lock ref 'refs/remotes/origin/main': Unable to create '/r/.git/refs/remotes/origin/main.lock': File exists.",
+			"error: cannot lock references: reference already exists",
+		])
+			assert.equal(isRefLockError(locked), true, locked);
+		for (const other of [
+			"fatal: couldn't find remote ref refs/heads/main",
+			"fatal: unable to access 'https://example.invalid/': Could not resolve host: example.invalid",
+			"fatal: Authentication failed for 'https://github.com/o/r/'",
+			"fatal: 'nowhere' does not appear to be a git repository",
+		])
+			assert.equal(isRefLockError(other), false, other);
+	});
+});
 
 describe("title and body (A2)", () => {
 	it("the type comes from the branch, the subject from the doc's first heading, else the Objective's first sentence", () => {
@@ -508,6 +526,7 @@ describe("the merge gate (A5)", () => {
 		assert.equal((await outcomeOf(id)).result.status, "merged");
 		assert.equal(gh.merges().length, 1);
 		assert.equal(fetch.pauses.length, 1, "one pause before the second try");
+		assert.ok(fetch.pauses[0] >= 2000 && fetch.pauses[0] < 3000, `2 s plus a spread under 1 s: ${fetch.pauses[0]}`);
 	});
 
 	it("S17: a ref lock that does not clear stops after 3 tries", async () => {
@@ -522,6 +541,7 @@ describe("the merge gate (A5)", () => {
 		assert.match(stopped.reason ?? "", /^cannot read the base branch before the merge: git fetch origin main failed: error: cannot lock ref/);
 		assert.equal(locked.fetches() - before, 3);
 		assert.equal(locked.pauses.length, 2);
+		assert.ok(locked.pauses[0] >= 2000 && locked.pauses[0] < 3000 && locked.pauses[1] >= 4000 && locked.pauses[1] < 5000, `2 s then 4 s, each plus a spread under 1 s: ${locked.pauses}`);
 		assert.equal(gh.merges().length, 0);
 	});
 
