@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { discoverAgents } from "../lib/agents.ts";
-import { evaluate, loadCases, parseCase, parseEvalArgs, parseFlatFrontmatter, selectPath } from "../lib/evals.ts";
+import { evalChildEnv, evaluate, loadCases, parseCase, parseEvalArgs, parseFlatFrontmatter, selectPath } from "../lib/evals.ts";
 import { PACKAGE_AGENTS_DIR, PACKAGE_ROOT } from "../lib/runtime.ts";
 
 const valid = { task: "Review the patch", expect: [{ path: "$.findings", minItems: 1 }] };
@@ -189,6 +189,58 @@ describe("parseEvalArgs", () => {
 		assert.deepEqual(parseEvalArgs(["--model"]), { ok: false, error: "--model needs provider/id" });
 		assert.deepEqual(parseEvalArgs(["a", "b"]), { ok: false, error: "unexpected argument b" });
 		assert.deepEqual(parseEvalArgs(["--fast"]), { ok: false, error: "unknown option --fast" });
+	});
+
+	it("--pass-env names more variables for the child, repeatable or comma-separated; a bad name is refused", () => {
+		assert.deepEqual(parseEvalArgs(["--pass-env", "AWS_PROFILE,AWS_REGION", "--pass-env=GOOGLE_CLOUD_PROJECT"]), { ok: true, args: { passEnv: ["AWS_PROFILE", "AWS_REGION", "GOOGLE_CLOUD_PROJECT"] } });
+		assert.deepEqual(parseEvalArgs(["--pass-env"]), { ok: false, error: "--pass-env needs NAME[,NAME...]" });
+		assert.deepEqual(parseEvalArgs(["--pass-env", "A=B"]), { ok: false, error: "--pass-env: not a variable name: A=B" });
+	});
+});
+
+// #83: an eval runs a task from a case file, so its child gets only what it needs to run a model, not the parent's credentials.
+describe("evalChildEnv", () => {
+	const parent = {
+		PATH: "/usr/bin",
+		HOME: "/home/u",
+		USER: "u",
+		TMPDIR: "/tmp/x",
+		LANG: "en_US.UTF-8",
+		LC_ALL: "en_US.UTF-8",
+		TERM: "xterm",
+		HTTPS_PROXY: "http://proxy:8080",
+		no_proxy: "localhost",
+		NODE_EXTRA_CA_CERTS: "/ca.pem",
+		XDG_CONFIG_HOME: "/home/u/.config",
+		PI_CODING_AGENT_DIR: "/home/u/.pi/agent",
+		BRIGADEV_PI: "/bin/pi",
+		ANTHROPIC_API_KEY: "sk-ant",
+		OPENAI_API_KEY: "sk-oai",
+		OPENROUTER_API_KEY: "sk-or",
+		GH_TOKEN: "ghp_x",
+		GITHUB_TOKEN: "ghs_x",
+		AWS_ACCESS_KEY_ID: "AKIA",
+		AWS_SECRET_ACCESS_KEY: "secret",
+		AWS_PROFILE: "dev",
+		NPM_TOKEN: "npm_x",
+		STRIPE_API_KEY: "sk_live",
+		SSH_AUTH_SOCK: "/tmp/agent.sock",
+		SOME_MCP_TOKEN: "mcp",
+	};
+
+	it("keeps the system, locale, proxy, Pi, brigadev, and model-provider variables, and nothing else", () => {
+		assert.deepEqual(Object.keys(evalChildEnv(parent)).sort(), [
+			"ANTHROPIC_API_KEY", "BRIGADEV_PI", "HOME", "HTTPS_PROXY", "LANG", "LC_ALL", "NODE_EXTRA_CA_CERTS", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "PATH", "PI_CODING_AGENT_DIR", "TERM", "TMPDIR", "USER", "XDG_CONFIG_HOME", "no_proxy",
+		].sort());
+		assert.equal(evalChildEnv(parent).ANTHROPIC_API_KEY, "sk-ant");
+	});
+
+	it("--pass-env adds named variables, but never an MCP one; a name the parent lacks is skipped", () => {
+		const env = evalChildEnv(parent, ["AWS_PROFILE", "SOME_MCP_TOKEN", "MISSING"]);
+		assert.equal(env.AWS_PROFILE, "dev");
+		assert.equal("SOME_MCP_TOKEN" in env, false);
+		assert.equal("MISSING" in env, false);
+		assert.equal("AWS_SECRET_ACCESS_KEY" in env, false);
 	});
 });
 

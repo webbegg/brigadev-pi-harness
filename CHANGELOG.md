@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- `npm run eval` launched each case's agent with the whole parent environment minus MCP variables, so `GH_TOKEN`, cloud credentials, and an SSH agent reached a child whose task a case file wrote (#83). Eval children now get an allowlist: `PATH`, `HOME`, user, shell, temp dir, locale, proxies and their CA, `PI_*`, `BRIGADEV_*`, `XDG_*`, and the model providers' variables Pi documents. `--pass-env NAME[,NAME...]` adds more (for example a Bedrock route's `AWS_PROFILE`); MCP variables never pass.
+
 - The runner's merge gate checks that the pushed commit contains the base, but `gh pr merge --match-head-commit` pins only the head, so a base that moved in between was merged untested without a word (#82). After the merge the runner reads the merge commit's first parent and logs `merged onto <sha>, not the tested base <sha>` when the pushed commit does not contain it. The runner README says how to close the window: require branches to be up to date before merging.
 - A `gh pr merge` that exited 0 without merging (a repository with a merge queue only enqueues the PR) ended the loop as merged. Now the loop re-reads the PR and, when it is not merged, stops with `not merged yet (a merge queue?)`; `resume` waits for CI again and ends the loop once the PR shows merged.
 

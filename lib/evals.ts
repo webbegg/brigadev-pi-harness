@@ -6,6 +6,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { isMcpCredentialVar } from "./child-launch.ts";
 
 export type PathAssertion = { path: string } & ({ equals: unknown } | { matches: string } | { minItems: number } | { exists: true });
 export type FileAssertion = { file: string } & ({ exists: true } | { contains: string });
@@ -241,11 +242,18 @@ export function evaluate(expect: readonly Assertion[], result: unknown, dir: str
 }
 
 /** `npm run eval -- [agent] [--model provider/id]`. */
-export function parseEvalArgs(argv: readonly string[]): { ok: true; args: { agent?: string; model?: string } } | { ok: false; error: string } {
-	const args: { agent?: string; model?: string } = {};
+export function parseEvalArgs(argv: readonly string[]): { ok: true; args: EvalArgs } | { ok: false; error: string } {
+	const args: EvalArgs = {};
 	for (let i = 0; i < argv.length; i++) {
 		const arg = argv[i];
-		if (arg === "--model" || arg.startsWith("--model=")) {
+		if (arg === "--pass-env" || arg.startsWith("--pass-env=")) {
+			const value = arg === "--pass-env" ? argv[++i] : arg.slice("--pass-env=".length);
+			if (!value || value.startsWith("-")) return { ok: false, error: "--pass-env needs NAME[,NAME...]" };
+			for (const name of value.split(",").filter(Boolean)) {
+				if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return { ok: false, error: `--pass-env: not a variable name: ${name}` };
+				(args.passEnv ??= []).push(name);
+			}
+		} else if (arg === "--model" || arg.startsWith("--model=")) {
 			const value = arg === "--model" ? argv[++i] : arg.slice("--model=".length);
 			if (!value || value.startsWith("-")) return { ok: false, error: "--model needs provider/id" };
 			args.model = value;
@@ -254,6 +262,48 @@ export function parseEvalArgs(argv: readonly string[]): { ok: true; args: { agen
 		else return { ok: false, error: `unexpected argument ${arg}` };
 	}
 	return { ok: true, args };
+}
+
+export interface EvalArgs {
+	agent?: string;
+	model?: string;
+	/** More parent variables for the eval children (`--pass-env`), beyond {@link evalChildEnv}'s allowlist. */
+	passEnv?: string[];
+}
+
+/** What any child needs to run: the system, the locale, a proxy and its CA. */
+const EVAL_ENV_NAMES = new Set([
+	"PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TMP", "TEMP", "LANG", "LANGUAGE", "TERM", "COLORTERM", "TZ",
+	"SystemRoot", "SYSTEMROOT", "ComSpec", "COMSPEC", "PATHEXT", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH",
+	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
+	"NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+]);
+/** Pi's own (its config dir, offline mode), brigadev's (none is a secret), XDG dirs, and the locale. */
+const EVAL_ENV_PREFIXES = ["PI_", "BRIGADEV_", "XDG_", "LC_"];
+/** The model providers' credentials and settings Pi reads from the environment (Pi docs: providers.md, "Use an API key from the environment"). */
+const PROVIDER_ENV_NAMES = new Set([
+	"AI_GATEWAY_API_KEY", "ANT_LING_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_IDENTITY_TOKEN_FILE",
+	"ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_ORGANIZATION_ID", "ANTHROPIC_SERVICE_ACCOUNT_ID", "ANTHROPIC_WORKSPACE_ID", "BASETEN_API_KEY", "CEREBRAS_API_KEY",
+	"COPILOT_GITHUB_TOKEN", "DEEPSEEK_API_KEY", "FIREWORKS_API_KEY", "GEMINI_API_KEY", "GROQ_API_KEY", "HF_TOKEN", "KIMI_API_KEY", "META_API_KEY",
+	"MINIMAX_API_KEY", "MINIMAX_CN_API_KEY", "MISTRAL_API_KEY", "MOONSHOT_API_KEY", "NVIDIA_API_KEY", "OPENAI_API_KEY", "OPENCODE_API_KEY", "OPENROUTER_API_KEY",
+	"QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY", "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY", "QWEN_TOKEN_PLAN_TEAM_API_KEY", "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY", "RADIUS_API_KEY",
+	"TOGETHER_API_KEY", "TYPESAFE_API_KEY", "XAI_API_KEY", "XIAOMI_API_KEY", "XIAOMI_TOKEN_PLAN_AMS_API_KEY", "XIAOMI_TOKEN_PLAN_CN_API_KEY",
+	"XIAOMI_TOKEN_PLAN_SGP_API_KEY", "ZAI_API_KEY", "ZAI_CODING_CN_API_KEY",
+]);
+
+/**
+ * #83: the environment of an eval child. An eval runs a task from a case file, not one the user just wrote, so the child gets an allowlist: what a
+ * process needs to run, Pi's and brigadev's variables, and the model providers' keys; never `GH_TOKEN`, cloud credentials, or an SSH agent. `pass`
+ * (`--pass-env`) adds named variables (a Bedrock or Vertex route needs its cloud's); MCP ones stay out, as for every child.
+ */
+export function evalChildEnv(parent: NodeJS.ProcessEnv, pass: readonly string[] = []): NodeJS.ProcessEnv {
+	const extra = new Set(pass);
+	const env: NodeJS.ProcessEnv = {};
+	for (const [name, value] of Object.entries(parent)) {
+		if (value === undefined || isMcpCredentialVar(name)) continue;
+		if (EVAL_ENV_NAMES.has(name) || PROVIDER_ENV_NAMES.has(name) || extra.has(name) || EVAL_ENV_PREFIXES.some((prefix) => name.startsWith(prefix))) env[name] = value;
+	}
+	return env;
 }
 
 /**
