@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Changed
+
+- T3 Code and other RPC clients can open a permission's details: every guard question is a list with **Show details**, which asks again with the full WHAT IT WILL DO and RISK sections, like `d` on the card and "Show details" on the web page. The question waits as a permission (`blockedKind`), not as a plain question.
+
+### Fixed
+
+- A "yes for this session" survived `/tree` navigation to another point of the conversation. It now ends there, like on a new session: the same action asks again.
+- The guard log showed a bare "allow" when a session grant let a PR open and the PR gate still asked about its own problem. It now names the grant.
+
 ## [0.28.2] - 2026-11-28
 
 ### Fixed

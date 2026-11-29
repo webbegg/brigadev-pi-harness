@@ -236,7 +236,7 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	/**
-	 * The TUI shows the permission card (details behind `d`); an RPC client (T3 Code) gets Pi's dialogs with the short text.
+	 * The TUI shows the permission card (details behind `d`); an RPC client (T3 Code) gets Pi's select with the short text and "Show details".
 	 * A "yes for this session" records the card's actions as granted. Returns whether the call may run.
 	 */
 	const confirm = async (ctx: ExtensionContext, dialog: PermissionDialog, busReason?: string, pushUrls: readonly string[] = []): Promise<boolean> => {
@@ -364,13 +364,20 @@ export default function (pi: ExtensionAPI) {
 		return "command" in choice ? { command: choice.command } : undefined;
 	};
 
-	pi.on("session_start", async (_event, ctx) => {
-		// A new, resumed, or forked session starts with no "yes for this session".
+	// A new, resumed, or forked session, and a `/tree` move to another point of the conversation, start with no "yes for this session":
+	// the answer belonged to the conversation the user left.
+	const clearSessionGrants = () => {
 		sessionGrants.clear();
 		pushGrants.clear();
+	};
+	pi.on("session_start", async (_event, ctx) => {
+		clearSessionGrants();
 		return restoreMode(ctx);
 	});
-	pi.on("session_tree", async (_event, ctx) => restoreMode(ctx));
+	pi.on("session_tree", async (_event, ctx) => {
+		clearSessionGrants();
+		return restoreMode(ctx);
+	});
 	// A compaction drops the notice from the model's context: announce the mode again on the next turn.
 	pi.on("session_compact", async () => {
 		announcedMode = undefined;
@@ -499,8 +506,9 @@ export default function (pi: ExtensionAPI) {
 		const current: Judging = { event, asked: false };
 		const result = await judging.run(current, () => decideToolCall(event, ctx));
 		if (result?.block) announce(current, "block", result.reason);
-		else if (current.asked) announce(current, "allow");
-		else if (current.granted) announce(current, "allow", current.granted);
+		// A grant is named even when the PR gate asked on its own: the policy question was skipped on the grant (the gate's "yes" is
+		// the confirm before it in the log).
+		else if (current.asked || current.granted) announce(current, "allow", current.granted);
 		return result;
 	});
 

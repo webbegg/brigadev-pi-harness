@@ -10,7 +10,7 @@ import { redact } from "./redact.ts";
 export interface ConfirmHost {
 	ui: {
 		confirm(title: string, message: string, opts?: { signal?: AbortSignal }): Promise<boolean>;
-		select?(title: string, options: string[], opts?: { signal?: AbortSignal }): Promise<string | undefined>;
+		select?(title: string, options: string[], opts?: { signal?: AbortSignal; blockedKind?: "permission" | "question" | "auth" }): Promise<string | undefined>;
 	};
 }
 
@@ -145,16 +145,26 @@ export async function askConfirm(bus: Bus | undefined, ctx: ConfirmHost, { sourc
 /**
  * A permission question in the TUI and on the bus; the first answer wins. Like `askConfirm`, with folded `details` for the page
  * and an optional third answer (`sessionLabel`: yes, and do not ask again this session). `show` replaces Pi's dialogs on the TUI
- * side (the guard's card); without it, a third answer asks with Pi's select (an RPC client: T3 Code), and none asks with confirm.
+ * side (the guard's card); without it (an RPC client: T3 Code), Pi's select asks with the short text and offers "Show details", which asks
+ * again with the details, as the card and the page do; with neither details nor a third answer it asks with confirm.
  * Dismissed, aborted, or no answer: "no".
  */
+/** The RPC select's answer that shows a permission's details (the card's `d`, the page's "Show details"). */
+export const DETAILS_LABEL = "Show details";
+
 export async function askPermission(bus: Bus | undefined, ctx: ConfirmHost, spec: PermissionSpec, signal?: AbortSignal, show?: ShowPermission): Promise<PermissionAnswer> {
 	const { source, title, body, details, level, sessionLabel } = spec;
 	const tui = async (tuiSignal: AbortSignal): Promise<PermissionAnswer | null> => {
 		if (show) return show(tuiSignal);
-		if (sessionLabel && typeof ctx.ui.select === "function") {
-			const picked = await ctx.ui.select(`${title}\n${body}`, ["Yes", sessionLabel, "No"], { signal: tuiSignal });
-			return picked === undefined ? null : picked === "Yes" ? "yes" : picked === sessionLabel ? "session" : "no";
+		if ((sessionLabel || details) && typeof ctx.ui.select === "function") {
+			for (let open = false; ; open = true) {
+				const options = ["Yes", ...(sessionLabel ? [sessionLabel] : []), ...(details && !open ? [DETAILS_LABEL] : []), "No"];
+				const text = open ? `${title}\n${body}\n\n${details}` : `${title}\n${body}`;
+				const picked = await ctx.ui.select(text, options, { signal: tuiSignal, blockedKind: "permission" });
+				// Only where it was offered (a client may send any string); anything else that is not an answer is a no.
+				if (picked === DETAILS_LABEL && details && !open && !tuiSignal.aborted) continue;
+				return picked === undefined ? null : picked === "Yes" ? "yes" : picked === sessionLabel ? "session" : "no";
+			}
 		}
 		return (await ctx.ui.confirm(title, body, { signal: tuiSignal })) ? "yes" : "no";
 	};
