@@ -822,7 +822,12 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 				const git = (...args: string[]) => live(gitOut(deps, cwd, ...NO_HOOKS, ...args));
 				const stuck = "git merge --abort failed: the worktree is mid-merge; run `git merge --abort` in it, then resume";
 				const again: Sync = { phase: "sync", target: state.target, ...carry };
-				if ((await git("rev-parse", "-q", "--verify", "MERGE_HEAD")) && !(await abort())) return stop(runtime, context, carry, stuck, again);
+				if (await git("rev-parse", "-q", "--verify", "MERGE_HEAD")) {
+					// A merge in progress with nothing left unmerged is a resolution the person staged and has not committed: never abort it.
+					const unmerged = await git("diff", "--name-only", "--diff-filter=U");
+					if (unmerged === "") return stop(runtime, context, carry, `the merge of the base is resolved but not committed in ${cwd}: commit it (\`git commit --no-edit\`), then resume`, again);
+					if (!(await abort())) return stop(runtime, context, carry, stuck, again);
+				}
 				const head = await git("rev-parse", "HEAD");
 				if (head && (await live(contains(deps, cwd, head, state.target)))) return go(runtime, context, at("check", carry));
 				const merged = await live(deps.exec("git", [...NO_HOOKS, "merge", "--no-edit", state.target], { cwd, timeout: GIT_TIMEOUT }));
@@ -830,7 +835,7 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 				const conflicts = (await git("diff", "--name-only", "--diff-filter=U")) ?? "";
 				if ((await git("rev-parse", "-q", "--verify", "MERGE_HEAD")) && !(await abort())) return stop(runtime, context, carry, stuck, again);
 				const files = conflicts.split("\n").filter(Boolean);
-				const reason = files.length > 0 ? `base moved and the merge conflicts: ${files.join(", ")}` : `base moved and git merge failed: ${trimmed(merged.stderr || merged.stdout)}`;
+				const reason = files.length > 0 ? `base moved and the merge conflicts: ${files.join(", ")} (merge ${short(state.target)} into the branch in ${cwd}, then resume)` : `base moved and git merge failed: ${trimmed(merged.stderr || merged.stdout)}`;
 				await stop(runtime, context, carry, reason, again);
 			}),
 
