@@ -259,6 +259,42 @@ export function blankConditionals(command: string): string {
 	return out;
 }
 
+const ANSI_C_SIMPLE: Readonly<Record<string, string>> = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
+
+/**
+ * The text of a `$'…'` body as bash passes it: `\n`-style escapes, octal `\nnn` (1-3 digits), `\xHH` (1-2), `\uHHHH` (1-4),
+ * `\UHHHHHHHH` (1-8), and `\cx` (a control character). An unknown escape keeps its backslash; a NUL ends the quoted text.
+ */
+function decodeAnsiC(body: string): string {
+	let out = "";
+	for (let i = 0; i < body.length; i++) {
+		if (body[i] !== "\\" || i + 1 >= body.length) {
+			out += body[i];
+			continue;
+		}
+		const next = body[++i];
+		let decoded: string | undefined = ANSI_C_SIMPLE[next];
+		const digits = (pattern: RegExp, from: number) => pattern.exec(body.slice(from))?.[0] ?? "";
+		if (decoded === undefined && /[0-7]/.test(next)) {
+			const octal = digits(/^[0-7]{1,3}/, i);
+			decoded = String.fromCharCode(Number.parseInt(octal, 8) & 0xff);
+			i += octal.length - 1;
+		} else if (decoded === undefined && (next === "x" || next === "u" || next === "U")) {
+			const hex = digits(next === "x" ? /^[0-9a-fA-F]{1,2}/ : next === "u" ? /^[0-9a-fA-F]{1,4}/ : /^[0-9a-fA-F]{1,8}/, i + 1);
+			const code = Number.parseInt(hex, 16);
+			if (hex && code <= 0x10ffff) {
+				decoded = String.fromCodePoint(code);
+				i += hex.length;
+			}
+		} else if (decoded === undefined && next === "c" && i + 1 < body.length) {
+			decoded = String.fromCharCode(body.charCodeAt(++i) & 0x1f);
+		}
+		if (decoded === "\0") break;
+		out += decoded ?? `\\${next}`;
+	}
+	return out;
+}
+
 /**
  * Splits a command into segments of words. With `redirections`, unquoted
  * output operators (`>`, `>>`, `>|`, `>&`, `&>`, with an optional fd prefix)
@@ -309,12 +345,13 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 			inToken = true;
 			continue;
 		}
-		// `$'…'` (ANSI-C quoting): a backslash escapes the next character, so `\'` does not close it.
+		// `$'…'` (ANSI-C quoting): a backslash escapes the next character, so `\'` does not close it. Decoded as bash does (#105).
 		if (ch === "$" && command[i + 1] === "'") {
-			for (i += 2; i < command.length && command[i] !== "'"; i++) {
+			const start = i + 2;
+			for (i = start; i < command.length && command[i] !== "'"; i++) {
 				if (command[i] === "\\" && i + 1 < command.length) i++;
-				current += command[i];
 			}
+			current += decodeAnsiC(command.slice(start, i));
 			inToken = true;
 			continue;
 		}
