@@ -54,25 +54,70 @@ export const PLAN_APPROVAL_BLOCK =
 export const PLAN_DOCS_BASH_BLOCK =
 	"Blocked by brigadev guard: feature documents are changed with edit or write, not through bash (a plan's Approved: line is written only by /brigadev:ready).";
 
-const APPROVAL_TEXT = /Approved:/;
+/** A receipt in a bash command: `Approved:` and a fingerprint. The word alone (`grep Approved: notes.md > out`) is not one. */
+const RECEIPT_TEXT = /Approved:\s*sha256/i;
 
-/** The file an edit call produces from `current`, replayed exactly (each oldText found once, edits not overlapping); undefined when it cannot be. */
-function replayEdits(current: string, fields: { oldText?: unknown; newText?: unknown; edits?: unknown }): string | undefined {
-	const edits = Array.isArray(fields.edits) ? fields.edits : fields.oldText !== undefined ? [{ oldText: fields.oldText, newText: fields.newText }] : undefined;
-	if (!edits || edits.length === 0) return undefined;
-	const spans: Array<{ at: number; end: number; text: string }> = [];
-	for (const edit of edits) {
+/** LF line endings, as pi's edit tool matches (`normalizeToLF`). */
+const toLF = (text: string) => text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+
+/** pi's fuzzy-match normalization (`normalizeForFuzzyMatch`, core/tools/edit-diff): a fuzzy edit writes the whole file in this form. */
+function fuzzyNormal(text: string): string {
+	return text
+		.normalize("NFKC")
+		.split("\n")
+		.map((line) => line.trimEnd())
+		.join("\n")
+		.replace(/[‘’‚‛]/g, "'")
+		.replace(/[“”„‟]/g, '"')
+		.replace(/[‐‑‒–—―−]/g, "-")
+		.replace(/[  -   　]/g, " ");
+}
+
+type Edit = { oldText: string; newText: string };
+
+/** An edit call's edits (the `edits` list, or the single-edit form); undefined when malformed. */
+function editsOf(fields: { oldText?: unknown; newText?: unknown; edits?: unknown }): Edit[] | undefined {
+	const raw = Array.isArray(fields.edits) ? fields.edits : fields.oldText !== undefined ? [{ oldText: fields.oldText, newText: fields.newText }] : undefined;
+	if (!raw || raw.length === 0) return undefined;
+	const edits: Edit[] = [];
+	for (const edit of raw) {
 		const { oldText, newText } = (edit ?? {}) as { oldText?: unknown; newText?: unknown };
 		if (typeof oldText !== "string" || oldText === "" || typeof newText !== "string") return undefined;
-		const at = current.indexOf(oldText);
-		if (at === -1 || current.indexOf(oldText, at + 1) !== -1) return undefined;
+		edits.push({ oldText, newText });
+	}
+	return edits;
+}
+
+/** `edits` applied to `text`, each oldText found exactly once and none overlapping; undefined when they cannot be. */
+function applyExact(text: string, edits: Edit[]): string | undefined {
+	const spans: Array<{ at: number; end: number; text: string }> = [];
+	for (const { oldText, newText } of edits) {
+		const at = text.indexOf(oldText);
+		if (at === -1 || text.indexOf(oldText, at + 1) !== -1) return undefined;
 		spans.push({ at, end: at + oldText.length, text: newText });
 	}
 	spans.sort((a, b) => a.at - b.at);
 	for (let i = 1; i < spans.length; i += 1) if (spans[i].at < spans[i - 1].end) return undefined;
-	let result = current;
+	let result = text;
 	for (const span of [...spans].reverse()) result = result.slice(0, span.at) + span.text + result.slice(span.end);
 	return result;
+}
+
+/**
+ * The file an edit call produces from `current`, the way pi's edit tool finds its matches: exactly, then on LF line endings, then on the
+ * fuzzy-normalized text (which pi then writes whole). Undefined when none applies (pi's edit fails too).
+ */
+function replayEdits(current: string, edits: Edit[]): string | undefined {
+	const lf = toLF(current);
+	const lfEdits = edits.map((edit) => ({ oldText: toLF(edit.oldText), newText: toLF(edit.newText) }));
+	return (
+		applyExact(current, edits) ??
+		applyExact(lf, lfEdits) ??
+		applyExact(
+			fuzzyNormal(lf),
+			lfEdits.map((edit) => ({ oldText: fuzzyNormal(edit.oldText), newText: edit.newText })),
+		)
+	);
 }
 
 /** True when `after` carries a header receipt that `before` did not have as it is (new, or another fingerprint or date). */
@@ -85,20 +130,23 @@ function receiptChanged(before: string | undefined, after: string): boolean {
 
 /**
  * True when a `write` or `edit` call sets or changes a plan's `Approved:` receipt (plan-first-workflow S5), judged on the file it would
- * produce from `current` (the target's text now, undefined when it does not exist or cannot be read), so a partial edit of an existing
- * receipt counts. Keeping or removing a receipt is allowed: removing only revokes it. An edit that cannot be replayed exactly is
- * blocked when the file has a receipt or the new text names one: it cannot be checked.
+ * produce from `current`: the target's text now, undefined when there is no such file, null when it exists but was not read (too large,
+ * unreadable), which fails closed for an edit. A partial edit of an existing receipt counts, and so does a fuzzy edit that normalizes a
+ * near-receipt into one. Keeping or removing a receipt is allowed: removing only revokes it. An edit that cannot be replayed (pi's fails
+ * too) is blocked when the file or the new text names a receipt: it cannot be checked.
  */
-export function writesPlanApproval(toolName: string, input: unknown, current: string | undefined): boolean {
+export function writesPlanApproval(toolName: string, input: unknown, current: string | undefined | null): boolean {
 	if (!input || typeof input !== "object") return false;
 	const fields = input as { content?: unknown; oldText?: unknown; newText?: unknown; edits?: unknown };
-	if (toolName === "write") return typeof fields.content === "string" && receiptChanged(current, fields.content);
+	if (toolName === "write") return typeof fields.content === "string" && receiptChanged(current ?? undefined, fields.content);
 	if (toolName !== "edit") return false;
-	const after = current === undefined ? undefined : replayEdits(current, fields);
+	if (current === null) return true;
+	const edits = editsOf(fields);
+	if (!edits) return false;
+	const after = current === undefined ? undefined : replayEdits(current, edits);
 	if (after !== undefined) return receiptChanged(current, after);
-	const newTexts = Array.isArray(fields.edits) ? fields.edits.map((edit) => (edit as { newText?: unknown } | null)?.newText) : [fields.newText];
-	const namesReceipt = newTexts.some((text) => typeof text === "string" && APPROVAL_TEXT.test(text));
-	return namesReceipt || (current !== undefined && approvalOf(current) !== undefined);
+	const namesReceipt = (text: string) => /approved/i.test(fuzzyNormal(text));
+	return edits.some((edit) => namesReceipt(edit.newText)) || (current !== undefined && namesReceipt(current));
 }
 
 /**
@@ -108,7 +156,7 @@ export function writesPlanApproval(toolName: string, input: unknown, current: st
  */
 export function bashWritesPlanApproval(command: string, tasksDir: string, home: string = homedir(), cwd?: string): string | undefined {
 	if (bashWritesEvidence(command, [tasksDir], home, cwd)) return PLAN_DOCS_BASH_BLOCK;
-	if (APPROVAL_TEXT.test(command) && shellWrites(blankHeredocs(command))) return PLAN_APPROVAL_BLOCK;
+	if (RECEIPT_TEXT.test(command) && shellWrites(blankHeredocs(command))) return PLAN_APPROVAL_BLOCK;
 	return undefined;
 }
 

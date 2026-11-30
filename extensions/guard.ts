@@ -52,17 +52,24 @@ function keepInspectorClosed(): void {
 	process.on("SIGUSR1", () => {});
 }
 
-/** Larger files are not read for the plan-receipt rule: an edit of one is judged on its new text alone. */
-const RECEIPT_READ_MAX_BYTES = 4 * 1024 * 1024;
+/** Larger files are not read for the plan-receipt rule: an edit of one is blocked (fails closed). */
+const RECEIPT_READ_MAX_BYTES = 64 * 1024 * 1024;
 
-/** A write target's text now, for the plan-receipt rule; undefined when it does not exist, is not a readable file, or is too large. */
-function readTextOrUndefined(path: string): string | undefined {
+/** A write target's text now, for the plan-receipt rule: undefined when there is no such file, null when it exists but is not read (not a file, too large, unreadable). */
+function readTextOrUndefined(path: string): string | undefined | null {
+	let size: number;
 	try {
 		const stats = statSync(path);
-		if (!stats.isFile() || stats.size > RECEIPT_READ_MAX_BYTES) return undefined;
+		if (!stats.isFile()) return null;
+		size = stats.size;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ENOENT" ? undefined : null;
+	}
+	if (size > RECEIPT_READ_MAX_BYTES) return null;
+	try {
 		return readFileSync(path, "utf8");
 	} catch {
-		return undefined;
+		return null;
 	}
 }
 

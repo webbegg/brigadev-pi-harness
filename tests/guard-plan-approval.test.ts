@@ -34,11 +34,29 @@ describe("writesPlanApproval", () => {
 		assert.equal(writesPlanApproval("edit", { edits: [{ oldText: `${STALE}\n`, newText: "" }] }, DOC(STALE)), false, "removing a receipt only revokes it");
 	});
 
-	it("edit that cannot be replayed exactly: blocked when the file has a receipt or the new text writes one", () => {
+	it("edit that cannot be replayed: blocked when the file or the new text names a receipt", () => {
 		assert.equal(writesPlanApproval("edit", { edits: [{ oldText: "not there", newText: "x" }] }, DOC(STALE)), true);
 		assert.equal(writesPlanApproval("edit", { edits: [{ oldText: "not there", newText: RECEIPT }] }, DOC()), true);
 		assert.equal(writesPlanApproval("edit", { edits: [{ oldText: "not there", newText: "x" }] }, DOC()), false);
-		assert.equal(writesPlanApproval("edit", { edits: [{ oldText: "x", newText: RECEIPT }] }, undefined), true, "an unreadable file");
+		assert.equal(writesPlanApproval("edit", { edits: [{ oldText: "x", newText: RECEIPT }] }, undefined), true, "no such file");
+	});
+
+	it("a file that exists but could not be read (too large) fails closed for edits", () => {
+		assert.equal(writesPlanApproval("edit", { edits: [{ oldText: "aaaaaaaaaaaaaaaa", newText: "0123456789abcdef" }] }, null), true);
+		assert.equal(writesPlanApproval("write", { content: DOC() }, null), false);
+		assert.equal(writesPlanApproval("write", { content: DOC(RECEIPT) }, null), true);
+	});
+
+	it("replays like pi's edit tool: LF-normalized and fuzzy matches, so a near-receipt cannot be normalized into one", () => {
+		const nbsp = RECEIPT.replace("Approved: ", "Approved: ");
+		// The fuzzy match succeeds where the exact one fails, and pi writes the normalized file: the NBSP becomes a space.
+		assert.equal(writesPlanApproval("edit", { edits: [{ oldText: "ed: sha256", newText: "ed: sha256" }] }, DOC(nbsp)), true);
+		const elsewhere = DOC(nbsp).replace("- S1: a.", "- S1: a b.");
+		assert.equal(writesPlanApproval("edit", { edits: [{ oldText: "- S1: a b.", newText: "- S1: a c." }] }, elsewhere), true, "any fuzzy edit normalizes the whole file");
+		// A CRLF plan with a receipt: a multi-line edit matches on LF and leaves the receipt alone.
+		const crlf = DOC(STALE).replace(/\n/g, "\r\n");
+		assert.equal(writesPlanApproval("edit", { edits: [{ oldText: "## Specs\n- S1: a.", newText: "## Specs\n- S1: b." }] }, crlf), false);
+		assert.equal(writesPlanApproval("edit", { edits: [{ oldText: "aaaaaaaaaaaaaaaa (2026-11-29)\n", newText: "0123456789abcdef (2026-11-30)\n" }] }, crlf), true);
 	});
 
 	it("is false for other tools and malformed input", () => {
@@ -59,6 +77,7 @@ describe("bashWritesPlanApproval", () => {
 	it("lets reads and unrelated writes through", () => {
 		assert.equal(bashWritesPlanApproval(`cat ${tasks}/feature.md`, tasks, "/home/u"), undefined);
 		assert.equal(bashWritesPlanApproval("grep -n Approved: notes.md", tasks, "/home/u"), undefined);
+		assert.equal(bashWritesPlanApproval("grep Approved: notes.md > out.txt", tasks, "/home/u"), undefined, "names the word, not a receipt");
 		assert.equal(bashWritesPlanApproval("echo hi > out.txt", tasks, "/home/u"), undefined);
 	});
 });
