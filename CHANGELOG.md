@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- `docs/safety.md` describes "Yes, and don't ask again this session": what it covers, what ends it, and what a push grant does not cover (what the hooks call, `~/.ssh/config`, a `# why:` on the same line as the push) (#96).
+
 ## [0.29.4] - 2026-11-30
 
 ### Fixed
