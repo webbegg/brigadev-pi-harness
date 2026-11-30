@@ -289,19 +289,31 @@ const PROVIDER_ENV_NAMES = new Set([
 	"QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY", "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY", "QWEN_TOKEN_PLAN_TEAM_API_KEY", "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY", "RADIUS_API_KEY",
 	"TOGETHER_API_KEY", "TYPESAFE_API_KEY", "XAI_API_KEY", "XIAOMI_API_KEY", "XIAOMI_TOKEN_PLAN_AMS_API_KEY", "XIAOMI_TOKEN_PLAN_CN_API_KEY",
 	"XIAOMI_TOKEN_PLAN_SGP_API_KEY", "ZAI_API_KEY", "ZAI_CODING_CN_API_KEY",
+	"AZURE_OPENAI_API_KEY", "AZURE_OPENAI_API_VERSION", "AZURE_OPENAI_BASE_URL", "AZURE_OPENAI_DEPLOYMENT_NAME_MAP", "AZURE_OPENAI_RESOURCE_NAME",
+	"CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_KEY", "CLOUDFLARE_GATEWAY_ID",
 ]);
+/** The same names upper-cased: Windows variable names are case-insensitive, and Node lists them as stored (`Path`, `windir`). */
+const upper = (names: Set<string>) => new Set([...names].map((name) => name.toUpperCase()));
+const EVAL_ENV_NAMES_UPPER = upper(EVAL_ENV_NAMES);
+const PROVIDER_ENV_NAMES_UPPER = upper(PROVIDER_ENV_NAMES);
 
 /**
  * #83: the environment of an eval child. An eval runs a task from a case file, not one the user just wrote, so the child gets an allowlist: what a
  * process needs to run, Pi's and brigadev's variables, and the model providers' keys; never `GH_TOKEN`, cloud credentials, or an SSH agent. `pass`
- * (`--pass-env`) adds named variables (a Bedrock or Vertex route needs its cloud's); MCP ones stay out, as for every child.
+ * (`--pass-env`) adds named variables (a Bedrock or Vertex route needs its cloud's); MCP ones stay out, as for every child. Variables only: the
+ * child still reads files under `HOME` (this is not a sandbox). On Windows names match case-insensitively.
  */
-export function evalChildEnv(parent: NodeJS.ProcessEnv, pass: readonly string[] = []): NodeJS.ProcessEnv {
-	const extra = new Set(pass);
+export function evalChildEnv(parent: NodeJS.ProcessEnv, pass: readonly string[] = [], platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+	const windows = platform === "win32";
+	const key = (name: string) => (windows ? name.toUpperCase() : name);
+	const names = windows ? EVAL_ENV_NAMES_UPPER : EVAL_ENV_NAMES;
+	const providers = windows ? PROVIDER_ENV_NAMES_UPPER : PROVIDER_ENV_NAMES;
+	const extra = new Set(pass.map(key));
 	const env: NodeJS.ProcessEnv = {};
 	for (const [name, value] of Object.entries(parent)) {
 		if (value === undefined || isMcpCredentialVar(name)) continue;
-		if (EVAL_ENV_NAMES.has(name) || PROVIDER_ENV_NAMES.has(name) || extra.has(name) || EVAL_ENV_PREFIXES.some((prefix) => name.startsWith(prefix))) env[name] = value;
+		const k = key(name);
+		if (names.has(k) || providers.has(k) || extra.has(k) || EVAL_ENV_PREFIXES.some((prefix) => k.startsWith(prefix))) env[name] = value;
 	}
 	return env;
 }

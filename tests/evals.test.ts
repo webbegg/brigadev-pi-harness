@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -241,6 +241,18 @@ describe("evalChildEnv", () => {
 		assert.equal("SOME_MCP_TOKEN" in env, false);
 		assert.equal("MISSING" in env, false);
 		assert.equal("AWS_SECRET_ACCESS_KEY" in env, false);
+	});
+
+	it("on Windows matches names case-insensitively and keeps them as stored (Path, windir); elsewhere case matters", () => {
+		const windows = { Path: "C:\\bin", windir: "C:\\Windows", SystemRoot: "C:\\Windows", Anthropic_Api_Key: "sk", aws_profile: "dev", GH_TOKEN: "ghp" };
+		assert.deepEqual(evalChildEnv(windows, ["AWS_PROFILE"], "win32"), { Path: "C:\\bin", windir: "C:\\Windows", SystemRoot: "C:\\Windows", Anthropic_Api_Key: "sk", aws_profile: "dev" });
+		assert.deepEqual(evalChildEnv({ Path: "/x", windir: "/w" }, [], "linux"), {});
+	});
+
+	it("scripts/eval.ts builds the child's environment from evalChildEnv, not process.env", () => {
+		const script = readFileSync(join(PACKAGE_ROOT, "scripts", "eval.ts"), "utf8");
+		assert.match(script, /env: \{ \.\.\.evalChildEnv\(process\.env, passEnv\), BRIGADEV_HOME:/);
+		assert.doesNotMatch(script, /\.\.\.process\.env\b/);
 	});
 });
 
