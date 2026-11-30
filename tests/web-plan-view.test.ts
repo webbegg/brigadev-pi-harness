@@ -54,3 +54,18 @@ test("the page's script parses", () => {
 	assert.ok(scripts.length >= 1);
 	for (const script of scripts) assert.doesNotThrow(() => new Function(script));
 });
+
+test("the status strip never shows 'null': drawNow passes replaceChildren only nodes (it stringifies a null)", () => {
+	const fn = source(/function drawNow\(\) \{[\s\S]*?\n\t\}\n/);
+	const run = (state: object) => {
+		let args: unknown[] = [];
+		const now = { _sig: null, replaceChildren: (...children: unknown[]) => void (args = children) };
+		new Function("state", "$", "h", "isRunner", `${fn}\ndrawNow();`)(state, () => now, (tag: string) => ({ tag }), () => false);
+		return args;
+	};
+	for (const state of [{ phase: null, live: { active: false, text: "" }, running: false }, { phase: { phase: "explore", detail: "x" }, live: { active: true, text: "hi" }, running: true }]) {
+		const args = run(state);
+		assert.ok(args.length > 0);
+		assert.ok(args.every((a) => a !== null && a !== undefined), JSON.stringify(args));
+	}
+});

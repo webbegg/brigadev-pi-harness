@@ -587,12 +587,14 @@ body.open .drawer { transform: none; }
 		var sig = JSON.stringify([step, p.detail, typing, state.running]);
 		if (now._sig === sig) return;
 		now._sig = sig;
-		now.replaceChildren(
+		// replaceChildren would show a null as the text "null": only nodes go in.
+		now.replaceChildren.apply(now, [
 			state.running ? h("span", { class: "pulse", "aria-label": "running" }) : h("span", { class: "idle-dot" }),
 			h("span", { class: "step", text: step ? step.charAt(0).toUpperCase() + step.slice(1) : state.running ? "Working" : "Idle" }),
 			p.detail && state.running ? h("span", { class: "detail", text: p.detail }) : null,
 			typing ? h("span", { class: "typing", text: "“" + typing + "”" }) : h("span", { class: "typing", text: state.running ? "" : isRunner() ? "Nothing is running: the runner waits for you or has finished." : "Send a message below, or open the conversation." }),
-			step ? h("span", { class: "inferred", text: "inferred" }) : null);
+			step ? h("span", { class: "inferred", text: "inferred" }) : null,
+		].filter(Boolean));
 	}
 
 	// One view model per card: plain data, so reconcile can tell when it changed.
