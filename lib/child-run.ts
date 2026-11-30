@@ -137,7 +137,7 @@ export interface ProcessSignaller {
 	hasGroup(): boolean;
 	/**
 	 * The descendants now, from `shared` (a listing a tracker pass already took) or a fresh one, taken once more when it fails (`ps` gives up
-	 * under load, #90); undefined without a group or when both fail.
+	 * under load, #90) and shared by every stop in the same tick; undefined without a group or when both fail.
 	 */
 	descendants(shared?: readonly ProcessEntry[]): DescendantTargets | undefined;
 	/** `signal` to the group (to the process alone when there is no group or the group signal throws), then SIGKILL to `descendants`. */
@@ -161,6 +161,21 @@ export function listProcessesRetried(listProcesses: () => ProcessEntry[]): Proce
 	} catch {
 		return listProcesses();
 	}
+}
+
+const tickListings = new WeakMap<() => ProcessEntry[], ProcessEntry[]>();
+
+/**
+ * `listProcessesRetried`, shared within one synchronous run of code: one abort stops every task of a launch in the same tick, and
+ * each would otherwise run its own blocking `ps`. Forgotten at the next microtask, so a later stop lists afresh.
+ */
+function listProcessesThisTick(listProcesses: () => ProcessEntry[]): ProcessEntry[] {
+	const cached = tickListings.get(listProcesses);
+	if (cached) return cached;
+	const entries = listProcessesRetried(listProcesses);
+	tickListings.set(listProcesses, entries);
+	queueMicrotask(() => tickListings.delete(listProcesses));
+	return entries;
 }
 
 export function createProcessSignaller(options: ProcessSignallerOptions): ProcessSignaller {
@@ -190,7 +205,7 @@ export function createProcessSignaller(options: ProcessSignallerOptions): Proces
 		descendants(shared) {
 			if (!hasGroup()) return undefined;
 			try {
-				return descendantTargets(options.pid()!, shared ?? listProcessesRetried(listProcesses), selfPid);
+				return descendantTargets(options.pid()!, shared ?? listProcessesThisTick(listProcesses), selfPid);
 			} catch {
 				return undefined;
 			}
@@ -202,7 +217,8 @@ export function createProcessSignaller(options: ProcessSignallerOptions): Proces
 			if (listed.length === 0) return;
 			let now: Map<number, ProcessEntry> | undefined;
 			try {
-				now = new Map(listProcesses().map((entry) => [entry.pid, entry]));
+				// A fresh listing (not this tick's shared one): it must show where each pid is now.
+				now = new Map(listProcessesRetried(listProcesses).map((entry) => [entry.pid, entry]));
 			} catch {
 				now = undefined;
 			}
@@ -262,7 +278,7 @@ export type SpawnFn = (command: string, args: string[], options: { cwd: string; 
 export interface ChildTracker {
 	/**
 	 * Registers a live child by the function that signals it (and its group); returns the release function.
-	 * On a forced (SIGKILL) pass the tracker passes the pass's one process listing as the second argument.
+	 * On every pass (SIGTERM and SIGKILL) the tracker passes the pass's one process listing as the second argument.
 	 */
 	add(kill: (signal: NodeJS.Signals, processes?: readonly ProcessEntry[]) => void): () => void;
 	size(): number;

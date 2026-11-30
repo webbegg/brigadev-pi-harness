@@ -1036,6 +1036,8 @@ describe("forced kills also reach the child's descendant process groups", () => 
 		controller.abort();
 		assert.deepEqual(groupKills, [[4242, "SIGTERM"]], "graceful: the child's group only, so it can clean up");
 		assert.equal(listed(), 1, "listed while the child lives, since its death takes the parent links (#98)");
+		// The grace ends seconds later, not in the abort's tick (whose listing every stop of that tick shares).
+		await Promise.resolve();
 		h.time.advance(KILL_GRACE_MS);
 		assert.equal(listed(), 2, "a single child's own forced kill lists once more, for itself");
 		assert.deepEqual(groupKills[1], [4242, "SIGKILL"], "the child's own group first");
@@ -1098,6 +1100,48 @@ describe("forced kills also reach the child's descendant process groups", () => 
 		assert.ok(groupKills.some(([pid, s]) => pid === 4500 && s === "SIGKILL"), JSON.stringify(groupKills));
 		assert.equal(groupKills.filter(([pid]) => pid === 4242).length, 1, "the child's group got only its SIGTERM");
 		assert.deepEqual(pidKills, [], "4501 keeps its time to handle SIGTERM");
+	});
+
+	// #98 review A1: one abort stops every task of a launch in the same tick; each must not run its own blocking `ps`.
+	it("stops in the same tick share one listing", async () => {
+		let listed = 0;
+		const list = () => {
+			listed++;
+			return [...PS, { pid: 5242, ppid: 100, pgid: 5242 }, { pid: 5300, ppid: 5242, pgid: 5300 }];
+		};
+		const controller = new AbortController();
+		const groupKills: Array<[number, string]> = [];
+		const deps = { platform: "linux" as const, listProcesses: list, killGroup: (pid: number, signal: NodeJS.Signals) => void groupKills.push([pid, signal]) };
+		const a = harness({ signal: controller.signal, deps });
+		const b = harness({ signal: controller.signal, deps });
+		const pa = a.start();
+		const pb = b.start();
+		(await a.ready()).pid = 4242;
+		(await b.ready()).pid = 5242;
+		controller.abort();
+		assert.equal(listed, 1);
+		a.proc!.emit("exit", null, "SIGTERM");
+		b.proc!.emit("exit", null, "SIGTERM");
+		assert.deepEqual(sorted(groupKills.filter(([, s]) => s === "SIGKILL")), [[4300, "SIGKILL"], [4400, "SIGKILL"], [5300, "SIGKILL"]], "each child's own descendants, from the one listing");
+		a.proc!.close(null);
+		b.proc!.close(null);
+		await assert.rejects(pa, /aborted/);
+		await assert.rejects(pb, /aborted/);
+	});
+
+	// #98 review A4: the tracker's SIGTERM pass (session shutdown) lists too, so a child that dies on it does not leave its tool commands.
+	it("a tracker SIGTERM pass lists the descendants; when the child exits, their groups get SIGKILL", async () => {
+		const tracker = createChildTracker({ listProcesses: () => PS });
+		const { h, groupKills } = forcedHarness({ deps: { tracker } });
+		const promise = h.start();
+		const proc = await h.ready();
+		proc.pid = 4242;
+		tracker.killAll("SIGTERM");
+		assert.deepEqual(groupKills, [[4242, "SIGTERM"]]);
+		proc.emit("exit", null, "SIGTERM");
+		assert.deepEqual(sorted(groupKills.slice(1)), [[4300, "SIGKILL"], [4400, "SIGKILL"]]);
+		proc.close(null);
+		await promise;
 	});
 
 	it("a child that ends by itself is not listed or signalled", async () => {
