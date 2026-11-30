@@ -12,13 +12,13 @@ import { type AgentDefinition, discoverAgents } from "../lib/agents.ts";
 import { installParentExitGuard, liveChildren, runChild } from "../lib/child-run.ts";
 import { formatCost } from "../lib/cost.ts";
 import { admitLaunch, buildChildTask, type LaunchRequest } from "../lib/delegation.ts";
-import { evaluate, loadCases, parseEvalArgs, parseFlatFrontmatter, type EvalCase } from "../lib/evals.ts";
+import { evalChildEnv, evaluate, loadCases, parseEvalArgs, parseFlatFrontmatter, type EvalCase } from "../lib/evals.ts";
 import { resolveAgentRoute } from "../lib/model-routing.ts";
 import { failed } from "../lib/run-status.ts";
 import { PACKAGE_AGENTS_DIR } from "../lib/runtime.ts";
 import { type JsonSchema, loadOutputSchema } from "../lib/structured-output.ts";
 
-const USAGE = "Usage: npm run eval -- [agent] [--model provider/id]";
+const USAGE = "Usage: npm run eval -- [agent] [--model provider/id] [--pass-env NAME[,NAME...]]";
 
 /** The fixture copied into `<root>/work`, committed so the agent starts from a clean tree. */
 function prepareWorkdir(root: string, fixture: string | undefined): string {
@@ -35,7 +35,7 @@ function prepareWorkdir(root: string, fixture: string | undefined): string {
 	return work;
 }
 
-async function runCase(c: EvalCase, model: string | undefined): Promise<{ pass: boolean; lines: string[]; cost: number }> {
+async function runCase(c: EvalCase, model: string | undefined, passEnv: readonly string[]): Promise<{ pass: boolean; lines: string[]; cost: number }> {
 	// Package agents only: the evals pin the prompts this repository ships, not a user's overrides.
 	const agents = discoverAgents({ packageAgentsDir: PACKAGE_AGENTS_DIR, userAgentsDir: "", cwd: process.cwd(), includeProject: false, parse: parseFlatFrontmatter });
 	const agent = agents.find((a) => a.name === c.agent);
@@ -51,7 +51,7 @@ async function runCase(c: EvalCase, model: string | undefined): Promise<{ pass: 
 	// A failing case keeps its folder for inspection; anything that throws before a verdict removes it.
 	let keep = false;
 	try {
-		const outcome = await runInRoot(c, root, agent, request, loaded.schema, model);
+		const outcome = await runInRoot(c, root, agent, request, loaded.schema, model, passEnv);
 		keep = !outcome.pass;
 		return outcome;
 	} finally {
@@ -59,13 +59,14 @@ async function runCase(c: EvalCase, model: string | undefined): Promise<{ pass: 
 	}
 }
 
-async function runInRoot(c: EvalCase, root: string, agent: AgentDefinition, request: LaunchRequest, schema: JsonSchema, model: string | undefined): Promise<{ pass: boolean; lines: string[]; cost: number }> {
+async function runInRoot(c: EvalCase, root: string, agent: AgentDefinition, request: LaunchRequest, schema: JsonSchema, model: string | undefined, passEnv: readonly string[]): Promise<{ pass: boolean; lines: string[]; cost: number }> {
 	const work = prepareWorkdir(root, c.fixture);
 	const route = resolveAgentRoute({ agent: model ? { ...agent, model } : agent, parent: {} });
 	const result = await runChild(
 		{ cwd: work, agent, request, taskText: buildChildTask(request, agent, []).text, route, routeLabel: route.modelSource === "none" ? "pi default" : route.modelSource, schema, price: () => undefined, onUpdate: () => {} },
-		// The child's evidence log and the run folder go under the temp root, never into ~/.brigadev.
-		{ piInvocation: (args) => ({ command: process.env.BRIGADEV_PI ?? "pi", args }), env: { ...process.env, BRIGADEV_HOME: join(root, "home") }, docsDir: () => root },
+		// The child's evidence log and the run folder go under the temp root, never into ~/.brigadev. The task comes from a case file, so the child gets
+		// an allowlisted environment (lib/evals.ts evalChildEnv), not the parent's credentials.
+		{ piInvocation: (args) => ({ command: process.env.BRIGADEV_PI ?? "pi", args }), env: { ...evalChildEnv(process.env, passEnv), BRIGADEV_HOME: join(root, "home") }, docsDir: () => root },
 	);
 	const cost = result.usage.cost;
 	const header = `${result.model ?? "pi default"} · ${formatCost(cost)}`;
@@ -81,7 +82,7 @@ async function main(): Promise<number> {
 		console.error(`${parsed.error}\n${USAGE}`);
 		return 2;
 	}
-	const { agent, model } = parsed.args;
+	const { agent, model, passEnv = [] } = parsed.args;
 	const { cases, errors } = loadCases(resolve("evals"), agent);
 	for (const error of errors) console.error(`ERROR ${error}`);
 	if (cases.length === 0) {
@@ -95,7 +96,7 @@ async function main(): Promise<number> {
 		const started = Date.now();
 		let outcome: { pass: boolean; lines: string[]; cost: number };
 		try {
-			outcome = await runCase(c, model);
+			outcome = await runCase(c, model, passEnv);
 		} catch (err) {
 			outcome = { pass: false, lines: [err instanceof Error ? err.message : String(err)], cost: 0 };
 		}
