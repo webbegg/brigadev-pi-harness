@@ -402,6 +402,59 @@ describe("killing", () => {
 		timers.fire(5000);
 		assert.deepEqual(groupKills.filter(([, signal]) => signal === "SIGKILL").map(([pid]) => pid).sort(), [100, 200]);
 	});
+
+	// #90: a listing that fails (`ps` gives up under load) knows no descendant, and one in a group of its own then outlives the stop.
+	it("a listing that fails is taken again before SIGTERM, so a descendant in its own group is still SIGKILLed", async () => {
+		let calls = 0;
+		const table: ProcessEntry[] = [
+			{ pid: 100, ppid: 1, pgid: 100 },
+			{ pid: 200, ppid: 100, pgid: 200 },
+			{ pid: 1, ppid: 0, pgid: 1 },
+		];
+		const { manager, children, groupKills } = harness({
+			listProcesses: () => {
+				if (++calls === 1) throw new Error("ps timed out");
+				return table;
+			},
+		});
+		const { id } = manager.start({ command: "x", cwd: "/w" });
+		const killing = manager.kill(id);
+		children[0].emit("exit", null, "SIGTERM");
+		children[0].emit("close", null, "SIGTERM");
+		assert.equal((await killing)!.state, "killed");
+		assert.ok(groupKills.some(([pid, signal]) => pid === 200 && signal === "SIGKILL"), JSON.stringify(groupKills));
+	});
+
+	// #90: listed before it called setpgrp, a descendant shows the shell's group; the shell's group kill then misses it once it has moved.
+	it("a stop that settles SIGKILLs each pid listed in the shell's group, so one that changed group after the listing does not survive", async () => {
+		const table: ProcessEntry[] = [
+			{ pid: 100, ppid: 1, pgid: 100 },
+			{ pid: 200, ppid: 100, pgid: 100 },
+			{ pid: 1, ppid: 0, pgid: 1 },
+		];
+		const { manager, children, groupKills, pidKills } = harness({ listProcesses: () => table });
+		const { id } = manager.start({ command: "x", cwd: "/w" });
+		const killing = manager.kill(id);
+		children[0].emit("exit", null, "SIGTERM");
+		children[0].emit("close", null, "SIGTERM");
+		assert.equal((await killing)!.state, "killed");
+		assert.deepEqual(groupKills, [[100, "SIGTERM"]], "the shell's group is not signalled again");
+		assert.deepEqual(pidKills, [[200, "SIGKILL"]]);
+	});
+
+	it("a process that ends by itself is not signalled when it settles", () => {
+		const table: ProcessEntry[] = [
+			{ pid: 100, ppid: 1, pgid: 100 },
+			{ pid: 200, ppid: 100, pgid: 100 },
+			{ pid: 1, ppid: 0, pgid: 1 },
+		];
+		const { manager, children, groupKills, pidKills } = harness({ listProcesses: () => table });
+		manager.start({ command: "x", cwd: "/w" });
+		children[0].emit("exit", 0, null);
+		children[0].emit("close", 0, null);
+		assert.deepEqual(groupKills, []);
+		assert.deepEqual(pidKills, []);
+	});
 });
 
 describe("consumed (what the model has already seen)", () => {
@@ -711,7 +764,8 @@ describe("real processes: grandchildren in a process group of their own", { skip
 				try {
 					if (how === "bg_kill") assert.equal((await manager.kill(id))?.state, "killed");
 					else await manager.shutdown();
-					await pause(300);
+					// #90: polled, not a fixed pause: under load a killed grandchild can take a while to be reaped (a zombie still answers `kill 0`).
+					await until(() => !pids.some(aliveStrict), LOAD_SLACK_MS);
 					assert.deepEqual(pids.filter(aliveStrict), [], `survivors after ${how}`);
 				} finally {
 					for (const pid of pids) if (pid > 1 && alive(pid)) process.kill(pid, "SIGKILL");

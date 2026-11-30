@@ -350,7 +350,9 @@ export function createBgProcesses(deps: BgProcessDeps = {}): BgProcesses {
 	const signalEntry = (e: Entry, signal: NodeJS.Signals, processes?: readonly ProcessEntry[]) => {
 		if (!e.exited) {
 			e.killRequested = true;
-			e.descendants = mergeDescendantTargets(e.descendants, e.signaller.descendants(processes));
+			// #90: a listing that fails (`ps` gives up under load) is taken once more: without one, a descendant in a group of its own outlives the stop.
+			const listed = e.signaller.descendants(processes) ?? e.signaller.descendants();
+			e.descendants = mergeDescendantTargets(e.descendants, listed);
 		}
 		e.signaller.signal(signal, signal === "SIGKILL" ? e.descendants : undefined);
 	};
@@ -360,8 +362,26 @@ export function createBgProcesses(deps: BgProcessDeps = {}): BgProcesses {
 		for (const e of settled.slice(0, Math.max(0, settled.length - MAX_SETTLED_KEPT))) entries.delete(e.id);
 	};
 
+	// #90: a descendant listed in the shell's own group may have called setpgrp after the listing: it then sits in a group of its own, which neither the
+	// SIGTERM nor the drain's group kill reaches, and once the stop settles nothing tracks it. So a stop settles only after each such pid got SIGKILL
+	// (by pid: the group itself, its shell gone, is not signalled again, see "does not escalate").
+	const killLeftovers = (e: Entry) => {
+		if (!e.killRequested || !e.signaller.hasGroup()) return;
+		for (const { pgid, pids } of e.descendants?.groups ?? []) {
+			if (pgid !== e.pid) continue;
+			for (const pid of pids) {
+				try {
+					killPid(pid, "SIGKILL");
+				} catch {
+					// Already gone.
+				}
+			}
+		}
+	};
+
 	const settle = (e: Entry, outcome: { code?: number | null; signal?: string | null; error?: string; forced?: boolean }) => {
 		if (e.state !== "running") return;
+		killLeftovers(e);
 		clearTimers(e);
 		e.release();
 		// What the decoders still hold (a character cut off by the end of the stream).

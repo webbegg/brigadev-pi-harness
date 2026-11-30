@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `bg_kill` and the session's shutdown of background processes could leave a grandchild that moved to a process group of its own (`setpgrp`, `set -m`) running for good (#90): when `ps` gave up under load, the descendants were not known; and one listed before it changed group was taken for part of the shell's group, which the group kill no longer reached. A failed listing is now taken once more before SIGTERM, and a stop settles only after each pid listed in the shell's group got SIGKILL. The real-process test polls for the grandchildren to be gone instead of waiting a fixed 300 ms.
+
 ## [0.29.2] - 2026-11-30
 
 ### Fixed
