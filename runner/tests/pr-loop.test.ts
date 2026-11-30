@@ -653,6 +653,27 @@ describe("the merge gate (A5)", () => {
 		assert.equal((await outcomeOf(id)).result.status, "merged");
 	});
 
+	it("S17 (#91): resume after a sync conflict whose target the base no longer has (force-pushed) syncs with the base as it is now", async () => {
+		const { id } = await begin({});
+		await atMerge(id);
+		const before = gh.remoteSha("main")!;
+		const moved = pushMain("app.js", "conflicting line from main\n");
+		assert.equal((await mergeLoop(runner!, ws.docPath)).result, "delivered");
+		await atStop(id);
+
+		// Someone force-pushes `main` back past the conflicting commit and lands an unrelated one: the saved target is gone from the base.
+		git(gh.remote, "update-ref", "refs/heads/main", before);
+		const now = pushMain("other.txt");
+		assert.equal((await resumeLoop(runner!, ws.docPath)).result, "delivered");
+		const ready = await driveTo(id, (pr) => pr.asleep && (pr.resumeKey === "resume-2" || pr.mergeKey === "merge-2"));
+		assert.equal(ready.mergeKey, "merge-2", `on to a new approval, not stuck: ${ready.reason}`);
+		const head = git(ws.repo, "rev-parse", "HEAD");
+		assert.equal(gh.remoteSha(FEATURE_BRANCH), head);
+		assert.doesNotThrow(() => git(ws.repo, "merge-base", "--is-ancestor", now, head), "the branch has the base as it is now");
+		assert.throws(() => git(ws.repo, "merge-base", "--is-ancestor", moved, head), "and not the commit the base dropped");
+		assert.ok(logLines().some((line) => line.includes(`origin/main no longer has ${moved.slice(0, 7)} (force-pushed?); syncing with ${now.slice(0, 7)}`)), logLines().join("\n"));
+	});
+
 	it("an approval that does not come in 24 h stops with `merge approval expired`; resume asks again with a new key", async () => {
 		const { id } = await begin({});
 		await atMerge(id);
