@@ -35,7 +35,8 @@ What a push grant does not cover:
 
 - **What the hooks call.** The hook files are fingerprinted, not the scripts they run. A `pre-push` hook that runs `npm test` or a husky script runs whatever that script is now.
 - **`~/.ssh/config`.** A `ProxyCommand` or `Match exec` for the remote's host runs a local program on a granted push. Only git's own settings (`core.sshCommand`, …) end the grant.
-- **A trailing comment.** `git push … # why: x` is not read as a plain push, so it asks every time. Put the `# why:` on its own line before the push.
+
+A `# why:` may sit on its own line or after the push (`git push -u origin feat/x # why: share it`). The guard reads a command twice, with its comments as words and without them, and grants only when both readings agree. A trailing comment that holds `;`, `&`, `|`, `(`, or `)` may make the first reading see another command, and then that push asks every time; put such a why on its own line.
 
 ## Files and paths
 
