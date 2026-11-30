@@ -144,17 +144,15 @@ export function blankHeredocs(command: string): string {
 	});
 }
 
-/** Index just past the `))` closing an arithmetic expression whose `((` ends at `from`, or -1. */
+/**
+ * Index just past the `))` closing an arithmetic expression whose `((` ends at `from`, or -1. Like bash, the `)` that closes the
+ * inner `(` must be followed by `)`: `$((a); (b))` is a substitution of two subshells, not arithmetic.
+ */
 function arithmeticEnd(text: string, from: number): number {
 	let depth = 2;
-	let loweredToOneAt = -1;
 	for (let j = from; j < text.length; j++) {
 		if (text[j] === "(") depth++;
-		else if (text[j] === ")") {
-			depth--;
-			if (depth === 1) loweredToOneAt = j;
-			else if (depth === 0) return loweredToOneAt === j - 1 ? j + 1 : -1;
-		}
+		else if (text[j] === ")" && --depth === 1) return text[j + 1] === ")" ? j + 2 : -1;
 	}
 	return -1;
 }
@@ -185,6 +183,8 @@ function substitutionEnd(text: string, from: number): number {
 			else if (ch === quote) quote = null;
 		} else if (ch === "'" || ch === '"') quote = ch;
 		else if (ch === "\\") j++;
+		// `$'…'` (with its escapes), `${…}`, and backticks may hold a `)` that does not close the substitution.
+		else if (ch === "`" || (ch === "$" && (text[j + 1] === "'" || text[j + 1] === "{"))) j = opaqueEnd(text, j) - 1;
 		else if (ch === "(") depth++;
 		else if (ch === ")" && --depth === 0) return j + 1;
 	}
@@ -196,14 +196,18 @@ function substitutionEnd(text: string, from: number): number {
  * and a `$(…)` in double quotes. An unquoted `$(…)` is left to `tokenize`, which splits at its parentheses; what it holds is
  * still scanned, so a backtick or quoted substitution inside it is found. Single quotes, `$'…'`, escapes, and comments hide
  * them. Inside backticks, `\` before `` ` ``, `$`, `\` (and `"` in double quotes) is the escaped character. Unclosed: to the end.
- * Fail closed: a `#` is a comment only where it begins a word outside `${…}` (never right after a `)`), and a quoted `$(…)` whose
- * end may be hidden by a comment or a `case` pattern is also read to the end of the text.
+ * Fail closed: a `#` is a comment only where it begins a word outside any `${…}`, `(…)`, `$(…)`, `((…))`, or `$[…]` (never
+ * right after a `)`), and a quoted `$(…)` whose end may be hidden by a comment, a `case` pattern, or `$'…'` is also read to
+ * the end of the text.
  */
 function hiddenSubstitutions(text: string): string[] {
 	const found: string[] = [];
 	let dquote = false;
 	let inWord = false;
+	// Open `${`, `(`, and `$[` regions: bash has no comments in an expansion or an arithmetic expression.
 	let braces = 0;
+	let parens = 0;
+	let brackets = 0;
 	for (let i = 0; i < text.length; i++) {
 		const ch = text[i];
 		if (ch === "\\") {
@@ -235,7 +239,7 @@ function hiddenSubstitutions(text: string): string[] {
 				const inner = text.slice(i + 2, stop);
 				found.push(inner);
 				// substitutionEnd does not know comments or `case` patterns, whose `)` does not close it.
-				if (/#|\bcase\b/.test(inner)) found.push(text.slice(i + 2));
+				if (/#|\bcase\b|\$'/.test(inner)) found.push(text.slice(i + 2));
 				i = stop;
 			}
 			continue;
@@ -253,10 +257,21 @@ function hiddenSubstitutions(text: string): string[] {
 		} else if (ch === "}" && braces > 0) {
 			braces--;
 			inWord = true;
-		} else if (ch === "#" && !inWord && braces === 0) {
+		} else if (ch === "$" && text[i + 1] === "[") {
+			brackets++;
+			i++;
+			inWord = true;
+		} else if (ch === "]" && brackets > 0) {
+			brackets--;
+			inWord = true;
+		} else if (ch === "#" && !inWord && braces + parens + brackets === 0) {
 			const eol = text.indexOf("\n", i);
 			i = eol === -1 ? text.length : eol - 1;
-		} else inWord = ch === ")" || !WORD_END.has(ch);
+		} else {
+			if (ch === "(") parens++;
+			else if (ch === ")" && parens > 0) parens--;
+			inWord = ch === ")" || !WORD_END.has(ch);
+		}
 	}
 	return found;
 }

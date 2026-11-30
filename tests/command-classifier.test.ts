@@ -745,6 +745,16 @@ describe("command substitution: what a backtick or a double-quoted `$(…)` runs
 			'echo "$(true # )\nrm -rf ~\n)"',
 			'echo "$(case x in x) rm -rf ~;; esac)"',
 			"echo a\\\n#`rm -rf ~`",
+			// Arithmetic has no comments; bash runs the substitution first.
+			"echo $((#`rm -rf ~`))",
+			"(( #`rm -rf ~` ))",
+			"echo $[ 1 #`rm -rf ~` ]",
+			// `$((…); (…))` is two subshells, not arithmetic.
+			'echo "$((echo a); (rm -rf ~))"',
+			// A `)` in `$\'…\'`, `${…}`, or backticks does not close the substitution.
+			"echo \"$(echo $'\\')' ; rm -rf ~ )\"",
+			'echo "$(echo ${x:-)}; rm -rf ~)"',
+			'echo "$(echo `echo )`; rm -rf ~)"',
 		]) {
 			assert.ok(hardDenied(command), command);
 		}
