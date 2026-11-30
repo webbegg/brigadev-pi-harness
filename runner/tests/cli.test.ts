@@ -92,6 +92,7 @@ describe("brigadev-runner start", () => {
 			assert.equal(result.code, 1);
 			assert.match(result.stderr, /- T1 links S3, which is not under ## Specs/);
 			assert.match(result.stderr, /- S2 has no ticket/);
+			assert.match(result.stderr, /\/brigadev:ready/, "a current approval of a plan that fails the gate still names the way back");
 		});
 	});
 

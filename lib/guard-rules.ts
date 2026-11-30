@@ -10,6 +10,7 @@ import { type BranchFacts, decideWithBranchRule } from "./commit-branch.ts";
 import { isWithinSurfaces } from "./edit-surfaces.ts";
 import { canonicalPath, expandHome, isInside } from "./paths.ts";
 import { type Decision, isSensitivePath, type PermissionMode } from "./permission-policy.ts";
+import { approvalOf } from "./plan-gate.ts";
 import { isRepoDocsPath } from "./repo-docs.ts";
 import type { BrigadevSettings } from "./runtime.ts";
 
@@ -49,22 +50,66 @@ export const EVIDENCE_BLOCK =
 	"Blocked by brigadev guard: the evidence log is written only by the recorder, so a recorded test result cannot be forged. Read it if you need it; run the tests to add to it.";
 
 export const PLAN_APPROVAL_BLOCK =
-	"Blocked by brigadev guard: only the user approves a plan, with /brigadev:ready, which writes the Approved: line. Leave that line out of your edit and ask the user to run /brigadev:ready.";
+	"Blocked by brigadev guard: only the user approves a plan, with /brigadev:ready, which writes the Approved: line. Leave that line as it is and ask the user to run /brigadev:ready.";
+export const PLAN_DOCS_BASH_BLOCK =
+	"Blocked by brigadev guard: feature documents are changed with edit or write, not through bash (a plan's Approved: line is written only by /brigadev:ready).";
 
-const APPROVAL_LINE = /^Approved:/m;
+const APPROVAL_TEXT = /Approved:/;
+
+/** The file an edit call produces from `current`, replayed exactly (each oldText found once, edits not overlapping); undefined when it cannot be. */
+function replayEdits(current: string, fields: { oldText?: unknown; newText?: unknown; edits?: unknown }): string | undefined {
+	const edits = Array.isArray(fields.edits) ? fields.edits : fields.oldText !== undefined ? [{ oldText: fields.oldText, newText: fields.newText }] : undefined;
+	if (!edits || edits.length === 0) return undefined;
+	const spans: Array<{ at: number; end: number; text: string }> = [];
+	for (const edit of edits) {
+		const { oldText, newText } = (edit ?? {}) as { oldText?: unknown; newText?: unknown };
+		if (typeof oldText !== "string" || oldText === "" || typeof newText !== "string") return undefined;
+		const at = current.indexOf(oldText);
+		if (at === -1 || current.indexOf(oldText, at + 1) !== -1) return undefined;
+		spans.push({ at, end: at + oldText.length, text: newText });
+	}
+	spans.sort((a, b) => a.at - b.at);
+	for (let i = 1; i < spans.length; i += 1) if (spans[i].at < spans[i - 1].end) return undefined;
+	let result = current;
+	for (const span of [...spans].reverse()) result = result.slice(0, span.at) + span.text + result.slice(span.end);
+	return result;
+}
+
+/** True when `after` carries a header receipt that `before` did not have as it is (new, or another fingerprint or date). */
+function receiptChanged(before: string | undefined, after: string): boolean {
+	const next = approvalOf(after);
+	if (!next) return false;
+	const prev = before === undefined ? undefined : approvalOf(before);
+	return !prev || prev.fingerprint !== next.fingerprint || prev.date !== next.date;
+}
 
 /**
- * True when a `write` or `edit` puts an `Approved:` line into the file: the content, or the new text of any edit (plan-first-workflow S5).
- * The caller limits it to feature documents. Removing a receipt is allowed: that only revokes the approval.
+ * True when a `write` or `edit` call sets or changes a plan's `Approved:` receipt (plan-first-workflow S5), judged on the file it would
+ * produce from `current` (the target's text now, undefined when it does not exist or cannot be read), so a partial edit of an existing
+ * receipt counts. Keeping or removing a receipt is allowed: removing only revokes it. An edit that cannot be replayed exactly is
+ * blocked when the file has a receipt or the new text names one: it cannot be checked.
  */
-export function writesPlanApproval(toolName: string, input: unknown): boolean {
+export function writesPlanApproval(toolName: string, input: unknown, current: string | undefined): boolean {
 	if (!input || typeof input !== "object") return false;
-	const fields = input as { content?: unknown; newText?: unknown; edits?: unknown };
-	const has = (text: unknown) => typeof text === "string" && APPROVAL_LINE.test(text);
-	if (toolName === "write") return has(fields.content);
+	const fields = input as { content?: unknown; oldText?: unknown; newText?: unknown; edits?: unknown };
+	if (toolName === "write") return typeof fields.content === "string" && receiptChanged(current, fields.content);
 	if (toolName !== "edit") return false;
-	if (has(fields.newText)) return true;
-	return Array.isArray(fields.edits) && fields.edits.some((edit) => has((edit as { newText?: unknown } | null)?.newText));
+	const after = current === undefined ? undefined : replayEdits(current, fields);
+	if (after !== undefined) return receiptChanged(current, after);
+	const newTexts = Array.isArray(fields.edits) ? fields.edits.map((edit) => (edit as { newText?: unknown } | null)?.newText) : [fields.newText];
+	const namesReceipt = newTexts.some((text) => typeof text === "string" && APPROVAL_TEXT.test(text));
+	return namesReceipt || (current !== undefined && approvalOf(current) !== undefined);
+}
+
+/**
+ * The block for a shell command that writes into the repo docs `tasks/` folder (feature documents change through edit and write, where the
+ * receipt rule applies), or writes anything while naming a receipt (`Approved:`); undefined otherwise. Textual and best effort, like the
+ * evidence rule: a command that builds the path or the text at run time is not seen.
+ */
+export function bashWritesPlanApproval(command: string, tasksDir: string, home: string = homedir(), cwd?: string): string | undefined {
+	if (bashWritesEvidence(command, [tasksDir], home, cwd)) return PLAN_DOCS_BASH_BLOCK;
+	if (APPROVAL_TEXT.test(command) && shellWrites(blankHeredocs(command))) return PLAN_APPROVAL_BLOCK;
+	return undefined;
 }
 
 /** A write or edit that lands in `<docs>/evidence/` (the folder itself or anything under it). */
@@ -159,6 +204,11 @@ export function bashWritesEvidence(command: string, evidenceDirs: readonly strin
 	const text = blankHeredocs(command);
 	const named = references.literals.some((literal) => command.includes(literal)) || references.pattern.test(command);
 	if (!named && !(cwd !== undefined && reachesEvidenceFromCwd(text, evidenceDirs, cwd))) return false;
+	return shellWrites(text);
+}
+
+/** True when a shell command string redirects into a file or runs a command that writes files. */
+function shellWrites(text: string): boolean {
 	// File-descriptor duplication (`2>&1`) and `/dev/null` are not writes to a file.
 	const redirected = text.replace(/\d*>&[\d-]*/g, " ").replace(/\d*>>?\s*\/dev\/null/g, " ");
 	if (/&?>/.test(redirected)) return true;

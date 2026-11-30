@@ -1,32 +1,65 @@
-// plan-first-workflow S5: the agent never approves a plan. The guard blocks write/edit calls (parent and child) that put an
-// `Approved:` line into a feature document under the repo docs tasks/; /brigadev:ready (deterministic code) is the only writer.
+// plan-first-workflow S5: the agent never approves a plan. The guard blocks write/edit calls (parent and child) whose result sets or changes
+// a plan's `Approved:` receipt, in any file, and bash writes into the repo docs tasks/ or that carry a receipt; /brigadev:ready
+// (deterministic code) is the only writer.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, describe, it } from "node:test";
-import { PLAN_APPROVAL_BLOCK, writesPlanApproval } from "../lib/guard-rules.ts";
+import { after, before, beforeEach, describe, it } from "node:test";
+import { bashWritesPlanApproval, PLAN_APPROVAL_BLOCK, PLAN_DOCS_BASH_BLOCK, writesPlanApproval } from "../lib/guard-rules.ts";
 import { installPiStubs } from "./helpers/pi-stubs-loader.ts";
 import { selectVia } from "./helpers/rpc-select.ts";
 
 const RECEIPT = "Approved: sha256:0123456789abcdef (2026-11-30)";
+const STALE = "Approved: sha256:aaaaaaaaaaaaaaaa (2026-11-29)";
+const DOC = (receipt?: string) => ["# F", "Objective: x.", ...(receipt ? [receipt] : []), "", "## Specs", "- S1: a. Check: `t`.", "", "## Log", ""].join("\n");
 
 describe("writesPlanApproval", () => {
-	it("is true for a write whose content has an Approved: line", () => {
-		assert.equal(writesPlanApproval("write", { path: "a.md", content: `# F\n${RECEIPT}\n\n## Specs\n` }), true);
-		assert.equal(writesPlanApproval("write", { path: "a.md", content: "# F\nObjective: x. Approved by nobody.\n" }), false);
+	it("write: true when the result sets or changes the header receipt; false when it keeps or drops it", () => {
+		assert.equal(writesPlanApproval("write", { content: DOC(RECEIPT) }, undefined), true, "a new file with a receipt");
+		assert.equal(writesPlanApproval("write", { content: DOC(RECEIPT) }, DOC()), true);
+		assert.equal(writesPlanApproval("write", { content: DOC(RECEIPT) }, DOC(STALE)), true);
+		assert.equal(writesPlanApproval("write", { content: `${DOC(STALE)}\nmore` }, DOC(STALE)), false, "keeping the receipt as it is");
+		assert.equal(writesPlanApproval("write", { content: DOC() }, DOC(STALE)), false, "removing it only revokes it");
+		assert.equal(writesPlanApproval("write", { content: "# F\nObjective: x. Approved by nobody.\n" }, undefined), false);
 	});
 
-	it("is true for an edit whose new text has an Approved: line, in any of its edits or the single-edit form", () => {
-		assert.equal(writesPlanApproval("edit", { path: "a.md", edits: [{ oldText: "a", newText: "b" }, { oldText: "Objective: x.", newText: `Objective: x.\n${RECEIPT}` }] }), true);
-		assert.equal(writesPlanApproval("edit", { path: "a.md", oldText: "x", newText: RECEIPT }), true);
-		assert.equal(writesPlanApproval("edit", { path: "a.md", edits: [{ oldText: RECEIPT, newText: "" }] }), false, "removing a receipt only revokes it");
+	it("edit: judged on the file the edits produce, so a partial edit of an existing receipt is caught", () => {
+		assert.equal(writesPlanApproval("edit", { edits: [{ oldText: "Objective: x.", newText: `Objective: x.\n${RECEIPT}` }] }, DOC()), true);
+		assert.equal(writesPlanApproval("edit", { edits: [{ oldText: "aaaaaaaaaaaaaaaa", newText: "0123456789abcdef" }] }, DOC(STALE)), true, "hash only");
+		assert.equal(writesPlanApproval("edit", { edits: [{ oldText: "2026-11-29", newText: "2026-11-30" }] }, DOC(STALE)), true, "date only");
+		assert.equal(writesPlanApproval("edit", { edits: [{ oldText: "\nB", newText: "\nA" }] }, DOC(STALE.replace("Approved", "Bpproved"))), true, "split into a one-letter edit");
+		assert.equal(writesPlanApproval("edit", { oldText: "Objective: x.", newText: `Objective: x.\n${RECEIPT}` }, DOC()), true, "the single-edit form");
+		assert.equal(writesPlanApproval("edit", { edits: [{ oldText: "- S1: a.", newText: "- S1: b." }] }, DOC(STALE)), false, "a plan edit");
+		assert.equal(writesPlanApproval("edit", { edits: [{ oldText: `${STALE}\n`, newText: "" }] }, DOC(STALE)), false, "removing a receipt only revokes it");
+	});
+
+	it("edit that cannot be replayed exactly: blocked when the file has a receipt or the new text writes one", () => {
+		assert.equal(writesPlanApproval("edit", { edits: [{ oldText: "not there", newText: "x" }] }, DOC(STALE)), true);
+		assert.equal(writesPlanApproval("edit", { edits: [{ oldText: "not there", newText: RECEIPT }] }, DOC()), true);
+		assert.equal(writesPlanApproval("edit", { edits: [{ oldText: "not there", newText: "x" }] }, DOC()), false);
+		assert.equal(writesPlanApproval("edit", { edits: [{ oldText: "x", newText: RECEIPT }] }, undefined), true, "an unreadable file");
 	});
 
 	it("is false for other tools and malformed input", () => {
-		assert.equal(writesPlanApproval("read", { path: "a.md", content: RECEIPT }), false);
-		assert.equal(writesPlanApproval("edit", { path: "a.md", edits: "nope" }), false);
-		assert.equal(writesPlanApproval("write", null), false);
+		assert.equal(writesPlanApproval("read", { content: DOC(RECEIPT) }, undefined), false);
+		assert.equal(writesPlanApproval("edit", { edits: "nope" }, DOC()), false);
+		assert.equal(writesPlanApproval("write", null, undefined), false);
+	});
+});
+
+describe("bashWritesPlanApproval", () => {
+	const tasks = "/home/u/.brigadev/repo/tasks";
+	it("blocks a bash write into the docs tasks/ folder, and any bash write that carries a receipt", () => {
+		assert.equal(bashWritesPlanApproval(`sed -i 's/aaaa/bbbb/' ${tasks}/feature.md`, tasks, "/home/u"), PLAN_DOCS_BASH_BLOCK);
+		assert.equal(bashWritesPlanApproval(`echo x >> ${tasks}/feature.md`, tasks, "/home/u"), PLAN_DOCS_BASH_BLOCK);
+		assert.equal(bashWritesPlanApproval(`printf '${RECEIPT}\\n' > plan.md`, tasks, "/home/u"), PLAN_APPROVAL_BLOCK);
+	});
+
+	it("lets reads and unrelated writes through", () => {
+		assert.equal(bashWritesPlanApproval(`cat ${tasks}/feature.md`, tasks, "/home/u"), undefined);
+		assert.equal(bashWritesPlanApproval("grep -n Approved: notes.md", tasks, "/home/u"), undefined);
+		assert.equal(bashWritesPlanApproval("echo hi > out.txt", tasks, "/home/u"), undefined);
 	});
 });
 
@@ -85,28 +118,39 @@ async function session(o: { child?: boolean } = {}) {
 }
 
 describe("guard: plan approval lines (S5)", () => {
-	const doc = () => join(home, ".brigadev", "repo", "tasks", "feature.md");
+	const tasks = () => join(home, ".brigadev", "repo", "tasks");
+	const doc = () => join(tasks(), "feature.md");
+	beforeEach(() => {
+		mkdirSync(tasks(), { recursive: true });
+		writeFileSync(doc(), DOC(STALE));
+	});
 
-	it("blocks a parent write or edit that puts an Approved: line into a feature document", async () => {
+	it("blocks a parent write or edit that sets or changes the receipt, the hash-only edit included", async () => {
 		const run = await session();
-		assert.equal(await run("write", { path: doc(), content: `# F\n${RECEIPT}\n` }), PLAN_APPROVAL_BLOCK);
-		assert.equal(await run("edit", { path: doc(), edits: [{ oldText: "Objective: x.", newText: `Objective: x.\n${RECEIPT}` }] }), PLAN_APPROVAL_BLOCK);
+		assert.equal(await run("write", { path: doc(), content: DOC(RECEIPT) }), PLAN_APPROVAL_BLOCK);
+		assert.equal(await run("edit", { path: doc(), edits: [{ oldText: "aaaaaaaaaaaaaaaa", newText: "0123456789abcdef" }] }), PLAN_APPROVAL_BLOCK);
 		assert.match(PLAN_APPROVAL_BLOCK, /\/brigadev:ready/);
 	});
 
 	it("lets other edits of the feature document through", async () => {
 		const run = await session();
-		assert.equal(await run("edit", { path: doc(), edits: [{ oldText: "- S1: a", newText: "- S1: b" }] }), undefined);
-		assert.equal(await run("write", { path: doc(), content: "# F\nObjective: x.\n" }), undefined);
+		assert.equal(await run("edit", { path: doc(), edits: [{ oldText: "- S1: a.", newText: "- S1: b." }] }), undefined);
+		assert.equal(await run("write", { path: join(tasks(), "new.md"), content: DOC() }), undefined);
 	});
 
 	it("blocks a subagent too", async () => {
 		const run = await session({ child: true });
-		assert.equal(await run("write", { path: doc(), content: `# F\n${RECEIPT}\n` }), PLAN_APPROVAL_BLOCK);
+		assert.equal(await run("edit", { path: doc(), edits: [{ oldText: "aaaaaaaaaaaaaaaa", newText: "0123456789abcdef" }] }), PLAN_APPROVAL_BLOCK);
 	});
 
-	it("does not apply outside the docs tasks/ folder", async () => {
+	it("applies to a plan anywhere: the runner and /brigadev:ready take any path", async () => {
 		const run = await session();
-		assert.equal(await run("write", { path: join(repo, "notes.md"), content: `${RECEIPT}\n` }), undefined);
+		assert.equal(await run("write", { path: join(repo, "plan.md"), content: DOC(RECEIPT) }), PLAN_APPROVAL_BLOCK);
+	});
+
+	it("blocks bash writes into tasks/ and bash writes that carry a receipt", async () => {
+		const run = await session();
+		assert.equal(await run("bash", { command: `sed -i 's/aaaaaaaaaaaaaaaa/0123456789abcdef/' ${doc()}` }), PLAN_DOCS_BASH_BLOCK);
+		assert.equal(await run("bash", { command: `echo '${RECEIPT}' > plan.md` }), PLAN_APPROVAL_BLOCK);
 	});
 });

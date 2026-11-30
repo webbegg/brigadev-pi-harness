@@ -39,6 +39,11 @@ describe("readyGate (S1)", () => {
 		assert.equal(gate.ok, true, JSON.stringify(gate.checks));
 	});
 
+	it("reads spec lines with a qualifier before the colon: `- S1 (assumption):`, `- S2 [D1]:`", () => {
+		const gate = readyGate(doc(["- S1 (assumption): a thing. Check: `npm test`.", "- S2 [D1]: another. Check: `npm test -- b`."], TICKETS));
+		assert.equal(gate.ok, true, JSON.stringify(gate.checks));
+	});
+
 	it("names a spec without Check:", () => {
 		assert.deepEqual(failing(doc(["- S1: a thing.", SPECS[1]], TICKETS))["specs checked"], ["S1 has no Check:"]);
 	});

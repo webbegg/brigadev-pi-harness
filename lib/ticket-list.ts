@@ -37,7 +37,8 @@ export interface TicketList {
 
 const TICKET_LINE = /^- (T\d+[A-Za-z0-9.]*) \[([^\]]*)\]\s*(.*)$/;
 const STATUS_TAIL = new RegExp(`^(.*) — (${TICKET_STATUSES.join("|")})(?:(?=[\\s;:,.(])(.*))?$`);
-const SPEC_LINE = /^- (S\d+[a-z]?):/;
+// A spec line, with optional qualifiers before its colon: `- S1:`, `- S1 (assumption):`, `- S2 [D1]:`.
+const SPEC_LINE = /^- (S\d+[a-z]?)(?:\s+(?:\([^)]*\)|\[[^\]]*\]))*:/;
 
 /** The lines of `## <heading>` (exclusive of the heading), up to the next `#` or `##` heading; undefined when there is no such section. */
 export function sectionRange(lines: string[], heading: string): { start: number; end: number } | undefined {
