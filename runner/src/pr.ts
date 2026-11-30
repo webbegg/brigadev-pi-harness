@@ -867,7 +867,8 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 			// S17: merge the moved base (the exact commit the merge gate read) into the branch, then the final check again. Safe to rerun: a merge that already landed
 			// (the target is in HEAD's history) is not repeated, and one a crash left half done (MERGE_HEAD) is aborted and made again. A conflict is aborted, so the
 			// worktree is clean, and stops for a person; `resume` comes back here with the same target: a conflict nobody resolved stops again at
-			// once, and a base the person merged in (the target in HEAD's history) goes on to the final check.
+			// once, and a base the person merged in (the target in HEAD's history) goes on to the final check. #91: a target the base no longer has (force-pushed, or
+			// pruned) is not merged: the sync starts over with the base as it is now, so a resume is never stuck on a commit that is gone.
 			sync: phase<Extract<PrState, { phase: "sync" }>>(async (task, runtime, context, live) => {
 				const state = task.state.checkpoint;
 				const { cwd } = task.input;
@@ -885,6 +886,14 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 				}
 				const head = await git("rev-parse", "HEAD");
 				if (head && (await live(contains(deps, cwd, head, state.target)))) return go(runtime, context, at("check", carry));
+				const base = await live(readBase(deps, cwd, runtime.signal));
+				if ("error" in base) return stop(runtime, context, carry, `cannot read the base branch before the sync: ${base.error}`, again);
+				// Not "false" only: a pruned target is a commit git cannot find, which is just as gone. A target that is the base itself is merged: a git that fails
+				// on every call then stops at the merge below instead of retargeting forever.
+				if (base.sha !== state.target && (await live(contains(deps, cwd, base.sha, state.target))) !== true) {
+					logLine(task.input.docPath, dateOf(runtime), `origin/${base.branch} no longer has ${short(state.target)} (force-pushed?); syncing with ${short(base.sha)}`);
+					return go(runtime, context, { phase: "sync", target: base.sha, ...carry });
+				}
 				const merged = await live(deps.exec("git", [...NO_HOOKS, "merge", "--no-edit", state.target], { cwd, timeout: GIT_TIMEOUT }));
 				if (merged.code === 0) return go(runtime, context, at("check", carry));
 				const conflicts = (await git("diff", "--name-only", "--diff-filter=U")) ?? "";
