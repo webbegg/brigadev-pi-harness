@@ -520,6 +520,8 @@ export async function createBoard(options: BoardOptions): Promise<Board> {
 		switch (action.action) {
 			case "prompt":
 				throw new ActionRefused("the runner has no conversation: it takes no messages. Answer the cards that need you, or Pause the loop.");
+			case "approve-plan":
+				throw new ActionRefused("the runner does not approve plans: approve in Pi, with /brigadev:ready or the plan view of /brigadev:web.");
 			case "cancel-agent":
 				throw new ActionRefused("the runner does not cancel a ticket. Pause the loop instead: it pauses at its next pick, after the running ticket finishes.");
 			case "abort": {

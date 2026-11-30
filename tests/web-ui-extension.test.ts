@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { request } from "node:http";
 import { test } from "node:test";
 import webUi from "../extensions/web-ui.ts";
 import { BUS, CHANNELS, createBus, type Bus } from "../lib/bus.ts";
+import { approvalState, planFingerprint } from "../lib/plan-gate.ts";
+import { repoDocsDir } from "../lib/repo-docs.ts";
 import { createFakeCtx, createFakePi } from "./helpers/fake-pi.ts";
 
 // These tests are about the parent session, whatever shell runs them (a subagent's shell has BRIGADEV_CHILD=1).
@@ -585,4 +590,101 @@ test("web-ui: session_shutdown removes every bus listener, so a reload on the sa
 		await stop(second);
 	}
 	for (const channel of channels) assert.equal(counted.live(channel), 0, `${channel} after both shut down`);
+});
+
+// ---- the plan view (plan-first-workflow S7) ----
+
+const PLAN = [
+	"# Web plan",
+	"Objective: x. Branch: `feat/x`. Delivery: single PR. Tests: `npm test`.",
+	"",
+	"## Specs",
+	"- S1: a thing. Check: `npm test`.",
+	"",
+	"## Tasks",
+	"- T1 [S1] inline: one deps: none done: `npm test` — pending",
+	"",
+	"## Log",
+	'- L1 (2026-11-30): "build x"',
+	"",
+].join("\n");
+
+/** A harness whose repo docs live in a temp BRIGADEV_HOME, with `plan.md` in its tasks folder. */
+function planSetup(): { h: Harness; dir: string; cleanup: () => void } {
+	const home = mkdtempSync(join(tmpdir(), "web-plan-"));
+	const before = process.env.BRIGADEV_HOME;
+	process.env.BRIGADEV_HOME = home;
+	const h = setup();
+	const dir = join(repoDocsDir(h.ctx.cwd), "tasks");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "plan.md"), PLAN);
+	return {
+		h,
+		dir,
+		cleanup: () => {
+			if (before === undefined) delete process.env.BRIGADEV_HOME;
+			else process.env.BRIGADEV_HOME = before;
+			rmSync(home, { recursive: true, force: true });
+		},
+	};
+}
+
+test("web-ui: publishes the tasks folder's plans with their gate, fingerprint, and approval once the server runs", async () => {
+	const { h, dir, cleanup } = planSetup();
+	try {
+		await h.command("start");
+		const secret = await login(h);
+		const plans = (await snapshot(h.port(), secret)).filter((e) => e.type === "plan");
+		assert.equal(plans.length, 1);
+		assert.equal(plans[0].data.id, "plan.md");
+		assert.equal(plans[0].data.text, PLAN);
+		assert.equal(plans[0].data.gate.ok, true);
+		assert.equal(plans[0].data.fingerprint, planFingerprint(PLAN));
+		assert.deepEqual(plans[0].data.approval, { state: "missing" });
+		// An edit shows after the next tool call, without waiting for the poll.
+		writeFileSync(join(dir, "plan.md"), PLAN.replace("a thing", "another thing, longer"));
+		await h.pi.fire("tool_execution_end", { type: "tool_execution_end", toolCallId: "e1", toolName: "edit" }, h.ctx);
+		const latest = (await snapshot(h.port(), secret)).filter((e) => e.type === "plan");
+		assert.equal(latest.length, 1, "keyed: only the newest snapshot of a plan replays");
+		assert.match(latest[0].data.text, /another thing/);
+	} finally {
+		await stop(h);
+		cleanup();
+	}
+});
+
+test("web-ui: Approve writes the receipt for the fingerprint the page showed, and refuses a stale one with 409", async () => {
+	const { h, dir, cleanup } = planSetup();
+	try {
+		await h.command("start");
+		const secret = await login(h);
+		const stale = planFingerprint(PLAN.replace("a thing", "older text"));
+		assert.equal(await post(h.port(), secret, { action: "approve-plan", doc: "plan.md", fingerprint: stale }), 409);
+		assert.equal(approvalState(readFileSync(join(dir, "plan.md"), "utf8")), "missing");
+		assert.equal(await post(h.port(), secret, { action: "approve-plan", doc: "../plan.md", fingerprint: planFingerprint(PLAN) }), 400, "a path is not a plan name");
+		assert.equal(await post(h.port(), secret, { action: "approve-plan", doc: "plan.md", fingerprint: planFingerprint(PLAN) }), 202);
+		const text = readFileSync(join(dir, "plan.md"), "utf8");
+		assert.equal(approvalState(text), "current");
+		assert.match(text, /approved plan sha256:[0-9a-f]{16} \(web UI\)/);
+		assert.match(h.ctx.notifications.at(-1)!.message, /Plan approved in the web UI/);
+		const plans = (await snapshot(h.port(), secret)).filter((e) => e.type === "plan");
+		assert.equal(plans.at(-1)?.data.approval.state, "current", "the view shows the approval at once");
+		assert.equal(await post(h.port(), secret, { action: "approve-plan", doc: "plan.md", fingerprint: planFingerprint(PLAN) }), 409, "already approved");
+	} finally {
+		await stop(h);
+		cleanup();
+	}
+});
+
+test("web-ui: no plan events and no polling before the server starts", async () => {
+	const { h, cleanup } = planSetup();
+	try {
+		await h.pi.fire("tool_execution_end", { type: "tool_execution_end", toolCallId: "e1", toolName: "edit" }, h.ctx);
+		await h.command("start");
+		const plans = (await snapshot(h.port(), await login(h))).filter((e) => e.type === "plan");
+		assert.equal(plans.length, 1, "published once, at start");
+	} finally {
+		await stop(h);
+		cleanup();
+	}
 });

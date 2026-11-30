@@ -20,6 +20,13 @@ test("bus: parseAction accepts well-formed actions only", () => {
 	assert.deepEqual(parseAction({ action: "prompt", text: "go", deliverAs: "steer" }), { action: "prompt", text: "go", deliverAs: "steer" });
 	assert.deepEqual(parseAction({ action: "abort", extra: 1 }), { action: "abort" });
 	assert.deepEqual(parseAction({ action: "cancel-agent", id: "l1:0" }), { action: "cancel-agent", id: "l1:0" });
+	assert.deepEqual(parseAction({ action: "approve-plan", doc: "plan.md", fingerprint: "sha256:0123456789abcdef", extra: 1 }), { action: "approve-plan", doc: "plan.md", fingerprint: "sha256:0123456789abcdef" });
+	for (const bad of [
+		{ action: "approve-plan", doc: "../plan.md", fingerprint: "sha256:0123456789abcdef" },
+		{ action: "approve-plan", doc: "/abs/plan.md", fingerprint: "sha256:0123456789abcdef" },
+		{ action: "approve-plan", doc: "plan.md", fingerprint: "sha256:0123" },
+		{ action: "approve-plan", doc: "plan.md" },
+	]) assert.equal(parseAction(bad), undefined, JSON.stringify(bad));
 	for (const bad of [null, "x", {}, { action: "answer", id: "p1" }, { action: "answer", id: "", value: true }, { action: "answer", id: "p", value: 3 }, { action: "prompt", text: "   " }, { action: "prompt", text: "x", deliverAs: "now" }, { action: "cancel-agent" }, { action: "rm -rf" }]) {
 		assert.equal(parseAction(bad), undefined, JSON.stringify(bad));
 	}
