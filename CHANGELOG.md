@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.29.2] - 2026-11-30
+
 ### Fixed
 
 - `npm run eval` launched each case's agent with the whole parent environment minus MCP variables, so `GH_TOKEN`, cloud credentials, and an SSH agent reached a child whose task a case file wrote (#83). Eval children now get an allowlist: `PATH`, `HOME`, user, shell, temp dir, locale, proxies and their CA, `PI_*`, `BRIGADEV_*`, `XDG_*`, and the model providers' variables Pi documents (case-insensitive on Windows). `--pass-env NAME[,NAME...]` adds more (for example a Bedrock route's `AWS_PROFILE`); MCP variables never pass. Only variables are filtered: the child still reads files under `HOME` (see docs/subagents.md).
