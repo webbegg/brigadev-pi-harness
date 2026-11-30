@@ -48,6 +48,25 @@ const block = (reason: string): PathVerdict => ({ action: "block", reason });
 export const EVIDENCE_BLOCK =
 	"Blocked by brigadev guard: the evidence log is written only by the recorder, so a recorded test result cannot be forged. Read it if you need it; run the tests to add to it.";
 
+export const PLAN_APPROVAL_BLOCK =
+	"Blocked by brigadev guard: only the user approves a plan, with /brigadev:ready, which writes the Approved: line. Leave that line out of your edit and ask the user to run /brigadev:ready.";
+
+const APPROVAL_LINE = /^Approved:/m;
+
+/**
+ * True when a `write` or `edit` puts an `Approved:` line into the file: the content, or the new text of any edit (plan-first-workflow S5).
+ * The caller limits it to feature documents. Removing a receipt is allowed: that only revokes the approval.
+ */
+export function writesPlanApproval(toolName: string, input: unknown): boolean {
+	if (!input || typeof input !== "object") return false;
+	const fields = input as { content?: unknown; newText?: unknown; edits?: unknown };
+	const has = (text: unknown) => typeof text === "string" && APPROVAL_LINE.test(text);
+	if (toolName === "write") return has(fields.content);
+	if (toolName !== "edit") return false;
+	if (has(fields.newText)) return true;
+	return Array.isArray(fields.edits) && fields.edits.some((edit) => has((edit as { newText?: unknown } | null)?.newText));
+}
+
 /** A write or edit that lands in `<docs>/evidence/` (the folder itself or anything under it). */
 function writesEvidence(input: FileAccessInput): boolean {
 	if (input.isWrite === false || !/(^|[\\/])evidence([\\/]|$)/.test(input.absolutePath)) return false;

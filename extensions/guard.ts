@@ -22,7 +22,7 @@ import { askPermission } from "../lib/human-prompt.ts";
 import { showPermissionCard, type CardHost } from "../lib/permission-card.ts";
 import { actionsOf, commandDialog, grantable, outsideWriteDialog, sensitiveFileDialog, toolDialog, whyNote, type PermissionDialog } from "../lib/permission-dialog.ts";
 import { classifyMcpTool, mcpInputPreview } from "../lib/mcp-tools.ts";
-import { bashWritesEvidence, CHECK_TOOL, decideBashCommand, decideFileAccess, EVIDENCE_BLOCK, hideSensitiveResults, isProtectedPath, runYoloDirCommand, secureYoloDirs, sensitiveWords, shellCallOf, tempRoots, trustedTempRoots, type PathVerdict } from "../lib/guard-rules.ts";
+import { bashWritesEvidence, CHECK_TOOL, decideBashCommand, decideFileAccess, EVIDENCE_BLOCK, hideSensitiveResults, isProtectedPath, PLAN_APPROVAL_BLOCK, writesPlanApproval, runYoloDirCommand, secureYoloDirs, sensitiveWords, shellCallOf, tempRoots, trustedTempRoots, type PathVerdict } from "../lib/guard-rules.ts";
 import { decideCommand, isPermissionMode, isSensitivePath, MODE_PROMPT, PERMISSION_MODE, type PermissionMode } from "../lib/permission-policy.ts";
 import { canonicalPath, expandHome, isInside } from "../lib/paths.ts";
 import { decidePrGate, opensPrCreate, PR_FACTS_ERROR_REASON, prCreateDirectory, prGateBlockMessage, prGateDialogText, riskMapFor, UNRESOLVED_DIRECTORY_REASON, type PrGateDecision } from "../lib/pr-gate.ts";
@@ -497,6 +497,8 @@ export default function (pi: ExtensionAPI) {
 		const rawPath = String((event.input as { path?: unknown }).path ?? "");
 		if (!rawPath) return undefined;
 		const absolute = canonicalPath(resolve(ctx.cwd, expandHome(rawPath)));
+		// The agent never approves a plan (parent or child): only /brigadev:ready writes a feature document's Approved: line.
+		if (isWrite && writesPlanApproval(event.toolName, event.input) && isInside(canonicalPath(join(repoDocsDir(ctx.cwd), "tasks")), absolute)) return { block: true, reason: PLAN_APPROVAL_BLOCK };
 		return checkPath(event.toolName, rawPath, absolute, isWrite, ctx, isSearch);
 	};
 
