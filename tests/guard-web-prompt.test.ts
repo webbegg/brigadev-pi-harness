@@ -7,6 +7,8 @@ import { after, before, describe, it } from "node:test";
 import { BUS, type GuardDecision, type ModeState, type PromptState } from "../lib/bus.ts";
 import { createFakeCtx, createFakePi, type FakeCtx, type FakePi } from "./helpers/fake-pi.ts";
 import { installPiStubs } from "./helpers/pi-stubs-loader.ts";
+import { DETAILS_LABEL } from "../lib/human-prompt.ts";
+import { SESSION_LABEL } from "../lib/permission-dialog.ts";
 import { selectVia } from "./helpers/rpc-select.ts";
 
 const saved = { ...process.env };
@@ -39,7 +41,8 @@ interface Dialog {
 	title: string;
 	body: string;
 	signal?: AbortSignal;
-	resolve: (value: boolean) => void;
+	/** Yes/No, or an offered option's label (the session yes, Show details: see tests/helpers/rpc-select.ts). */
+	resolve: (value: boolean | string) => void;
 }
 
 /** A parent session with a guard; its confirm dialog stays open until the test settles it. */
@@ -50,7 +53,7 @@ async function session(options: { hasUI?: boolean; mode?: "yolo"; signal?: Abort
 	// Pi's `ctx.signal`: the run's abort signal (Esc, the web Abort button).
 	if (options.signal) (ctx as any).signal = options.signal;
 	const dialogs: Dialog[] = [];
-	(ctx.ui as any).confirm = (title: string, body: string, opts?: { signal?: AbortSignal }) => new Promise<boolean>((resolve) => dialogs.push({ title, body, signal: opts?.signal, resolve }));
+	(ctx.ui as any).confirm = (title: string, body: string, opts?: { signal?: AbortSignal }) => new Promise<boolean | string>((resolve) => dialogs.push({ title, body, signal: opts?.signal, resolve }));
 	(ctx.ui as any).select = selectVia((title, body, opts) => (ctx.ui as any).confirm(title, body, opts));
 	if (options.mode) (ctx as any).sessionManager = { getBranch: () => [{ type: "custom", customType: "brigadev-mode", data: { mode: options.mode } }] };
 	await pi.fire("session_start", {}, ctx);
@@ -126,6 +129,53 @@ describe("guard confirm answered from the bus", () => {
 		s.answer(prompt.id, false);
 		assert.equal(s.prompts().length, before);
 		assert.deepEqual([s.prompts().at(-1)!.status, s.prompts().at(-1)!.by], ["answered", "tui"]);
+	});
+
+	// #97: an RPC client (T3 Code) answers through Pi's select, which offers more than Yes/No.
+	const dialog = async (s: Awaited<ReturnType<typeof session>>, n: number) => {
+		for (let i = 0; i < 200 && s.dialogs.length < n; i++) await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(s.dialogs.length, n, `dialog ${n} opened`);
+		return s.dialogs[n - 1];
+	};
+
+	it("an RPC client's Show details asks again with the details; a web answer then closes that dialog", async () => {
+		const s = await session();
+		const { result } = s.call("bash", { command: "rm -rf build" });
+		const prompt = await s.open();
+		(await dialog(s, 1)).resolve(DETAILS_LABEL);
+		const details = await dialog(s, 2);
+		assert.equal(details.title, s.dialogs[0].title);
+		assert.ok(details.body.length > s.dialogs[0].body.length && details.body.startsWith(s.dialogs[0].body), "the same question, with the details below");
+		assert.deepEqual(s.prompts().filter((p) => p.status === "open").length, 1, "the page still has one question");
+		s.answer(prompt.id, true);
+		assert.equal(await result, undefined);
+		assert.equal(details.signal?.aborted, true, "the details dialog got the abort");
+		assert.deepEqual([s.prompts().at(-1)!.status, s.prompts().at(-1)!.by], ["answered", "web"]);
+	});
+
+	it("an RPC client's session yes grants the action: the same action asks nothing more, in the dialog or on the page", async () => {
+		const s = await session();
+		const first = s.call("bash", { command: "gh pr comment 1 --body thanks" });
+		const prompt = await s.open();
+		assert.equal(prompt.sessionLabel, SESSION_LABEL);
+		(await dialog(s, 1)).resolve(SESSION_LABEL);
+		assert.equal(await first.result, undefined);
+		assert.deepEqual([s.prompts().at(-1)!.status, s.prompts().at(-1)!.by], ["answered", "tui"]);
+		const asked = s.prompts().length;
+		const second = s.call("bash", { command: "gh pr comment 2 --body again" });
+		let settled = false;
+		void second.result.then(() => (settled = true));
+		for (let i = 0; i < 500 && !settled && s.dialogs.length < 2; i++) await new Promise((resolve) => setImmediate(resolve));
+		// A question here is the bug: answer it no so the test fails instead of waiting for ever.
+		if (s.dialogs.length > 1) s.dialogs[1].resolve(false);
+		assert.equal(await second.result, undefined);
+		assert.equal(s.dialogs.length, 1);
+		assert.equal(s.prompts().length, asked, "no new question on the page");
+	});
+
+	it("an RPC answer that was not offered fails loudly in the helper", async () => {
+		const select = selectVia(() => SESSION_LABEL);
+		await assert.rejects(select("title\nbody", ["Yes", "No"]), /was not offered/);
 	});
 
 	it("a wrong-typed web answer is ignored; the TUI still decides", async () => {
