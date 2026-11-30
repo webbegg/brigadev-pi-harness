@@ -755,9 +755,18 @@ describe("command substitution: what a backtick or a double-quoted `$(…)` runs
 			"echo \"$(echo $'\\')' ; rm -rf ~ )\"",
 			'echo "$(echo ${x:-)}; rm -rf ~)"',
 			'echo "$(echo `echo )`; rm -rf ~)"',
+			// A quoted `))` does not make it arithmetic: bash skips quoted text when it matches parentheses.
+			"echo \"$((echo '))'; rm -rf ~) )\"",
+			'echo "$((echo "))"; rm -rf ~) )"',
+			'echo "$((echo `echo ))`; rm -rf ~))"',
 		]) {
 			assert.ok(hardDenied(command), command);
 		}
+	});
+
+	it("a quoted `$((…))` that holds quotes may be a substitution: what it runs is classified", () => {
+		assert.deepEqual(kinds('x="$((echo "))"; git push --force) )"'), [COMMAND_KIND.DESTRUCTIVE]);
+		assert.deepEqual(kinds('echo "$(( (1+2) * 3 ))" "$((a > b))"'), []);
 	});
 
 	it("leaves single-quoted, escaped, and commented backticks alone", () => {

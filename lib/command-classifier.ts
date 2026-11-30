@@ -232,8 +232,12 @@ function hiddenSubstitutions(text: string): string[] {
 		}
 		if (dquote) {
 			if (ch === '"') dquote = false;
+			// arithmeticEnd does not skip quotes or backticks as bash does: arithmetic that holds them may be a substitution.
+			else if (ch === "$" && text[i + 1] === "(" && text[i + 2] === "(" && arithmeticEnd(text, i + 3) !== -1) {
+				if (/['"`\\]/.test(text.slice(i + 3, arithmeticEnd(text, i + 3) - 2))) found.push(text.slice(i + 3));
+			}
 			// `$((…) )` is not arithmetic: bash reads it as `$( (…) )`.
-			else if (ch === "$" && text[i + 1] === "(" && !(text[i + 2] === "(" && arithmeticEnd(text, i + 3) !== -1)) {
+			else if (ch === "$" && text[i + 1] === "(") {
 				const end = substitutionEnd(text, i + 2);
 				const stop = end === -1 ? text.length : end - 1;
 				const inner = text.slice(i + 2, stop);
