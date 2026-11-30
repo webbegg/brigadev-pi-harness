@@ -32,6 +32,10 @@ Objective: <one line>. Branch: `<branch>`. Delivery: <strategy>. Tests: `<runner
 - Check off only observed outcomes with proof; record failed, skipped, or pending checks honestly. Obsolete tasks become `dropped` with the reason in `## Log`; tasks waiting on something outside the list become `blocked`, naming what unblocks them.
 - `todo` is an optional visible view of `## Tasks` with the same IDs; the document is the only authority.
 
+## Ready and approval
+
+A plan the unattended runner may build passes the ready gate: every `done:` a backticked command, every ticket's `S#` under `## Specs`, every spec with a `Check:` and a ticket. When the plan is complete, stop and tell the user to approve it with `/brigadev:ready <doc>` (it shows the gate), then run it with `brigadev-runner start <doc>` from a linked worktree, or say "go" to build it here. Only that command writes the header's `Approved:` line; never write or edit it. Any later change to the header, Specs, or Tasks needs a new approval.
+
 ## Resume
 
 Read the feature document. Reconcile requirements, code, and proof, then continue the next unfinished task. Reproduce a reported failure by running it; reading code is not reproduction.
