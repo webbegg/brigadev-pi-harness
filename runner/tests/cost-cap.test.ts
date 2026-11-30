@@ -17,7 +17,7 @@ import { POLL_MS, type PrDeps } from "../src/pr.ts";
 import { createWebLog } from "../../lib/web-log.ts";
 import { pauseLoop } from "../src/control.ts";
 import { defaultDeps, type TicketDeps } from "../src/tasks.ts";
-import { askUser, bash, commitFile, context, docText, fakeClock, isolateEnv, makeWorker, makeWorkspace, openFixtureRunner, readDoc, type FixtureRunner, type Isolation, type Workspace } from "./fixture.ts";
+import { approvedDocText, askUser, bash, commitFile, context, docText, fakeClock, isolateEnv, makeWorker, makeWorkspace, openFixtureRunner, readDoc, type FixtureRunner, type Isolation, type Workspace } from "./fixture.ts";
 import { addRemote, drivers, FakeGh, FAIL, PENDING, prDepsOf, until, verdict } from "./pr-fixture.ts";
 
 let env: Isolation;
@@ -553,7 +553,7 @@ describe("--cap parsing (f)", () => {
 	beforeEach(() => {
 		dir = realpathSync(mkdtempSync(join(tmpdir(), "brigadev-runner-cap-")));
 		dirs.push(dir);
-		writeFileSync(join(dir, "feature.md"), docText([T1]));
+		writeFileSync(join(dir, "feature.md"), approvedDocText([T1]));
 	});
 	const doc = () => join(dir, "feature.md");
 

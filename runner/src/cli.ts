@@ -34,7 +34,7 @@ import { serveBoard } from "./board.ts";
 import { hardenGitEnv } from "./contain.ts";
 import { dollars } from "./cost.ts";
 import { answerDecision, mergeLoop, pauseLoop, resumeLoop, statusText, type ControlResult } from "./control.ts";
-import { validateDoc } from "./doc.ts";
+import { startProblems, validateDoc } from "./doc.ts";
 import { nodeExec } from "./exec.ts";
 import { LoopStartedDifferently } from "./errors.ts";
 import type { Runner } from "./runner.ts";
@@ -619,8 +619,8 @@ export async function main(args: string[], env: Env = process.env, io: Io = { ou
 		return 1;
 	}
 
-	// S1: a doc that is not an approved, runnable ticket list never starts.
-	const errors = validateDoc(text);
+	// S1: a doc that is not an approved, runnable ticket list never starts (plan-first-workflow S4: the ready gate and a current approval).
+	const errors = startProblems(text, docPath);
 	if (errors.length > 0) {
 		io.err(`${docPath} cannot run unattended:`);
 		for (const error of errors) io.err(`- ${error}`);

@@ -11,7 +11,7 @@ import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { acquireStore, exitCodeOf, main, startLoop, storePathFor, watchInterrupt, wireLinkRequests, type WebStart } from "../src/cli.ts";
-import { askUser, commitFile, context, docText, git, isolateEnv, makeWorker, makeWorkspace, openFixtureRunner, readDoc, ticketLine, type FixtureRunner, type Workspace } from "./fixture.ts";
+import { approvedDocText, askUser, commitFile, context, docText, git, isolateEnv, makeWorker, makeWorkspace, openFixtureRunner, readDoc, ticketLine, type FixtureRunner, type Workspace } from "./fixture.ts";
 import { until } from "./pr-fixture.ts";
 
 let restoreEnv: () => void;
@@ -316,7 +316,7 @@ describe("`--web` only on a terminal, and not inside a multiplexer (H2, H3)", ()
 	});
 
 	it("a terminal on both is accepted (it gets on to the checks that come after), and without --web a pipe is fine, as it always was", async () => {
-		writeFileSync(ws.docPath, docText([T1]));
+		writeFileSync(ws.docPath, approvedDocText([T1]));
 		const accepted = await cli(START());
 		assert.equal(accepted.code, 1);
 		assert.match(accepted.stderr, /not a linked git worktree/, "refused later, by the worktree rule: the terminal check passed");
@@ -327,7 +327,7 @@ describe("`--web` only on a terminal, and not inside a multiplexer (H2, H3)", ()
 	});
 
 	it("inside tmux, screen or zellij it refuses with exit 2 and says why (a pane can be read with capture-pane and typed into with send-keys by any process of yours, the worker included)", async () => {
-		writeFileSync(ws.docPath, docText([T1]));
+		writeFileSync(ws.docPath, approvedDocText([T1]));
 		for (const variable of ["TMUX", "STY", "ZELLIJ"]) {
 			const result = await cli(START(), { [variable]: variable === "ZELLIJ" ? "0" : "/tmp/mux/default,123,0" });
 			assert.equal(result.code, 2, variable);
@@ -344,7 +344,7 @@ describe("`--web` only on a terminal, and not inside a multiplexer (H2, H3)", ()
 	});
 
 	it("--web-in-multiplexer overrides it with a warning on stderr; it means nothing without --web", async () => {
-		writeFileSync(ws.docPath, docText([T1]));
+		writeFileSync(ws.docPath, approvedDocText([T1]));
 		const result = await cli([...START(), "--web-in-multiplexer"], { TMUX: "/tmp/mux/default,1,0" });
 		assert.equal(result.code, 1);
 		assert.match(result.stderr, /warning: .*tmux.*capture-pane/i);
