@@ -350,9 +350,9 @@ export function createBgProcesses(deps: BgProcessDeps = {}): BgProcesses {
 	const signalEntry = (e: Entry, signal: NodeJS.Signals, processes?: readonly ProcessEntry[]) => {
 		if (!e.exited) {
 			e.killRequested = true;
-			// #90: a listing that fails (`ps` gives up under load) is taken once more: without one, a descendant in a group of its own outlives the stop.
-			const listed = e.signaller.descendants(processes) ?? e.signaller.descendants();
-			e.descendants = mergeDescendantTargets(e.descendants, listed);
+			// #90: a listing that fails (`ps` gives up under load) is taken once more (inside `descendants`): without one, a descendant in a group
+			// of its own outlives the stop.
+			e.descendants = mergeDescendantTargets(e.descendants, e.signaller.descendants(processes));
 		}
 		e.signaller.signal(signal, signal === "SIGKILL" ? e.descendants : undefined);
 	};
@@ -362,31 +362,10 @@ export function createBgProcesses(deps: BgProcessDeps = {}): BgProcesses {
 		for (const e of settled.slice(0, Math.max(0, settled.length - MAX_SETTLED_KEPT))) entries.delete(e.id);
 	};
 
-	// #90: a descendant listed in the shell's own group may have called setpgrp after the listing: it then sits in a group of its own, which neither the
-	// SIGTERM nor the drain's group kill reaches, and once the stop settles nothing tracks it. So before a stop settles, the pids listed in the shell's
-	// group are looked up again, and each that left it gets SIGKILL (its new group, when it leads one, so what it started there goes too). One still in
-	// the shell's group is left alone: it keeps the time it has to handle SIGTERM, and the shell's group is not signalled again ("does not escalate").
-	// A listing that fails cannot tell who moved: then every listed pid gets SIGKILL, since one left running would never be stopped.
+	// #90: a descendant listed in the shell's own group may have called setpgrp after the listing; before a stop settles (and nothing tracks it any
+	// more), each listed pid that left the shell's group gets SIGKILL. One still in it keeps its time to handle SIGTERM (`killMovedOut`).
 	const killLeftovers = (e: Entry) => {
-		if (!e.killRequested || !e.signaller.hasGroup()) return;
-		const listed = (e.descendants?.groups ?? []).filter(({ pgid }) => pgid === e.pid).flatMap(({ pids }) => pids);
-		if (listed.length === 0) return;
-		let now: Map<number, ProcessEntry> | undefined;
-		try {
-			now = new Map(listProcesses().map((entry) => [entry.pid, entry]));
-		} catch {
-			now = undefined;
-		}
-		for (const pid of listed) {
-			const entry = now?.get(pid);
-			if (now && (!entry || entry.pgid === e.pid || !(entry.pgid > 1))) continue;
-			try {
-				if (entry && entry.pgid === entry.pid) killGroup(pid, "SIGKILL");
-				else killPid(pid, "SIGKILL");
-			} catch {
-				// Already gone.
-			}
-		}
+		if (e.killRequested) e.signaller.killMovedOut(e.descendants);
 	};
 
 	const settle = (e: Entry, outcome: { code?: number | null; signal?: string | null; error?: string; forced?: boolean }) => {

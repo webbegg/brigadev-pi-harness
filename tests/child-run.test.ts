@@ -1027,7 +1027,7 @@ describe("forced kills also reach the child's descendant process groups", () => 
 	};
 	const sorted = (kills: Array<[number, string]>) => [...kills].sort(([a], [b]) => a - b);
 
-	it("the SIGKILL after the grace also kills descendants' groups; the SIGTERM before it does not list or signal them", async () => {
+	it("the SIGKILL after the grace also kills descendants' groups; the SIGTERM before it lists them but does not signal them", async () => {
 		const controller = new AbortController();
 		const { h, groupKills, pidKills, listed } = forcedHarness({ signal: controller.signal });
 		const promise = h.start();
@@ -1035,15 +1035,124 @@ describe("forced kills also reach the child's descendant process groups", () => 
 		proc.pid = 4242;
 		controller.abort();
 		assert.deepEqual(groupKills, [[4242, "SIGTERM"]], "graceful: the child's group only, so it can clean up");
-		assert.equal(listed(), 0, "the graceful path does not even list processes");
+		assert.equal(listed(), 1, "listed while the child lives, since its death takes the parent links (#98)");
+		// The grace ends seconds later, not in the abort's tick (whose listing every stop of that tick shares).
+		await Promise.resolve();
 		h.time.advance(KILL_GRACE_MS);
-		assert.equal(listed(), 1, "a single child's own forced kill lists once, for itself");
+		assert.equal(listed(), 2, "a single child's own forced kill lists once more, for itself");
 		assert.deepEqual(groupKills[1], [4242, "SIGKILL"], "the child's own group first");
 		assert.deepEqual(sorted(groupKills.slice(2)), [[4300, "SIGKILL"], [4400, "SIGKILL"]]);
 		assert.equal(groupKills.length, 4, "nothing unrelated, no duplicate of the child's group");
 		assert.deepEqual(pidKills, []);
 		proc.close(null);
 		await assert.rejects(promise, /aborted/);
+	});
+
+	// #98: a child that dies on SIGTERM took its parent links with it; what it started in groups of their own was never listed, and outlived it.
+	it("a child stopped with SIGTERM that exits: its descendants' groups get SIGKILL at once, its own group is left to the drain", async () => {
+		const controller = new AbortController();
+		const { h, groupKills, pidKills } = forcedHarness({ signal: controller.signal });
+		const promise = h.start();
+		const proc = await h.ready();
+		proc.pid = 4242;
+		controller.abort();
+		proc.emit("exit", null, "SIGTERM");
+		assert.deepEqual(groupKills[0], [4242, "SIGTERM"]);
+		assert.deepEqual(sorted(groupKills.slice(1)), [[4300, "SIGKILL"], [4400, "SIGKILL"]]);
+		assert.deepEqual(pidKills, []);
+		proc.close(null);
+		await assert.rejects(promise, /aborted/);
+	});
+
+	// #98: `ps` gives up under load; one failed listing left the forced kill with the child's own group only.
+	it("a listing that fails is taken once more, so the forced kill still reaches the descendants' groups", async () => {
+		let calls = 0;
+		const controller = new AbortController();
+		const { h, groupKills } = forcedHarness({ signal: controller.signal }, () => {
+			if (++calls % 2 === 1) throw new Error("ps timed out");
+			return PS;
+		});
+		const promise = h.start();
+		const proc = await h.ready();
+		proc.pid = 4242;
+		controller.abort();
+		h.time.advance(KILL_GRACE_MS);
+		assert.deepEqual(sorted(groupKills.filter(([pid, s]) => s === "SIGKILL" && pid !== 4242)), [[4300, "SIGKILL"], [4400, "SIGKILL"]]);
+		proc.close(null);
+		await assert.rejects(promise, /aborted/);
+	});
+
+	// #98: listed in the child's own group, a descendant that then called setpgrp is reached by no group kill once the child is gone.
+	it("a stopped child that settles: a descendant that left its group since the listing gets SIGKILL; one still in it is left alone", async () => {
+		let table = PS;
+		const controller = new AbortController();
+		const { h, groupKills, pidKills } = forcedHarness({ signal: controller.signal }, () => table);
+		const promise = h.start();
+		const proc = await h.ready();
+		proc.pid = 4242;
+		table = [...PS, { pid: 4501, ppid: 4242, pgid: 4242 }];
+		controller.abort();
+		// The child is gone; 4500 moved to a group of its own; 4501 still handles SIGTERM in the child's group.
+		table = [{ pid: 100, ppid: 1, pgid: 100 }, { pid: 4500, ppid: 1, pgid: 4500 }, { pid: 4501, ppid: 1, pgid: 4242 }];
+		proc.emit("exit", null, "SIGTERM");
+		proc.close(null);
+		await assert.rejects(promise, /aborted/);
+		assert.ok(groupKills.some(([pid, s]) => pid === 4500 && s === "SIGKILL"), JSON.stringify(groupKills));
+		assert.equal(groupKills.filter(([pid]) => pid === 4242).length, 1, "the child's group got only its SIGTERM");
+		assert.deepEqual(pidKills, [], "4501 keeps its time to handle SIGTERM");
+	});
+
+	// #98 review A1: one abort stops every task of a launch in the same tick; each must not run its own blocking `ps`.
+	it("stops in the same tick share one listing", async () => {
+		let listed = 0;
+		const list = () => {
+			listed++;
+			return [...PS, { pid: 5242, ppid: 100, pgid: 5242 }, { pid: 5300, ppid: 5242, pgid: 5300 }];
+		};
+		const controller = new AbortController();
+		const groupKills: Array<[number, string]> = [];
+		const deps = { platform: "linux" as const, listProcesses: list, killGroup: (pid: number, signal: NodeJS.Signals) => void groupKills.push([pid, signal]) };
+		const a = harness({ signal: controller.signal, deps });
+		const b = harness({ signal: controller.signal, deps });
+		const pa = a.start();
+		const pb = b.start();
+		(await a.ready()).pid = 4242;
+		(await b.ready()).pid = 5242;
+		controller.abort();
+		assert.equal(listed, 1);
+		a.proc!.emit("exit", null, "SIGTERM");
+		b.proc!.emit("exit", null, "SIGTERM");
+		assert.deepEqual(sorted(groupKills.filter(([, s]) => s === "SIGKILL")), [[4300, "SIGKILL"], [4400, "SIGKILL"], [5300, "SIGKILL"]], "each child's own descendants, from the one listing");
+		a.proc!.close(null);
+		b.proc!.close(null);
+		await assert.rejects(pa, /aborted/);
+		await assert.rejects(pb, /aborted/);
+	});
+
+	// #98 review A4: the tracker's SIGTERM pass (session shutdown) lists too, so a child that dies on it does not leave its tool commands.
+	it("a tracker SIGTERM pass lists the descendants; when the child exits, their groups get SIGKILL", async () => {
+		const tracker = createChildTracker({ listProcesses: () => PS });
+		const { h, groupKills } = forcedHarness({ deps: { tracker } });
+		const promise = h.start();
+		const proc = await h.ready();
+		proc.pid = 4242;
+		tracker.killAll("SIGTERM");
+		assert.deepEqual(groupKills, [[4242, "SIGTERM"]]);
+		proc.emit("exit", null, "SIGTERM");
+		assert.deepEqual(sorted(groupKills.slice(1)), [[4300, "SIGKILL"], [4400, "SIGKILL"]]);
+		proc.close(null);
+		await promise;
+	});
+
+	it("a child that ends by itself is not listed or signalled", async () => {
+		const { h, groupKills, pidKills, listed } = forcedHarness();
+		const promise = h.start();
+		const proc = await h.ready();
+		proc.pid = 4242;
+		proc.emit("exit", 0, null);
+		proc.close(0);
+		await promise;
+		assert.deepEqual([groupKills, pidKills, listed()], [[], [], 0]);
 	});
 
 	it("the close-drain SIGKILL ends the child's own group only and lists no processes", async () => {
@@ -1114,6 +1223,20 @@ describe("forced kills also reach the child's descendant process groups", () => 
 			proc.close(null);
 			await assert.rejects(promise, /aborted/);
 		}
+	});
+
+	it("a tracker pass whose shared listing fails takes it once more", () => {
+		let calls = 0;
+		const tracker = createChildTracker({
+			listProcesses: () => {
+				if (++calls === 1) throw new Error("ps timed out");
+				return PS;
+			},
+		});
+		const seen: Array<readonly unknown[] | undefined> = [];
+		tracker.add((_signal, processes) => void seen.push(processes));
+		tracker.killAll("SIGKILL");
+		assert.deepEqual(seen, [PS]);
 	});
 
 	it("tracker killAllNow and shutdown survivors kill the descendants' groups; shutdown's SIGTERM does not", async () => {
@@ -1196,13 +1319,46 @@ describe("the shared process signaller", () => {
 		assert.deepEqual(calls, ["group:200:SIGKILL", "pid:7:SIGKILL"]);
 	});
 
-	it("a failed listing means no descendants", () => {
+	it("a listing that fails twice means no descendants; one that fails once is taken again", () => {
 		const { signaller } = make({
 			listProcesses: () => {
 				throw new Error("ps failed");
 			},
 		});
 		assert.equal(signaller.descendants(), undefined);
+		let calls = 0;
+		const again = make({
+			listProcesses: () => {
+				if (++calls === 1) throw new Error("ps timed out");
+				return [{ pid: 100, ppid: 50, pgid: 100 }, { pid: 200, ppid: 100, pgid: 200 }, { pid: 50, ppid: 1, pgid: 50 }];
+			},
+		});
+		assert.deepEqual(again.signaller.descendants(), { groups: [{ pgid: 200, pids: [200] }], pids: [] });
+	});
+
+	it("killMovedOut: only listed own-group pids that moved, by their new group when they lead one; never the parent's group", () => {
+		const { signaller, calls } = make({
+			listProcesses: () => [
+				{ pid: 50, ppid: 1, pgid: 50 },
+				{ pid: 101, ppid: 1, pgid: 101 }, // moved, leads its group
+				{ pid: 102, ppid: 1, pgid: 300 }, // moved into another's group
+				{ pid: 103, ppid: 1, pgid: 100 }, // still in the own group
+				{ pid: 104, ppid: 1, pgid: 50 }, // in the parent's group
+				// 105 is gone
+			],
+		});
+		signaller.killMovedOut({ groups: [{ pgid: 100, pids: [101, 102, 103, 104, 105] }, { pgid: 200, pids: [200] }], pids: [7] });
+		assert.deepEqual(calls, ["group:101:SIGKILL", "pid:102:SIGKILL"]);
+	});
+
+	it("killMovedOut: a listing that fails kills every listed own-group pid", () => {
+		const { signaller, calls } = make({
+			listProcesses: () => {
+				throw new Error("ps failed");
+			},
+		});
+		signaller.killMovedOut({ groups: [{ pgid: 100, pids: [101, 102] }], pids: [] });
+		assert.deepEqual(calls, ["pid:101:SIGKILL", "pid:102:SIGKILL"]);
 	});
 
 	it("mergeDescendantTargets joins two listings without repeats", () => {
@@ -1217,6 +1373,7 @@ describe("the shared process signaller", () => {
 //  - ok:      answers the task, settles, and exits on its own
 //  - hang:    starts the run and never finishes (abort test)
 //  - stubborn: like hang, but ignores SIGTERM and starts a `sleep` in a process group of its own (as a bash tool does); its pid goes to FAKE_LOG
+//  - polite:  like stubborn, but exits on SIGTERM (node's default), leaving its `sleep` behind
 const REAL_FAKE_PI = `import * as fs from "node:fs";
 import { spawn } from "node:child_process";
 const line = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
@@ -1231,8 +1388,8 @@ line({ type: "session", version: 3, id: "s", timestamp: "t", cwd: process.cwd() 
 const task = process.argv.at(-1);
 if (process.argv.at(-2) !== "--" || !task.startsWith("## Task")) process.exit(3);
 if (mode === "hang") setInterval(() => {}, 1000);
-else if (mode === "stubborn") {
-	process.on("SIGTERM", () => {});
+else if (mode === "stubborn" || mode === "polite") {
+	if (mode === "stubborn") process.on("SIGTERM", () => {});
 	const tool = spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
 	tool.unref();
 	fs.writeFileSync(process.env.FAKE_LOG, String(tool.pid));
@@ -1289,9 +1446,13 @@ describe("runChild with a real child process (default node spawn)", () => {
 		fs.rmSync(root, { recursive: true, force: true });
 	});
 
-	it("a child that ignores SIGTERM is SIGKILLed after the grace and so is its tool command in another process group", { timeout: 20_000, skip: process.platform === "win32" }, async () => {
+	for (const [mode, label] of [
+		["stubborn", "a child that ignores SIGTERM is SIGKILLed after the grace and so is its tool command in another process group"],
+		["polite", "#98: a child that exits on SIGTERM does not leave its tool command in another process group running"],
+	] as const)
+	it(label, { timeout: 20_000, skip: process.platform === "win32" }, async () => {
 		const ac = new AbortController();
-		const { p, root } = startRealChild("stubborn", ac.signal);
+		const { p, root } = startRealChild(mode, ac.signal);
 		const pidFile = path.join(root, "tool-pid");
 		let toolPid = 0;
 		try {
@@ -1310,8 +1471,8 @@ describe("runChild with a real child process (default node spawn)", () => {
 					return false;
 				}
 			};
-			for (let i = 0; i < 40 && alive(); i++) await new Promise((resolve) => setTimeout(resolve, 50));
-			assert.equal(alive(), false, "the tool command died with the forced kill");
+			for (let i = 0; i < 200 && alive(); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+			assert.equal(alive(), false, "the tool command died with the stop");
 		} finally {
 			if (toolPid > 1) {
 				try {
