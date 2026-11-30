@@ -39,7 +39,8 @@ const TICKET_LINE = /^- (T\d+[A-Za-z0-9.]*) \[([^\]]*)\]\s*(.*)$/;
 const STATUS_TAIL = new RegExp(`^(.*) — (${TICKET_STATUSES.join("|")})(?:(?=[\\s;:,.(])(.*))?$`);
 const SPEC_LINE = /^- (S\d+[a-z]?):/;
 
-function sectionRange(lines: string[], heading: string): { start: number; end: number } | undefined {
+/** The lines of `## <heading>` (exclusive of the heading), up to the next `#` or `##` heading; undefined when there is no such section. */
+export function sectionRange(lines: string[], heading: string): { start: number; end: number } | undefined {
 	const start = lines.findIndex((line) => line.trim() === `## ${heading}`);
 	if (start === -1) return undefined;
 	let end = start + 1;
@@ -73,6 +74,14 @@ function splitStatus(rest: string): { body: string; status?: TicketStatus; note:
 	const match = STATUS_TAIL.exec(` ${rest}`);
 	if (!match) return { body: rest.trim(), note: "" };
 	return { body: match[1].trim(), status: match[2] as TicketStatus, note: (match[3] ?? "").replace(/^[;:,.]?\s*/, "").trim() };
+}
+
+/** A ticket line without its ` — <status> <note>` tail: the part the plan fixes and the runner never writes. Undefined for a non-ticket line. */
+export function ticketPlanText(raw: string): string | undefined {
+	const match = TICKET_LINE.exec(raw);
+	if (!match) return undefined;
+	const { body } = splitStatus(match[3]);
+	return `- ${match[1]} [${match[2]}]${body ? ` ${body}` : ""}`;
 }
 
 function parseLine(raw: string): Ticket | undefined {
@@ -204,7 +213,8 @@ export function ownedLineConflicts(markdown: string, owned: Readonly<Record<stri
 	return Object.keys(owned).filter((id) => current.get(id) !== owned[id]);
 }
 
-function specLines(markdown: string): Map<string, string> {
+/** `## Specs` lines by spec ID, in document order. */
+export function specLines(markdown: string): Map<string, string> {
 	const lines = markdown.split("\n");
 	const specs = new Map<string, string>();
 	const range = sectionRange(lines, "Specs");
