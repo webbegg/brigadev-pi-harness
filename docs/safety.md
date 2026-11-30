@@ -25,6 +25,18 @@ MCP tools that stand for these commands follow the same rows, matched by tool na
 
 A commit runs without asking only when it targets the session's repository on a branch other than the default branch (the one `origin/HEAD` points to, else a lone local `main` or `master`). It still asks after a `cd`, a branch switch, or `git -C`/`--git-dir`/`--work-tree` earlier in the same command, and a chained `git push` keeps its own prompt. If git cannot answer, it asks. Without a UI (print mode), "ask" means block.
 
+## Yes for this session
+
+Some questions offer a third answer, "Yes, and don't ask again this session" (`s` on the TUI card, a third option in RPC clients such as T3 Code, "Approve for this session" on the web page). It covers only opening a PR (`gh pr create`), writing to a PR or issue (`gh pr comment`, `gh issue create`, the MCP comment tools), and a plain `git push` of the current feature branch to the push URLs it was granted for. The grant lives in memory: a new session or `/tree` navigation ends it. High-risk actions, and Medium ones too wide for one yes (`gh api` writes, merges, dependency changes, MCP pushes, a push from the default branch or to another branch), always ask.
+
+A push grant asks again when the code the push runs changes: the `pre-push` and `reference-transaction` hook files, hooks in the config (`hook.*`), and git settings that run a program or change how git reaches the remote. It is not offered for pushes that recurse into submodules, go to a remote on this machine, or use a `<helper>::` URL.
+
+What a push grant does not cover:
+
+- **What the hooks call.** The hook files are fingerprinted, not the scripts they run. A `pre-push` hook that runs `npm test` or a husky script runs whatever that script is now.
+- **`~/.ssh/config`.** A `ProxyCommand` or `Match exec` for the remote's host runs a local program on a granted push. Only git's own settings (`core.sshCommand`, …) end the grant.
+- **A trailing comment.** `git push … # why: x` is not read as a plain push, so it asks every time. Put the `# why:` on its own line before the push.
+
 ## Files and paths
 
 - `read`, `grep`, `find`, and `ls` check their `path` against the sensitive-path rules (secret files ask or block).
