@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -426,19 +426,48 @@ describe("killing", () => {
 	});
 
 	// #90: listed before it called setpgrp, a descendant shows the shell's group; the shell's group kill then misses it once it has moved.
-	it("a stop that settles SIGKILLs each pid listed in the shell's group, so one that changed group after the listing does not survive", async () => {
-		const table: ProcessEntry[] = [
+	it("a stop that settles SIGKILLs a pid listed in the shell's group that has left it since, with its new group", async () => {
+		let table: ProcessEntry[] = [
 			{ pid: 100, ppid: 1, pgid: 100 },
 			{ pid: 200, ppid: 100, pgid: 100 },
+			{ pid: 300, ppid: 100, pgid: 100 },
 			{ pid: 1, ppid: 0, pgid: 1 },
 		];
 		const { manager, children, groupKills, pidKills } = harness({ listProcesses: () => table });
 		const { id } = manager.start({ command: "x", cwd: "/w" });
 		const killing = manager.kill(id);
+		// The shell is gone; 200 called setpgrp after the listing; 300 is still in the shell's group, handling SIGTERM.
+		table = [
+			{ pid: 200, ppid: 1, pgid: 200 },
+			{ pid: 300, ppid: 1, pgid: 100 },
+			{ pid: 1, ppid: 0, pgid: 1 },
+		];
 		children[0].emit("exit", null, "SIGTERM");
 		children[0].emit("close", null, "SIGTERM");
 		assert.equal((await killing)!.state, "killed");
-		assert.deepEqual(groupKills, [[100, "SIGTERM"]], "the shell's group is not signalled again");
+		assert.deepEqual(groupKills, [[100, "SIGTERM"], [200, "SIGKILL"]], "the moved one's group; the shell's group is not signalled again");
+		assert.deepEqual(pidKills, [], "the one still handling SIGTERM in the shell's group is left alone");
+	});
+
+	it("when the listing at settle fails, every pid listed in the shell's group gets SIGKILL", async () => {
+		let failing = false;
+		const table: ProcessEntry[] = [
+			{ pid: 100, ppid: 1, pgid: 100 },
+			{ pid: 200, ppid: 100, pgid: 100 },
+			{ pid: 1, ppid: 0, pgid: 1 },
+		];
+		const { manager, children, pidKills } = harness({
+			listProcesses: () => {
+				if (failing) throw new Error("ps timed out");
+				return table;
+			},
+		});
+		const { id } = manager.start({ command: "x", cwd: "/w" });
+		const killing = manager.kill(id);
+		failing = true;
+		children[0].emit("exit", null, "SIGTERM");
+		children[0].emit("close", null, "SIGTERM");
+		assert.equal((await killing)!.state, "killed");
 		assert.deepEqual(pidKills, [[200, "SIGKILL"]]);
 	});
 
@@ -755,6 +784,22 @@ describe("real processes: grandchildren in a process group of their own", { skip
 		await pause(200); // let `perl` exec into `sleep` in its own group
 		return { id: started.id, pids };
 	}
+
+	// #90 review: the settle-time kill is for pids that left the shell's group; one that stayed and handles SIGTERM gets to finish.
+	it("a child in the shell's group that cleans up on SIGTERM, not holding the pipes, finishes its cleanup", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "brigadev-bg-graceful-"));
+		const marker = join(dir, "cleaned");
+		const manager = createBgProcesses({ graceMs: 3000 });
+		try {
+			const started = manager.start({ command: `perl -e '$SIG{TERM}=sub{select(undef,undef,undef,0.5); open(my $f, ">", $ARGV[0]); close $f; exit}; sleep 600' '${marker}' >/dev/null 2>&1 & wait`, cwd: process.cwd() });
+			await pause(500);
+			assert.equal((await manager.kill(started.id))?.state, "killed");
+			assert.ok(await until(() => existsSync(marker), LOAD_SLACK_MS), "the SIGTERM handler ran to the end");
+		} finally {
+			await manager.shutdown();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 
 	for (const [label, { command, pids: count, graceMs }] of Object.entries(OWN_GROUP_COMMANDS)) {
 		for (const how of ["bg_kill", "shutdown"] as const) {

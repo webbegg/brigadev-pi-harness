@@ -363,18 +363,28 @@ export function createBgProcesses(deps: BgProcessDeps = {}): BgProcesses {
 	};
 
 	// #90: a descendant listed in the shell's own group may have called setpgrp after the listing: it then sits in a group of its own, which neither the
-	// SIGTERM nor the drain's group kill reaches, and once the stop settles nothing tracks it. So a stop settles only after each such pid got SIGKILL
-	// (by pid: the group itself, its shell gone, is not signalled again, see "does not escalate").
+	// SIGTERM nor the drain's group kill reaches, and once the stop settles nothing tracks it. So before a stop settles, the pids listed in the shell's
+	// group are looked up again, and each that left it gets SIGKILL (its new group, when it leads one, so what it started there goes too). One still in
+	// the shell's group is left alone: it keeps the time it has to handle SIGTERM, and the shell's group is not signalled again ("does not escalate").
+	// A listing that fails cannot tell who moved: then every listed pid gets SIGKILL, since one left running would never be stopped.
 	const killLeftovers = (e: Entry) => {
 		if (!e.killRequested || !e.signaller.hasGroup()) return;
-		for (const { pgid, pids } of e.descendants?.groups ?? []) {
-			if (pgid !== e.pid) continue;
-			for (const pid of pids) {
-				try {
-					killPid(pid, "SIGKILL");
-				} catch {
-					// Already gone.
-				}
+		const listed = (e.descendants?.groups ?? []).filter(({ pgid }) => pgid === e.pid).flatMap(({ pids }) => pids);
+		if (listed.length === 0) return;
+		let now: Map<number, ProcessEntry> | undefined;
+		try {
+			now = new Map(listProcesses().map((entry) => [entry.pid, entry]));
+		} catch {
+			now = undefined;
+		}
+		for (const pid of listed) {
+			const entry = now?.get(pid);
+			if (now && (!entry || entry.pgid === e.pid || !(entry.pgid > 1))) continue;
+			try {
+				if (entry && entry.pgid === entry.pid) killGroup(pid, "SIGKILL");
+				else killPid(pid, "SIGKILL");
+			} catch {
+				// Already gone.
 			}
 		}
 	};
