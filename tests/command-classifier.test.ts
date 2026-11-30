@@ -735,6 +735,21 @@ describe("command substitution: what a backtick or a double-quoted `$(…)` runs
 		assert.deepEqual(pushes('git push origin feat/x && echo "$(date)"'), [undefined]);
 	});
 
+	it("a `#` inside a word is not a comment, and a quoted `$(…)` that may end later is read to the end (review of #104)", () => {
+		for (const command of [
+			"echo a\\ #`rm -rf ~`",
+			"echo $(true)#`rm -rf ~`",
+			"echo ${x:- #`rm -rf ~`}",
+			'echo "${x:- #$(rm -rf ~)}"',
+			'echo "$((rm -rf ~) )"',
+			'echo "$(true # )\nrm -rf ~\n)"',
+			'echo "$(case x in x) rm -rf ~;; esac)"',
+			"echo a\\\n#`rm -rf ~`",
+		]) {
+			assert.ok(hardDenied(command), command);
+		}
+	});
+
 	it("leaves single-quoted, escaped, and commented backticks alone", () => {
 		for (const command of ["echo '`rm -rf ~`'", "echo '$(rm -rf ~)'", "echo \\`rm -rf ~\\`", 'echo "\\`rm -rf ~\\`"', "ls # `rm -rf ~`", "echo `date` \"`whoami`\""]) {
 			assert.deepEqual(kinds(command), [], command);

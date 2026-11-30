@@ -196,13 +196,19 @@ function substitutionEnd(text: string, from: number): number {
  * and a `$(…)` in double quotes. An unquoted `$(…)` is left to `tokenize`, which splits at its parentheses; what it holds is
  * still scanned, so a backtick or quoted substitution inside it is found. Single quotes, `$'…'`, escapes, and comments hide
  * them. Inside backticks, `\` before `` ` ``, `$`, `\` (and `"` in double quotes) is the escaped character. Unclosed: to the end.
+ * Fail closed: a `#` is a comment only where it begins a word outside `${…}` (never right after a `)`), and a quoted `$(…)` whose
+ * end may be hidden by a comment or a `case` pattern is also read to the end of the text.
  */
 function hiddenSubstitutions(text: string): string[] {
 	const found: string[] = [];
 	let dquote = false;
+	let inWord = false;
+	let braces = 0;
 	for (let i = 0; i < text.length; i++) {
 		const ch = text[i];
 		if (ch === "\\") {
+			// A line continuation joins the lines, so it leaves the word as it was.
+			if (text[i + 1] !== "\n") inWord = true;
 			i++;
 			continue;
 		}
@@ -217,24 +223,40 @@ function hiddenSubstitutions(text: string): string[] {
 			}
 			found.push(inner);
 			i = j;
+			inWord = true;
 			continue;
 		}
 		if (dquote) {
 			if (ch === '"') dquote = false;
-			else if (ch === "$" && text[i + 1] === "(" && text[i + 2] !== "(") {
+			// `$((…) )` is not arithmetic: bash reads it as `$( (…) )`.
+			else if (ch === "$" && text[i + 1] === "(" && !(text[i + 2] === "(" && arithmeticEnd(text, i + 3) !== -1)) {
 				const end = substitutionEnd(text, i + 2);
 				const stop = end === -1 ? text.length : end - 1;
-				found.push(text.slice(i + 2, stop));
+				const inner = text.slice(i + 2, stop);
+				found.push(inner);
+				// substitutionEnd does not know comments or `case` patterns, whose `)` does not close it.
+				if (/#|\bcase\b/.test(inner)) found.push(text.slice(i + 2));
 				i = stop;
 			}
 			continue;
 		}
-		if (ch === '"') dquote = true;
-		else if (ch === "'" || (ch === "$" && text[i + 1] === "'")) i = opaqueEnd(text, i) - 1;
-		else if (ch === "#" && (i === 0 || WORD_END.has(text[i - 1]))) {
+		if (ch === '"') {
+			dquote = true;
+			inWord = true;
+		} else if (ch === "'" || (ch === "$" && text[i + 1] === "'")) {
+			i = opaqueEnd(text, i) - 1;
+			inWord = true;
+		} else if (ch === "$" && text[i + 1] === "{") {
+			braces++;
+			i++;
+			inWord = true;
+		} else if (ch === "}" && braces > 0) {
+			braces--;
+			inWord = true;
+		} else if (ch === "#" && !inWord && braces === 0) {
 			const eol = text.indexOf("\n", i);
 			i = eol === -1 ? text.length : eol - 1;
-		}
+		} else inWord = ch === ")" || !WORD_END.has(ch);
 	}
 	return found;
 }
