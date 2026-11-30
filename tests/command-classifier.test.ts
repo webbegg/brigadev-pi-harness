@@ -562,7 +562,8 @@ describe("git push: force and delete in combined short flags, and a plain push (
 			"git push https://evil.invalid/x.git HEAD",
 			"git push origin @:main",
 			"npm test && git push",
-			"git push origin feat/x # why: trailing",
+			// An operator in a trailing comment (`(`, `;`, `|`) splits the raw reading into another command.
+			"git push origin feat/x # why: (#96) done",
 			// A gh call that switches branch, repoints a remote, or runs an alias or extension.
 			"gh co 12 && git push",
 			"gh pr checkout 12 && git push",
@@ -663,10 +664,23 @@ describe("git push: force and delete in combined short flags, and a plain push (
 		assert.deepEqual(kinds("gh pr close 1 -c bye"), [COMMAND_KIND.DELIVERY]);
 	});
 
+	it("a trailing comment on the push line is not an argument: the push stays plain (#96)", () => {
+		const pushes = (command: string) => classifyCommand(command).filter((m) => m.reason === "git push").map((m) => m.push);
+		assert.deepEqual(pushes("git push # why: it's ready"), [{}]);
+		assert.deepEqual(pushes("git push -u origin feat/x # why: share the branch"), [{ remote: "origin", ref: "feat/x" }]);
+		assert.deepEqual(pushes("git push -u origin feat/x # why: #96, all 1856 pass\ngh pr create --fill"), [{ remote: "origin", ref: "feat/x" }]);
+	});
+
 	it("a plain and a not-plain reading of the same push are both kept", () => {
-		// The raw reading takes the trailing comment's words as arguments; the comment-blanked one sees a plain push.
-		const matches = classifyCommand("git push # why: it's ready").filter((m) => m.reason === "git push");
-		assert.deepEqual(matches.map((m) => m.push), [undefined, {}]);
+		const pushes = (command: string) => classifyCommand(command).filter((m) => m.reason === "git push").map((m) => m.push);
+		// A quoted or escaped `#` is an argument git gets. Alone, it is the only reading, and not plain.
+		for (const word of ["'#y' --repo=evil", '"# y"', "\\#y"]) {
+			assert.deepEqual(pushes(`git push origin feat/x ${word}`), [undefined], word);
+			// With a real comment too: the raw reading stops at the quoted `#`, the comment-blanked one sees the word. Both are kept.
+			assert.deepEqual(pushes(`git push origin feat/x ${word} # why: x`), [{ remote: "origin", ref: "feat/x" }, undefined], word);
+		}
+		// What a comment holds is read as words by the raw reading: an operator there makes another command, so the push is not plain.
+		assert.deepEqual(pushes("git push origin feat/x # why: tests pass; ship"), [undefined, { remote: "origin", ref: "feat/x" }]);
 	});
 
 	it("two readings that show different remotes keep both pushes, so the guard checks both", () => {

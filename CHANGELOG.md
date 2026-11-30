@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A push with its `# why:` on the same line (`git push -u origin feat/x # why: share it`) asked every time, even with a session grant: the comment's words were read as push arguments. The comment now ends the arguments, and the grant covers it. A quoted or escaped `#` is still an argument, so such a push still asks. A trailing comment with a shell operator (`;`, `|`, `(`, …) still asks; put that why on its own line (#96).
+
 ### Changed
 
 - `docs/safety.md` describes "Yes, and don't ask again this session": what it covers, what ends it, and what a push grant does not cover (what the hooks call, `~/.ssh/config`, a `# why:` on the same line as the push) (#96).

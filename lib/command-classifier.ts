@@ -641,10 +641,14 @@ const LITERAL_WORD = /^[A-Za-z0-9._/-]+$/;
 /**
  * `git push [flags] [<remote> [<branch>]]` with harmless flags and literal words only, and the branch neither `main` nor `master`:
  * `{ remote, ref }` as written. Undefined for anything else (`--tags`, `--all`, `-o`, a refspec, several refs, `$R`).
+ * With `commentWords` (the raw reading, which keeps comments as words), a word that begins with `#` ends the arguments: a
+ * trailing `# why: …`. A quoted `#` (`'#x'`) is an argument git gets; the comment-blanked reading keeps it and finds no plain push,
+ * so the two readings disagree and no grant covers the command.
  */
-function plainPush(rest: string[]): { remote?: string; ref?: string } | undefined {
+function plainPush(rest: string[], commentWords = false): { remote?: string; ref?: string } | undefined {
 	const words: string[] = [];
 	for (const a of rest) {
+		if (commentWords && a.startsWith("#")) break;
 		if (!LITERAL_WORD.test(a)) return undefined;
 		if (a.startsWith("--")) {
 			if (!PLAIN_PUSH_FLAGS.has(a)) return undefined;
@@ -662,16 +666,16 @@ function plainPush(rest: string[]): { remote?: string; ref?: string } | undefine
 const GH_BESIDE_PUSH = new Set(["create", "comment", "review", "edit", "close", "reopen", "view", "list", "status", "checks", "diff"]);
 
 /** A segment that may stand next to a plain push: a comment, a PR or issue `gh` call, or the literal `git push` itself (no wrapper, no pipe into it). */
-function allowsPlainPush(argv: readonly string[], before: string): boolean {
+function allowsPlainPush(argv: readonly string[], before: string, commentWords: boolean): boolean {
 	if (argv.length === 0 || argv[0].startsWith("#")) return true;
 	if (argv[0] === "gh") {
 		const { group, action = "" } = ghGroupAction(argv.slice(1));
 		return (group === "pr" || group === "issue") && GH_BESIDE_PUSH.has(action);
 	}
-	return argv[0] === "git" && argv[1] === "push" && before !== "|" && plainPush(argv.slice(2)) !== undefined;
+	return argv[0] === "git" && argv[1] === "push" && before !== "|" && plainPush(argv.slice(2), commentWords) !== undefined;
 }
 
-function classifyGit(args: string[]): CommandMatch | undefined {
+function classifyGit(args: string[], commentWords = false): CommandMatch | undefined {
 	const index = gitSubcommand(args);
 	if (index === -1) return undefined;
 	const sub = args[index];
@@ -726,7 +730,7 @@ function classifyGit(args: string[]): CommandMatch | undefined {
 			const forced = hasAny(rest, "--force", "--force-with-lease", "--mirror", "--delete", "--prune") || hasShortFlag(rest, "f") || hasShortFlag(rest, "d");
 			const forcedRefspec = rest.some((a) => !a.startsWith("-") && (a.startsWith("+") || a.startsWith(":")));
 			if (forced || forcedRefspec) return destructive("push rewrites or deletes remote refs");
-			const push = plainPush(rest);
+			const push = plainPush(rest, commentWords);
 			return { kind: COMMAND_KIND.DELIVERY, reason: "git push", alwaysConfirm: true, ...(push ? { push } : {}) };
 		}
 		case "subtree":
@@ -891,7 +895,7 @@ const SQL_PATTERNS: Array<[RegExp, string]> = [
 	[/\bFLUSH(ALL|DB)\b/i, "Redis flush"],
 ];
 
-function classifySegment(rawArgv: string[], before: string, scratch: ScratchContext): CommandMatch[] {
+function classifySegment(rawArgv: string[], before: string, scratch: ScratchContext, commentWords = false): CommandMatch[] {
 	const { argv, privileged } = unwrap(rawArgv);
 	const matches: CommandMatch[] = [];
 	if (privileged) matches.push({ kind: COMMAND_KIND.PRIVILEGED, reason: "elevated privileges (sudo)" });
@@ -921,7 +925,7 @@ function classifySegment(rawArgv: string[], before: string, scratch: ScratchCont
 			match = classifyRm(args, rawArgv.some((a) => basename(a) === "xargs"), scratch);
 			break;
 		case "git":
-			match = classifyGit(args);
+			match = classifyGit(args, commentWords);
 			if (match && (match.commit || match.push) && gitTargetsElsewhere(args, rawArgv)) markElsewhere(match);
 			break;
 		case "gh":
@@ -1020,30 +1024,31 @@ function classifySegment(rawArgv: string[], before: string, scratch: ScratchCont
  * command (`cd dir && git commit`) marks a later commit as `elsewhere`.
  */
 export function classifyCommand(command: string): CommandMatch[] {
-	const raw = classifyText(command);
 	const blanked = blankComments(command);
-	if (blanked === command) return raw;
+	if (blanked === command) return classifyText(command, false);
+	const raw = classifyText(command, true);
 	// Fail closed: the raw reading (comments as words) and the comment-blanked one are both judged, and their matches combined.
 	// A quote or `<<` inside a comment hides later lines from the raw reading; a wrong blank would hide them from the other one.
 	// A push's remote and ref are part of its key: a reading that shows another push keeps it, so the guard checks where each one lands.
 	const seen = new Set(raw.map(matchKey));
-	return [...raw, ...classifyText(blanked).filter((match) => !seen.has(matchKey(match)))];
+	return [...raw, ...classifyText(blanked, false).filter((match) => !seen.has(matchKey(match)))];
 }
 
 const matchKey = (match: CommandMatch) => `${match.kind}\u0000${match.reason}\u0000${match.commit ? 1 : 0}\u0000${match.elsewhere ? 1 : 0}\u0000${match.push ? `push:${match.push.remote ?? ""}:${match.push.ref ?? ""}` : ""}`;
 
-function classifyText(command: string): CommandMatch[] {
+/** `commentWords`: the text still holds its comments (the raw reading), so a plain push ends at a word that begins with `#`. */
+function classifyText(command: string, commentWords: boolean): CommandMatch[] {
 	const matches: CommandMatch[] = [];
 	let moved = false;
 	const text = blankHeredocs(command);
 	const scratch = scratchContext(text);
 	let pushOnly = true;
 	for (const segment of tokenize(text)) {
-		const found = classifySegment(segment.argv, segment.before, scratch);
+		const found = classifySegment(segment.argv, segment.before, scratch, commentWords);
 		if (moved) for (const match of found) markElsewhere(match);
 		matches.push(...found);
 		moved ||= changesCommitTarget(segment.argv);
-		pushOnly &&= allowsPlainPush(segment.argv, segment.before);
+		pushOnly &&= allowsPlainPush(segment.argv, segment.before, commentWords);
 	}
 	// Any other command beside it (a `git config`, an assignment, a wrapper, a nested shell) could change where a push lands.
 	if (!pushOnly) for (const match of matches) delete match.push;
