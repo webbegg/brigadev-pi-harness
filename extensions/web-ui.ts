@@ -191,7 +191,7 @@ export default function (pi: ExtensionAPI) {
 	);
 
 	// The plan view: polled only while the server runs. A scanner per tasks folder (the session's cwd decides it).
-	let planScanner: { dir: string; scan: () => unknown[] } | undefined;
+	let planScanner: ({ dir: string } & ReturnType<typeof createPlanScanner>) | undefined;
 	let planPoll: NodeJS.Timeout | undefined;
 	// Memoized per cwd: repoDocsDir asks git, and the poll runs often.
 	let tasksFor: { cwd: string; dir: string } | undefined;
@@ -204,7 +204,11 @@ export default function (pi: ExtensionAPI) {
 		if (!server && !starting) return;
 		try {
 			const dir = tasksDir();
-			if (planScanner?.dir !== dir) planScanner = { dir, ...createPlanScanner(dir) };
+			if (planScanner?.dir !== dir) {
+				// Another folder (the session moved): the old one's plans leave the view.
+				for (const gone of planScanner?.forget() ?? []) log.append({ type: "plan", data: gone });
+				planScanner = { dir, ...createPlanScanner(dir) };
+			}
 			for (const plan of planScanner.scan()) log.append({ type: "plan", data: plan });
 		} catch {
 			// The view just lags; the next poll tries again.

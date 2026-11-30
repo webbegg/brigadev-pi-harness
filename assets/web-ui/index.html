@@ -873,12 +873,14 @@ body.open .drawer { transform: none; }
 		};
 	}
 	// ---- plans (the plan view): review a feature document, comment on a spec or ticket through the composer, approve this exact version ----
-	function awaitsApproval(p) { return !!(p && p.gate && p.gate.ok && p.approval && p.approval.state !== "current"); }
+	function awaitsApproval(p) { return !!(p && !p.tooLarge && p.gate && p.gate.ok && p.approval && p.approval.state !== "current"); }
 	function gateChip(p) {
+		if (p.tooLarge) return h("span", { class: "chip warn", text: "too large for the view", title: "Over 512 KB: review it in an editor and approve it with /brigadev:ready" });
 		var failing = (p.gate.checks || []).filter(function (c) { return !c.ok; }).length;
 		return failing ? h("span", { class: "chip fail", text: "not ready · " + failing + (failing === 1 ? " check" : " checks") }) : h("span", { class: "chip pass", text: "ready" });
 	}
 	function approvalChip(p) {
+		if (p.tooLarge) return null;
 		var a = p.approval || {};
 		if (a.state === "current") return h("span", { class: "chip pass", text: "approved " + (a.date || "") });
 		if (a.state === "stale") return h("span", { class: "chip warn", text: "changed since approved " + (a.date || ""), title: "approved as " + a.fingerprint + "; now " + p.fingerprint });
@@ -892,7 +894,7 @@ body.open .drawer { transform: none; }
 				if (!plans.length) return h("p", { class: "note", text: "No feature documents in tasks/." });
 				return h("div", null, plans.map(function (p) {
 					return clickable(h("div", { class: "list-row click" },
-						h("span", { class: "txt" }, p.title, h("div", { class: "sub", text: p.id + " · " + p.fingerprint })),
+						h("span", { class: "txt" }, p.title, h("div", { class: "sub", text: [p.id, p.fingerprint].filter(Boolean).join(" · ") })),
 						h("span", { class: "spacer" }),
 						h("span", { class: "chips" }, gateChip(p), approvalChip(p))),
 						function () { openView({ kind: "plan", id: p.id }); });
@@ -958,15 +960,15 @@ body.open .drawer { transform: none; }
 	function planDoc() {
 		var p = state.plans.get(view.id);
 		if (!p) return null;
-		var ok = p.gate && p.gate.ok, current = p.approval && p.approval.state === "current", busy = pending.has("plan:" + p.id);
+		var ok = !p.tooLarge && p.gate && p.gate.ok, current = p.approval && p.approval.state === "current", busy = pending.has("plan:" + p.id);
 		var tab = view.tab || "plan";
 		var tabs = [
 			{ id: "plan", label: "Plan", tone: current ? "good" : ok ? "warn" : "" },
-			{ id: "gate", label: "Ready gate", tone: ok ? "good" : "stop" },
+			{ id: "gate", label: "Ready gate", tone: p.tooLarge ? "warn" : ok ? "good" : "stop" },
 		];
 		var run = "brigadev-runner start " + (p.display || p.path);
 		return {
-			kind: "plan · " + p.id + " · " + p.fingerprint, title: p.title, tabs: tabs, tab: tab,
+			kind: ["plan", p.id, p.fingerprint].filter(Boolean).join(" · "), title: p.title, tabs: tabs, tab: tab,
 			sig: [tab, p.mtime, p.fingerprint, p.approval, p.gate && p.gate.ok, busy],
 			build: function () {
 				var bar = h("div", { class: "plan-bar" }, gateChip(p), approvalChip(p), h("span", { class: "grow" }),
@@ -976,6 +978,7 @@ body.open .drawer { transform: none; }
 					current ? copyButton(run) : null,
 					h("div", { class: "hint", text: current
 						? "Approved: build it here, or run it unattended. Any change to the header, Specs, or Tasks needs a new approval."
+						: p.tooLarge ? "Over 512 KB: the view cannot show it, so it cannot be approved here. Review it in an editor and approve it with /brigadev:ready."
 						: ok ? "Comment on a spec or ticket, or write below: the agent edits the plan and logs why. Approve when it reads right."
 						: "Not ready: see the Ready gate tab. Ask the agent below to fix it." }));
 				if (tab === "gate") return h("div", { class: "md" }, bar, gateList(p), h("p", { class: "note", text: "Fingerprint " + p.fingerprint + ". The same checks run in /brigadev:ready and in brigadev-runner start." }));

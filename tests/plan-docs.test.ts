@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
@@ -60,12 +60,13 @@ describe("planSnapshot", () => {
 		assert.equal(displayPath("/tmp/x.md", "/home/u"), "/tmp/x.md");
 	});
 
-	it("leaves the text out of a document over the size cap, gate kept", () => {
+	it("a document over the size cap carries no text, no fingerprint, and a failing gate", () => {
 		const big = READY.replace("## Log", `${"x".repeat(MAX_PLAN_BYTES)}\n\n## Log`);
 		const snap = planSnapshot("big.md", "/d/big.md", big, 1);
 		assert.equal(snap.text, undefined);
 		assert.equal(snap.tooLarge, true);
-		assert.equal(typeof snap.gate.ok, "boolean");
+		assert.equal(snap.gate.ok, false);
+		assert.equal(snap.fingerprint, "");
 	});
 });
 
@@ -92,6 +93,44 @@ describe("listPlans and the scanner", () => {
 		assert.deepEqual(scanner.scan(), [{ id: "a.md", removed: true }]);
 		assert.deepEqual(scanner.scan(), []);
 	});
+
+	it("sees an atomic rewrite that keeps the size and the mtime (a new inode)", () => {
+		const dir = tasksDir({ "a.md": READY });
+		const scanner = createPlanScanner(dir);
+		scanner.scan();
+		const before = statSync(join(dir, "a.md"));
+		const same = READY.replace("a thing", "b thing");
+		writeFileSync(join(dir, ".tmp"), same);
+		utimesSync(join(dir, ".tmp"), before.atime, before.mtime);
+		renameSync(join(dir, ".tmp"), join(dir, "a.md"));
+		const changed = scanner.scan();
+		assert.equal(changed.length, 1);
+		assert.match((changed[0] as { text: string }).text, /b thing/);
+	});
+
+	it("lists a plan over the size cap without reading it", () => {
+		const dir = tasksDir({ "big.md": "x".repeat(MAX_PLAN_BYTES + 1) });
+		const [snap] = createPlanScanner(dir).scan() as Array<{ tooLarge?: boolean; text?: string }>;
+		assert.equal(snap.tooLarge, true);
+		assert.equal(snap.text, undefined);
+	});
+
+	it("a symlink in tasks/ is not a plan: not listed, not read", () => {
+		const dir = tasksDir();
+		const outside = join(dir, "..", "outside.md");
+		writeFileSync(outside, READY);
+		symlinkSync(outside, join(dir, "link.md"));
+		assert.deepEqual(listPlans(dir), []);
+		assert.deepEqual(createPlanScanner(dir).scan(), []);
+	});
+
+	it("forget() removes every plan it reported, for a view that leaves the folder", () => {
+		const dir = tasksDir({ "a.md": READY, "b.md": READY });
+		const scanner = createPlanScanner(dir);
+		scanner.scan();
+		assert.deepEqual(scanner.forget().map((e) => e.id).sort(), ["a.md", "b.md"]);
+		assert.deepEqual(scanner.forget(), []);
+	});
 });
 
 describe("approvePlanFile (the web UI's Approve)", () => {
@@ -116,8 +155,28 @@ describe("approvePlanFile (the web UI's Approve)", () => {
 		assert.throws(() => approvePlanFile(dir, "bad.md", planFingerprint(NOT_READY), "2026-11-30"), /does not pass the ready gate: specs checked/);
 		assert.throws(() => approvePlanFile(dir, "done.md", planFingerprint(READY), "2026-11-30"), /already approved/);
 		assert.throws(() => approvePlanFile(dir, "../bad.md", planFingerprint(NOT_READY), "2026-11-30"), PlanRefused);
-		assert.throws(() => approvePlanFile(dir, "missing.md", planFingerprint(READY), "2026-11-30"), /cannot read missing.md/);
+		assert.throws(() => approvePlanFile(dir, "missing.md", planFingerprint(READY), "2026-11-30"), /missing.md is not a plan file/);
 		assert.throws(() => approvePlanFile(dir, "bad.md", "sha256:xyz", "2026-11-30"), PlanRefused);
+	});
+
+	it("refuses a symlink, a plan too large for the view, and a spelling that is not the listed name", () => {
+		const dir = tasksDir({ "plan.md": READY, "big.md": READY.replace("## Log", `${"x".repeat(MAX_PLAN_BYTES)}\n\n## Log`) });
+		const outside = join(dir, "..", "outside.md");
+		writeFileSync(outside, READY);
+		symlinkSync(outside, join(dir, "link.md"));
+		assert.throws(() => approvePlanFile(dir, "link.md", planFingerprint(READY), "2026-11-30"), /not a plan file/);
+		assert.equal(readFileSync(outside, "utf8"), READY, "the link's target is untouched");
+		const big = readFileSync(join(dir, "big.md"), "utf8");
+		assert.throws(() => approvePlanFile(dir, "big.md", planFingerprint(big), "2026-11-30"), /too large .* \/brigadev:ready/);
+		assert.throws(() => approvePlanFile(dir, "PLAN.md", planFingerprint(READY), "2026-11-30"), /not a plan file/, "another spelling (a case-insensitive filesystem would open plan.md)");
+		assert.equal(approvalState(readFileSync(join(dir, "plan.md"), "utf8")), "missing");
+	});
+
+	it("refuses when another process edits the plan between the read and the write, and keeps that edit", () => {
+		const dir = tasksDir({ "a.md": READY });
+		const edited = `${READY}<!-- edited meanwhile -->\n`;
+		assert.throws(() => approvePlanFile(dir, "a.md", planFingerprint(READY), "2026-11-30", { afterRead: () => writeFileSync(join(dir, "a.md"), edited) }), /changed while it was being approved/);
+		assert.equal(readFileSync(join(dir, "a.md"), "utf8"), edited);
 	});
 
 	it("re-approves a stale plan (edited after its approval)", () => {

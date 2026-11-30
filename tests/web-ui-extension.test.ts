@@ -688,3 +688,60 @@ test("web-ui: no plan events and no polling before the server starts", async () 
 		cleanup();
 	}
 });
+
+test("web-ui: an approve-plan published on the bus approves nothing (only the page's action, handled in code, does)", async () => {
+	const { h, dir, cleanup } = planSetup();
+	try {
+		await h.command("start");
+		h.pi.events.emit(BUS.action, { action: "approve-plan", doc: "plan.md", fingerprint: planFingerprint(PLAN) });
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		assert.equal(readFileSync(join(dir, "plan.md"), "utf8"), PLAN);
+	} finally {
+		await stop(h);
+		cleanup();
+	}
+});
+
+test("web-ui: the plan poll runs while the server runs and stops with it", async () => {
+	const { h, cleanup } = planSetup();
+	const realSet = globalThis.setInterval;
+	const realClear = globalThis.clearInterval;
+	const live = new Set<unknown>();
+	(globalThis as any).setInterval = (fn: () => void, ms: number) => {
+		const handle = realSet(fn, ms);
+		if (ms === 2000) live.add(handle);
+		return handle;
+	};
+	(globalThis as any).clearInterval = (handle: any) => {
+		live.delete(handle);
+		return realClear(handle);
+	};
+	try {
+		await h.command("start");
+		assert.equal(live.size, 1, "one poll while running");
+		await h.command("start");
+		assert.equal(live.size, 1, "a second start adds none");
+		await h.command("stop");
+		assert.equal(live.size, 0, "stop clears it");
+	} finally {
+		globalThis.setInterval = realSet;
+		globalThis.clearInterval = realClear;
+		await stop(h);
+		cleanup();
+	}
+});
+
+test("web-ui: when the session's tasks folder changes, the old folder's plans leave the view", async () => {
+	const { h, cleanup } = planSetup();
+	try {
+		await h.command("start");
+		const secret = await login(h);
+		const other = createFakeCtx({ cwd: mkdtempSync(join(tmpdir(), "web-plan-other-")) });
+		await h.pi.fire("tool_execution_end", { type: "tool_execution_end", toolCallId: "e2", toolName: "bash" }, other);
+		const plans = (await snapshot(h.port(), secret)).filter((e) => e.type === "plan");
+		assert.deepEqual(plans.map((e) => e.data), [{ id: "plan.md", removed: true }]);
+	} finally {
+		await stop(h);
+		cleanup();
+	}
+});

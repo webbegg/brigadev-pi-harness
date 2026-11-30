@@ -5,7 +5,7 @@
 // receipt is written only when the plan still has that fingerprint and passes the gate (the same receipt `/brigadev:ready` writes).
 // Pi-free, so it can be tested without a session.
 
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { isFingerprint, isPlanName } from "./bus.ts";
@@ -27,7 +27,7 @@ export interface PlanSnapshot {
 	/** The first `# ` heading, else the file name. */
 	title: string;
 	mtime: number;
-	/** The document, absent when it is over MAX_PLAN_BYTES. */
+	/** The document, absent when it is over MAX_PLAN_BYTES (then `tooLarge`, an unchecked gate, and no fingerprint: not approvable here). */
 	text?: string;
 	tooLarge?: boolean;
 	gate: { ok: boolean; checks: GateCheck[] };
@@ -47,50 +47,84 @@ export function displayPath(path: string, home: string = homedir()): string {
 }
 
 export function planSnapshot(id: string, path: string, text: string, mtime: number): PlanSnapshot {
+	if (Buffer.byteLength(text, "utf8") > MAX_PLAN_BYTES) return tooLargeSnapshot(id, path, mtime);
 	const gate = readyGate(text);
 	const approval = approvalOf(text);
 	const title = /^# (.+)$/m.exec(text)?.[1]?.trim() || id.replace(/\.md$/, "");
-	const large = Buffer.byteLength(text, "utf8") > MAX_PLAN_BYTES;
 	return {
 		id,
 		path,
 		display: displayPath(path),
 		title,
 		mtime,
-		...(large ? { tooLarge: true } : { text }),
+		text,
 		gate: { ok: gate.ok, checks: gate.checks },
 		fingerprint: gate.fingerprint,
 		approval: { state: approvalState(text), ...(approval ? { fingerprint: approval.fingerprint, date: approval.date } : {}) },
 	};
 }
 
+/**
+ * A plan over MAX_PLAN_BYTES: listed, never read (the poll runs in the agent's process), and not approvable here, because the page could
+ * not show what would be approved. `/brigadev:ready` approves it after a review in an editor.
+ */
+function tooLargeSnapshot(id: string, path: string, mtime: number): PlanSnapshot {
+	return {
+		id,
+		path,
+		display: displayPath(path),
+		title: id.replace(/\.md$/, ""),
+		mtime,
+		tooLarge: true,
+		gate: { ok: false, checks: [] },
+		fingerprint: "",
+		approval: { state: "missing" },
+	};
+}
+
+interface PlanFile {
+	id: string;
+	path: string;
+	mtime: number;
+	size: number;
+	ino: number;
+}
+
+/** A regular file's stamp, or undefined (gone, a symlink, not a file): a link in tasks/ is not a plan, so nothing outside the folder is read or replaced. */
+function planFile(tasksDir: string, id: string): PlanFile | undefined {
+	const path = join(tasksDir, id);
+	try {
+		const stats = lstatSync(path);
+		return stats.isFile() ? { id, path, mtime: stats.mtimeMs, size: stats.size, ino: stats.ino } : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /** The plans in `tasksDir`, newest first, at most MAX_PLANS; empty when the folder does not exist. */
-export function listPlans(tasksDir: string): Array<{ id: string; path: string; mtime: number; size: number; ino: number }> {
+export function listPlans(tasksDir: string): PlanFile[] {
 	let names: string[];
 	try {
 		names = readdirSync(tasksDir);
 	} catch {
 		return [];
 	}
-	const plans: Array<{ id: string; path: string; mtime: number; size: number; ino: number }> = [];
+	const plans: PlanFile[] = [];
 	for (const id of names) {
-		if (!isPlanName(id)) continue;
-		const path = join(tasksDir, id);
-		try {
-			const stats = statSync(path);
-			if (stats.isFile()) plans.push({ id, path, mtime: stats.mtimeMs, size: stats.size, ino: stats.ino });
-		} catch {
-			// gone between the listing and the stat
-		}
+		const plan = isPlanName(id) ? planFile(tasksDir, id) : undefined;
+		if (plan) plans.push(plan);
 	}
 	return plans.sort((a, b) => b.mtime - a.mtime || a.id.localeCompare(b.id)).slice(0, MAX_PLANS);
 }
 
+const stampOf = (plan: PlanFile) => `${plan.mtime}:${plan.size}:${plan.ino}`;
+
 /**
  * Watches `tasksDir` by polling: each `scan()` returns the plans that are new or changed since the last scan (a file is read again only
- * when its mtime, size, or inode moved) and the ones that are gone.
+ * when its mtime, size, or inode moved; one over MAX_PLAN_BYTES is never read) and the ones that are gone. `forget()` returns a removal for
+ * every plan it reported, for a view that stops showing this folder.
  */
-export function createPlanScanner(tasksDir: string): { scan(): Array<PlanSnapshot | PlanRemoved> } {
+export function createPlanScanner(tasksDir: string): { scan(): Array<PlanSnapshot | PlanRemoved>; forget(): PlanRemoved[] } {
 	const seen = new Map<string, string>();
 	return {
 		scan() {
@@ -99,8 +133,13 @@ export function createPlanScanner(tasksDir: string): { scan(): Array<PlanSnapsho
 			for (const plan of listPlans(tasksDir)) {
 				present.add(plan.id);
 				// An atomic write (rename) gives a new inode even when the size and the clock's mtime do not move.
-				const stamp = `${plan.mtime}:${plan.size}:${plan.ino}`;
+				const stamp = stampOf(plan);
 				if (seen.get(plan.id) === stamp) continue;
+				if (plan.size > MAX_PLAN_BYTES) {
+					seen.set(plan.id, stamp);
+					out.push(tooLargeSnapshot(plan.id, plan.path, plan.mtime));
+					continue;
+				}
 				let text: string;
 				try {
 					text = readFileSync(plan.path, "utf8");
@@ -117,6 +156,11 @@ export function createPlanScanner(tasksDir: string): { scan(): Array<PlanSnapsho
 			}
 			return out;
 		},
+		forget() {
+			const out = [...seen.keys()].map((id): PlanRemoved => ({ id, removed: true }));
+			seen.clear();
+			return out;
+		},
 	};
 }
 
@@ -131,16 +175,24 @@ export class PlanRefused extends Error {}
 
 /**
  * Approve plan `id` in `tasksDir` as the page showed it (`fingerprint`): writes the receipt and a `## Log` line, atomically.
- * Refuses (PlanRefused) when the name is not a plan, the file cannot be read, the gate fails, the plan's fingerprint is not the one
- * shown (it changed since), or it is already approved as it is.
+ * Refuses (PlanRefused) when the name is not a plan listed in the folder as it is spelled (a case-insensitive filesystem would match
+ * another spelling), is a symlink or not a file, is too large for the page to have shown it, cannot be read, does not have the fingerprint
+ * shown (it changed since), fails the gate, is already approved as it is, or changed while this ran.
  */
-export function approvePlanFile(tasksDir: string, id: string, fingerprint: string, date: string): { path: string; fingerprint: string } {
+export function approvePlanFile(tasksDir: string, id: string, fingerprint: string, date: string, hooks: { afterRead?: () => void } = {}): { path: string; fingerprint: string } {
 	if (!isPlanName(id) || !isFingerprint(fingerprint)) throw new PlanRefused("not a plan in the tasks folder");
-	const path = join(tasksDir, id);
+	let listed = false;
+	try {
+		listed = readdirSync(tasksDir).includes(id);
+	} catch {
+		// no folder: not listed
+	}
+	const before = listed ? planFile(tasksDir, id) : undefined;
+	if (!before) throw new PlanRefused(`${id} is not a plan file in the tasks folder`);
+	if (before.size > MAX_PLAN_BYTES) throw new PlanRefused(`${id} is too large for the plan view to show: review it in an editor and approve it with /brigadev:ready`);
 	let text: string;
 	try {
-		if (!statSync(path).isFile()) throw new Error("not a file");
-		text = readFileSync(path, "utf8");
+		text = readFileSync(before.path, "utf8");
 	} catch {
 		throw new PlanRefused(`cannot read ${id}`);
 	}
@@ -148,6 +200,11 @@ export function approvePlanFile(tasksDir: string, id: string, fingerprint: strin
 	if (gate.fingerprint !== fingerprint) throw new PlanRefused(`${id} changed since the page showed it (now ${gate.fingerprint}): review this version, then approve it`);
 	if (!gate.ok) throw new PlanRefused(`${id} does not pass the ready gate: ${gate.checks.filter((check) => !check.ok).map((check) => check.name).join(", ")}`);
 	if (approvalState(text) === "current") throw new PlanRefused(`${id} is already approved as it is`);
-	writeFileAtomic(path, approvePlan(text, date, "web UI"));
-	return { path, fingerprint };
+	const approved = approvePlan(text, date, "web UI");
+	hooks.afterRead?.();
+	// Another process's edit since the read would be lost under the rename: refuse instead (the window left is the rename itself).
+	const now = planFile(tasksDir, id);
+	if (!now || stampOf(now) !== stampOf(before)) throw new PlanRefused(`${id} changed while it was being approved: review it again, then approve it`);
+	writeFileAtomic(before.path, approved);
+	return { path: before.path, fingerprint };
 }
