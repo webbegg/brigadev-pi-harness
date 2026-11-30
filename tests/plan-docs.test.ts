@@ -124,6 +124,23 @@ describe("listPlans and the scanner", () => {
 		assert.deepEqual(createPlanScanner(dir).scan(), []);
 	});
 
+	it("a tasks folder that is itself a symlink (docs kept elsewhere) works: listed, scanned, approved", () => {
+		const real = tasksDir({ "a.md": READY });
+		const linked = join(root, `linked-${++n}`);
+		symlinkSync(real, linked);
+		assert.deepEqual(listPlans(linked).map((p) => p.id), ["a.md"]);
+		assert.equal(createPlanScanner(linked).scan().length, 1);
+		approvePlanFile(linked, "a.md", planFingerprint(READY), "2026-11-30");
+		assert.equal(approvalState(readFileSync(join(real, "a.md"), "utf8")), "current");
+	});
+
+	it("a plan shown at its size and grown past the cap before Approve is refused", () => {
+		const dir = tasksDir({ "a.md": READY });
+		const grown = READY.replace("## Log", `${"x".repeat(MAX_PLAN_BYTES)}\n\n## Log`);
+		writeFileSync(join(dir, "a.md"), grown);
+		assert.throws(() => approvePlanFile(dir, "a.md", planFingerprint(grown), "2026-11-30"), /too large/);
+	});
+
 	it("forget() removes every plan it reported, for a view that leaves the folder", () => {
 		const dir = tasksDir({ "a.md": READY, "b.md": READY });
 		const scanner = createPlanScanner(dir);

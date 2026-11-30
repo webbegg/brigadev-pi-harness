@@ -5,7 +5,7 @@
 // receipt is written only when the plan still has that fingerprint and passes the gate (the same receipt `/brigadev:ready` writes).
 // Pi-free, so it can be tested without a session.
 
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { isFingerprint, isPlanName } from "./bus.ts";
@@ -117,6 +117,23 @@ export function listPlans(tasksDir: string): PlanFile[] {
 	return plans.sort((a, b) => b.mtime - a.mtime || a.id.localeCompare(b.id)).slice(0, MAX_PLANS);
 }
 
+/** The file's text, or undefined when it is over MAX_PLAN_BYTES: never more than that is read, even if it grew since its stat. Throws when it cannot be read. */
+function readPlanText(path: string): string | undefined {
+	const fd = openSync(path, "r");
+	try {
+		const buffer = Buffer.alloc(MAX_PLAN_BYTES + 1);
+		let length = 0;
+		while (length < buffer.length) {
+			const read = readSync(fd, buffer, length, buffer.length - length, null);
+			if (read === 0) break;
+			length += read;
+		}
+		return length > MAX_PLAN_BYTES ? undefined : buffer.toString("utf8", 0, length);
+	} finally {
+		closeSync(fd);
+	}
+}
+
 const stampOf = (plan: PlanFile) => `${plan.mtime}:${plan.size}:${plan.ino}`;
 
 /**
@@ -140,14 +157,14 @@ export function createPlanScanner(tasksDir: string): { scan(): Array<PlanSnapsho
 					out.push(tooLargeSnapshot(plan.id, plan.path, plan.mtime));
 					continue;
 				}
-				let text: string;
+				let text: string | undefined;
 				try {
-					text = readFileSync(plan.path, "utf8");
+					text = readPlanText(plan.path);
 				} catch {
 					continue;
 				}
 				seen.set(plan.id, stamp);
-				out.push(planSnapshot(plan.id, plan.path, text, plan.mtime));
+				out.push(text === undefined ? tooLargeSnapshot(plan.id, plan.path, plan.mtime) : planSnapshot(plan.id, plan.path, text, plan.mtime));
 			}
 			for (const id of [...seen.keys()]) {
 				if (present.has(id)) continue;
@@ -190,12 +207,13 @@ export function approvePlanFile(tasksDir: string, id: string, fingerprint: strin
 	const before = listed ? planFile(tasksDir, id) : undefined;
 	if (!before) throw new PlanRefused(`${id} is not a plan file in the tasks folder`);
 	if (before.size > MAX_PLAN_BYTES) throw new PlanRefused(`${id} is too large for the plan view to show: review it in an editor and approve it with /brigadev:ready`);
-	let text: string;
+	let text: string | undefined;
 	try {
-		text = readFileSync(before.path, "utf8");
+		text = readPlanText(before.path);
 	} catch {
 		throw new PlanRefused(`cannot read ${id}`);
 	}
+	if (text === undefined) throw new PlanRefused(`${id} is too large for the plan view to show: review it in an editor and approve it with /brigadev:ready`);
 	const gate = readyGate(text);
 	if (gate.fingerprint !== fingerprint) throw new PlanRefused(`${id} changed since the page showed it (now ${gate.fingerprint}): review this version, then approve it`);
 	if (!gate.ok) throw new PlanRefused(`${id} does not pass the ready gate: ${gate.checks.filter((check) => !check.ok).map((check) => check.name).join(", ")}`);
