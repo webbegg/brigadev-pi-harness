@@ -641,14 +641,10 @@ const LITERAL_WORD = /^[A-Za-z0-9._/-]+$/;
 /**
  * `git push [flags] [<remote> [<branch>]]` with harmless flags and literal words only, and the branch neither `main` nor `master`:
  * `{ remote, ref }` as written. Undefined for anything else (`--tags`, `--all`, `-o`, a refspec, several refs, `$R`).
- * With `commentWords` (the raw reading, which keeps comments as words), a word that begins with `#` ends the arguments: a
- * trailing `# why: …`. A quoted `#` (`'#x'`) is an argument git gets; the comment-blanked reading keeps it and finds no plain push,
- * so the two readings disagree and no grant covers the command.
  */
-function plainPush(rest: string[], commentWords = false): { remote?: string; ref?: string } | undefined {
+function plainPush(rest: string[]): { remote?: string; ref?: string } | undefined {
 	const words: string[] = [];
 	for (const a of rest) {
-		if (commentWords && a.startsWith("#")) break;
 		if (!LITERAL_WORD.test(a)) return undefined;
 		if (a.startsWith("--")) {
 			if (!PLAIN_PUSH_FLAGS.has(a)) return undefined;
@@ -665,14 +661,28 @@ function plainPush(rest: string[], commentWords = false): { remote?: string; ref
 /** `gh pr|issue` actions that may stand next to a plain push: they write to a PR or issue, or only read. Never an alias, an extension, `repo`, or `config`. */
 const GH_BESIDE_PUSH = new Set(["create", "comment", "review", "edit", "close", "reopen", "view", "list", "status", "checks", "diff"]);
 
-/** A segment that may stand next to a plain push: a comment, a PR or issue `gh` call, or the literal `git push` itself (no wrapper, no pipe into it). */
-function allowsPlainPush(argv: readonly string[], before: string, commentWords: boolean): boolean {
-	if (argv.length === 0 || argv[0].startsWith("#")) return true;
+/**
+ * The words before a comment. With `commentWords` (the raw reading, which keeps comments as words), a word that begins with `#`
+ * starts a trailing comment (`git push … # why: …`). A quoted `#` (`'#x'`) looks the same here but is a word bash passes on; the
+ * comment-blanked reading keeps it, so the two readings disagree and no grant covers the command. Without `commentWords` (the
+ * blanked reading, or a command with no comment) every word counts.
+ */
+function beforeComment(words: readonly string[], commentWords: boolean): string[] {
+	if (!commentWords) return [...words];
+	const end = words.findIndex((w) => w.startsWith("#"));
+	return end === -1 ? [...words] : words.slice(0, end);
+}
+
+/** A segment that may stand next to a plain push: a comment (raw reading only), a PR or issue `gh` call, or the literal `git push` itself (no wrapper, no pipe into it). */
+function allowsPlainPush(rawArgv: readonly string[], before: string, commentWords: boolean): boolean {
+	const argv = beforeComment(rawArgv, commentWords);
+	// Outside the raw reading a `#` word is not a comment: it is a command bash runs (`'#'/../x`), so only the raw reading empties it.
+	if (argv.length === 0) return true;
 	if (argv[0] === "gh") {
 		const { group, action = "" } = ghGroupAction(argv.slice(1));
 		return (group === "pr" || group === "issue") && GH_BESIDE_PUSH.has(action);
 	}
-	return argv[0] === "git" && argv[1] === "push" && before !== "|" && plainPush(argv.slice(2), commentWords) !== undefined;
+	return argv[0] === "git" && argv[1] === "push" && before !== "|" && plainPush(argv.slice(2)) !== undefined;
 }
 
 function classifyGit(args: string[], commentWords = false): CommandMatch | undefined {
@@ -727,10 +737,12 @@ function classifyGit(args: string[], commentWords = false): CommandMatch | undef
 		case "worktree":
 			return rest[0] === "remove" && hasAny(rest, "-f", "--force") ? destructive("worktree force-remove") : undefined;
 		case "push": {
-			const forced = hasAny(rest, "--force", "--force-with-lease", "--mirror", "--delete", "--prune") || hasShortFlag(rest, "f") || hasShortFlag(rest, "d");
-			const forcedRefspec = rest.some((a) => !a.startsWith("-") && (a.startsWith("+") || a.startsWith(":")));
+			// A trailing comment's words (`# why: skip -f`) are not flags; the blanked reading still sees every real argument.
+			const words = beforeComment(rest, commentWords);
+			const forced = hasAny(words, "--force", "--force-with-lease", "--mirror", "--delete", "--prune") || hasShortFlag(words, "f") || hasShortFlag(words, "d");
+			const forcedRefspec = words.some((a) => !a.startsWith("-") && (a.startsWith("+") || a.startsWith(":")));
 			if (forced || forcedRefspec) return destructive("push rewrites or deletes remote refs");
-			const push = plainPush(rest, commentWords);
+			const push = plainPush(words);
 			return { kind: COMMAND_KIND.DELIVERY, reason: "git push", alwaysConfirm: true, ...(push ? { push } : {}) };
 		}
 		case "subtree":

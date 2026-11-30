@@ -669,6 +669,23 @@ describe("git push: force and delete in combined short flags, and a plain push (
 		assert.deepEqual(pushes("git push # why: it's ready"), [{}]);
 		assert.deepEqual(pushes("git push -u origin feat/x # why: share the branch"), [{ remote: "origin", ref: "feat/x" }]);
 		assert.deepEqual(pushes("git push -u origin feat/x # why: #96, all 1856 pass\ngh pr create --fill"), [{ remote: "origin", ref: "feat/x" }]);
+		assert.deepEqual(pushes("git push -u origin feat/x\t# why: a tab before it"), [{ remote: "origin", ref: "feat/x" }]);
+		// The comment's words are not flags either: no force push read into `-f` or `+1`.
+		assert.deepEqual(kinds("git push origin feat/x # why: skip -f, +1"), [COMMAND_KIND.DELIVERY]);
+		assert.deepEqual(pushes("git push origin feat/x # why: skip -f, +1"), [{ remote: "origin", ref: "feat/x" }]);
+		assert.deepEqual(kinds("git push --force origin feat/x # why: x"), [COMMAND_KIND.DESTRUCTIVE]);
+	});
+
+	it("a quoted or escaped `#` in command position is a program bash runs, not a comment: no plain push beside it", () => {
+		const pushes = (command: string) => classifyCommand(command).filter((m) => m.reason === "git push").map((m) => m.push);
+		for (const command of [
+			"\\#/../../../../usr/bin/env GIT_SSH_COMMAND=evil git push origin feat/x",
+			"git push origin feat/x; '#'/../../../../usr/bin/python3 -c pwn",
+			"'#'x; git push origin feat/x",
+			"'#'x; git push origin feat/x # why: x",
+		]) {
+			assert.ok(pushes(command).includes(undefined), command);
+		}
 	});
 
 	it("a plain and a not-plain reading of the same push are both kept", () => {
