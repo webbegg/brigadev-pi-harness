@@ -127,6 +127,14 @@ The page is a board with one column per loop step: Explore, Decide, Implement, C
 - Guard confirmations and `ask_user_choice` questions wait in **Needs you** and can be answered there.
 - Clicking a card opens a side panel: a subagent's output, recent tool calls, and full task; a check's counts; the conversation. The message box stays usable while the panel is open.
 
+**Plans** (header button, shown when the repo docs `tasks/` has feature documents) is where you review a plan before it runs unattended:
+
+- Each plan shows its ready gate (`ready`, or `not ready · N checks`) and its approval (`not approved`, `approved <date>`, or `changed since approved`). The count on the button is the plans that are ready and waiting for you.
+- A plan opens rendered. Each spec and ticket has a **Comment** button that starts a message in the box below with `[plan <path> · S3] `: ask a question or ask for a change, and the agent edits the plan and logs why in `## Log`. The view follows the file: it updates after each tool call and every 2 s.
+- **Approve** (enabled when the gate passes) asks once, then sends the plan's file name and the fingerprint the page shows. Pi writes the same `Approved:` receipt as `/brigadev:ready`, only if the plan still has that fingerprint and passes the gate; otherwise the page says why (for example, it changed since you read it). The `## Log` line says `(web UI)`, and the terminal is told.
+- An approved plan offers **Build here** (asks the agent to build it in this session) and the `brigadev-runner start <doc>` command with a copy button.
+- The runner's board has no plan view: approve in Pi.
+
 The extensions publish their state as snapshots on the brigadev bus, which is typed `brigadev:*` channels on `pi.events` ([lib/bus.ts](lib/bus.ts)):
 
 - the loop phase, inferred from tool activity and labeled as inferred;

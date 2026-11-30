@@ -5,10 +5,15 @@
 ### Added
 
 - Plan approval for unattended builds (plan-first workflow, PR 1). `/brigadev:ready [feature-doc]` shows a plan's ready gate (the runner's ticket rules, plus: every ticket's `S#` is under `## Specs`, every spec has a `Check:` and a ticket) and, after one confirm, writes `Approved: sha256:<16 hex> (<date>)` into the header: a receipt for that exact version (header, specs, and ticket plan fields; ticket statuses and the Log are not part of it). The guard blocks the agent from writing that line: a `write` or `edit` (parent or subagent) whose resulting file sets or changes a receipt, in any file, and a bash command that writes into the repo docs `tasks/` folder or writes while naming `Approved:` (textual, best effort, like the evidence rule). The "Plan first" workflows and `odd-tracking.md` end the plan with this step.
+- Plan view in the web UI (plan-first workflow, PR 2). `/brigadev:web` has a **Plans** panel listing the feature documents in the repo docs `tasks/` with their ready gate and approval. A plan opens rendered, with a **Comment** button on each spec and ticket that starts a message to the agent naming the plan and the line. **Approve** writes the same receipt as `/brigadev:ready`, decided by Pi's code for the exact fingerprint the page showed (refused when the plan changed, fails the gate, or is already approved). An approved plan offers **Build here** and the runner command.
 
 ### Changed
 
 - `brigadev-runner start` refuses a plan that fails the ready gate or has no current approval (exit 1, naming `/brigadev:ready`). A loop started on an approved plan pauses (`plan changed since its approval`) when the plan is edited or the approval removed, and continues after a new approval and `resume`. Docs that ran before need `/brigadev:ready` once.
+
+### Fixed
+
+- Web UI: the status strip showed `null` next to `Idle`.
 
 ## [0.29.4] - 2026-11-30
 

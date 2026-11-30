@@ -34,7 +34,7 @@ Objective: <one line>. Branch: `<branch>`. Delivery: <strategy>. Tests: `<runner
 
 ## Ready and approval
 
-A plan the unattended runner may build passes the ready gate: every `done:` a backticked command, every ticket's `S#` under `## Specs`, every spec with a `Check:` and a ticket. When the plan is complete, stop and tell the user to approve it with `/brigadev:ready <doc>` (it shows the gate), then run it with `brigadev-runner start <doc>` from a linked worktree, or say "go" to build it here. Only that command writes the header's `Approved:` line; never write or edit it. Any later change to the header, Specs, or Tasks needs a new approval.
+A plan the unattended runner may build passes the ready gate: every `done:` a backticked command, every ticket's `S#` under `## Specs`, every spec with a `Check:` and a ticket. When the plan is complete, stop and tell the user to approve it with `/brigadev:ready <doc>` (it shows the gate) or Approve in the `/brigadev:web` Plans panel, then run it with `brigadev-runner start <doc>` from a linked worktree, or say "go" to build it here. Only the user's approval writes the header's `Approved:` line; never write or edit it. A message starting `[plan <path> · S3]` comes from that panel: it is about that line of that plan. Any later change to the header, Specs, or Tasks needs a new approval.
 
 ## Resume
 
