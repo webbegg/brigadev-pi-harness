@@ -708,3 +708,38 @@ describe("git push: force and delete in combined short flags, and a plain push (
 		);
 	});
 });
+
+describe("command substitution: what a backtick or a double-quoted `$(…)` runs is classified (#104)", () => {
+	const pushes = (command: string) => classifyCommand(command).filter((m) => m.reason === "git push").map((m) => m.push);
+
+	it("classifies the command in backticks like `$(…)`, catastrophic deletes included", () => {
+		assert.ok(hardDenied("echo `rm -rf ~`"));
+		assert.ok(hardDenied("echo $(rm -rf ~)"));
+		assert.deepEqual(kinds("`git push --force origin main`"), [COMMAND_KIND.DESTRUCTIVE]);
+		assert.deepEqual(kinds("x=`git reset --hard`"), [COMMAND_KIND.DESTRUCTIVE]);
+		assert.deepEqual(kinds("ls `npm publish`"), [COMMAND_KIND.PUBLISH]);
+		assert.deepEqual(kinds("echo `echo \\`rm -rf build\\``"), [COMMAND_KIND.DESTRUCTIVE]);
+	});
+
+	it("classifies substitutions inside double quotes, which bash still runs", () => {
+		assert.ok(hardDenied('echo "$(rm -rf ~)"'));
+		assert.ok(hardDenied('echo "`rm -rf ~`"'));
+		assert.ok(hardDenied('echo "a $(echo "$(rm -rf ~)") b"'));
+		assert.deepEqual(kinds('git commit -m "$(git push --force)"'), [COMMAND_KIND.DELIVERY, COMMAND_KIND.DESTRUCTIVE]);
+	});
+
+	it("a push in a substitution, or beside one, is never plain", () => {
+		assert.deepEqual(pushes("`git push origin feat/x`"), [undefined]);
+		assert.deepEqual(pushes('echo "$(git push origin feat/x)"'), [undefined]);
+		assert.deepEqual(pushes("git push origin feat/x && echo `date`"), [undefined]);
+		assert.deepEqual(pushes('git push origin feat/x && echo "$(date)"'), [undefined]);
+	});
+
+	it("leaves single-quoted, escaped, and commented backticks alone", () => {
+		for (const command of ["echo '`rm -rf ~`'", "echo '$(rm -rf ~)'", "echo \\`rm -rf ~\\`", 'echo "\\`rm -rf ~\\`"', "ls # `rm -rf ~`", "echo `date` \"`whoami`\""]) {
+			assert.deepEqual(kinds(command), [], command);
+		}
+		// Backticks in a `# why:` comment are prose: the push stays plain.
+		assert.deepEqual(pushes("git push -u origin feat/x # why: `npm test` passes"), [{ remote: "origin", ref: "feat/x" }]);
+	});
+});

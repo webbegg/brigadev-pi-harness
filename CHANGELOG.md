@@ -6,6 +6,7 @@
 
 - A push with its `# why:` on the same line (`git push -u origin feat/x # why: share it`) asked every time, even with a session grant: the comment's words were read as push arguments. The comment now ends the arguments, and the grant covers it; its words no longer read as flags either (`# why: skip -f` was taken for a force push). A quoted or escaped `#` is still an argument, so such a push still asks. A trailing comment with a shell operator (`;`, `|`, `(`, …) may still ask; put that why on its own line (#96).
 - A command whose name begins with a quoted or escaped `#` (`'#'x`, `\#/../x`) was read as a comment beside a plain push, so a session push grant could cover it. bash runs it as a program; such a command now gets no grant.
+- The guard never looked inside a backtick substitution or a `$(…)` in double quotes, so the command there ran without asking: `` echo `rm -rf ~` `` and `echo "$(rm -rf ~)"` went through, while `echo $(rm -rf ~)` was blocked. What they run is now classified like any other command, catastrophic deletes blocked, and a push in one or beside one gets no session grant. Backticks in single quotes, escaped, or in a comment (``# why: `npm test` passes``) are still text (#104).
 
 ### Changed
 

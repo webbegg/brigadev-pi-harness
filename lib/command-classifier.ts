@@ -191,6 +191,54 @@ function substitutionEnd(text: string, from: number): number {
 	return -1;
 }
 
+/**
+ * The commands bash runs from substitutions `tokenize` does not split out (#104): a backtick region, bare or in double quotes,
+ * and a `$(…)` in double quotes. An unquoted `$(…)` is left to `tokenize`, which splits at its parentheses; what it holds is
+ * still scanned, so a backtick or quoted substitution inside it is found. Single quotes, `$'…'`, escapes, and comments hide
+ * them. Inside backticks, `\` before `` ` ``, `$`, `\` (and `"` in double quotes) is the escaped character. Unclosed: to the end.
+ */
+function hiddenSubstitutions(text: string): string[] {
+	const found: string[] = [];
+	let dquote = false;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		if (ch === "\\") {
+			i++;
+			continue;
+		}
+		if (ch === "`") {
+			const escapable = dquote ? "`$\\\"" : "`$\\";
+			let inner = "";
+			let j = i + 1;
+			for (; j < text.length && text[j] !== "`"; j++) {
+				if (text[j] === "\\" && j + 1 < text.length && escapable.includes(text[j + 1])) j++;
+				else if (text[j] === "\\" && j + 1 < text.length) inner += text[j++];
+				inner += text[j];
+			}
+			found.push(inner);
+			i = j;
+			continue;
+		}
+		if (dquote) {
+			if (ch === '"') dquote = false;
+			else if (ch === "$" && text[i + 1] === "(" && text[i + 2] !== "(") {
+				const end = substitutionEnd(text, i + 2);
+				const stop = end === -1 ? text.length : end - 1;
+				found.push(text.slice(i + 2, stop));
+				i = stop;
+			}
+			continue;
+		}
+		if (ch === '"') dquote = true;
+		else if (ch === "'" || (ch === "$" && text[i + 1] === "'")) i = opaqueEnd(text, i) - 1;
+		else if (ch === "#" && (i === 0 || WORD_END.has(text[i - 1]))) {
+			const eol = text.indexOf("\n", i);
+			i = eol === -1 ? text.length : eol - 1;
+		}
+	}
+	return found;
+}
+
 /** Blanks a conditional's text (newlines kept), leaving its `$( )` substitutions, which run as commands. */
 function blankAroundSubstitutions(region: string): string {
 	let out = "";
@@ -1061,6 +1109,13 @@ function classifyText(command: string, commentWords: boolean): CommandMatch[] {
 		matches.push(...found);
 		moved ||= changesCommitTarget(segment.argv);
 		pushOnly &&= allowsPlainPush(segment.argv, segment.before, commentWords);
+	}
+	// What a backtick or a quoted `$(…)` runs is a command too (#104). Its order against a move is unknown, and a push in it or beside it is not plain.
+	for (const inner of hiddenSubstitutions(text)) {
+		pushOnly = false;
+		const found = classifyCommand(inner);
+		for (const match of found) markElsewhere(match);
+		matches.push(...found);
 	}
 	// Any other command beside it (a `git config`, an assignment, a wrapper, a nested shell) could change where a push lands.
 	if (!pushOnly) for (const match of matches) delete match.push;
