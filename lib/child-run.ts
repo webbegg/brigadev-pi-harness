@@ -135,12 +135,32 @@ export interface ProcessSignallerOptions {
 export interface ProcessSignaller {
 	/** The process has a group of its own to signal. */
 	hasGroup(): boolean;
-	/** The descendants now, from `shared` (a listing a tracker pass already took) or a fresh one; undefined without a group or when listing fails. */
+	/**
+	 * The descendants now, from `shared` (a listing a tracker pass already took) or a fresh one, taken once more when it fails (`ps` gives up
+	 * under load, #90); undefined without a group or when both fail.
+	 */
 	descendants(shared?: readonly ProcessEntry[]): DescendantTargets | undefined;
 	/** `signal` to the group (to the process alone when there is no group or the group signal throws), then SIGKILL to `descendants`. */
 	signal(signal: NodeJS.Signals, descendants?: DescendantTargets): void;
 	/** SIGKILL to each descendant group (the process's own group too unless `ownGroupDone`); a group that cannot be signalled falls back to its pids. */
 	killDescendants(targets: DescendantTargets | undefined, ownGroupDone: boolean): void;
+	/**
+	 * For a stopped process that is settling (#90, #98): a descendant listed in the process's own group may have called setpgrp after the listing,
+	 * and then sits in a group of its own that neither the group SIGTERM nor the drain's group kill reaches. Each pid `targets` listed in the own
+	 * group is looked up again, and each that left it gets SIGKILL (its new group, when it leads one, so what it started there goes too). One still
+	 * in the own group is left alone: it keeps the time it has to handle SIGTERM, and the own group is not signalled. A listing that fails cannot
+	 * tell who moved: then every listed pid gets SIGKILL, since one left running would never be stopped. Never the parent's group.
+	 */
+	killMovedOut(targets: DescendantTargets | undefined): void;
+}
+
+/** One process listing, taken once more when the first fails (`ps` gives up under load, #90); throws when both fail. */
+export function listProcessesRetried(listProcesses: () => ProcessEntry[]): ProcessEntry[] {
+	try {
+		return listProcesses();
+	} catch {
+		return listProcesses();
+	}
 }
 
 export function createProcessSignaller(options: ProcessSignallerOptions): ProcessSignaller {
@@ -170,9 +190,33 @@ export function createProcessSignaller(options: ProcessSignallerOptions): Proces
 		descendants(shared) {
 			if (!hasGroup()) return undefined;
 			try {
-				return descendantTargets(options.pid()!, shared ?? listProcesses(), selfPid);
+				return descendantTargets(options.pid()!, shared ?? listProcessesRetried(listProcesses), selfPid);
 			} catch {
 				return undefined;
+			}
+		},
+		killMovedOut(targets) {
+			if (!hasGroup() || !targets) return;
+			const own = options.pid()!;
+			const listed = targets.groups.filter(({ pgid }) => pgid === own).flatMap(({ pids }) => pids);
+			if (listed.length === 0) return;
+			let now: Map<number, ProcessEntry> | undefined;
+			try {
+				now = new Map(listProcesses().map((entry) => [entry.pid, entry]));
+			} catch {
+				now = undefined;
+			}
+			const selfGroup = now?.get(selfPid)?.pgid;
+			for (const pid of listed) {
+				const entry = now?.get(pid);
+				if (now && (!entry || entry.pgid === own || !(entry.pgid > 1) || entry.pgid === selfGroup)) continue;
+				if (entry && entry.pgid === entry.pid) {
+					try {
+						killGroup(pid, "SIGKILL");
+					} catch {
+						one(pid);
+					}
+				} else one(pid);
 			}
 		},
 		signal(signal, descendants) {
@@ -231,8 +275,9 @@ export interface ChildTracker {
 }
 
 /**
- * `listProcesses` (default `ps`) is read once per forced pass and shared by every child of the pass, so N children cost
- * one listing (at most its 2 s bound), not N. A failed listing is an empty one: each child's own group is still killed.
+ * `listProcesses` (default `ps`) is read once per pass and shared by every child of the pass, so N children cost one listing
+ * (at most twice its 2 s bound: a failed one is taken once more), not N. A listing that fails twice is an empty one: each
+ * child's own group is still signalled.
  */
 export function createChildTracker(options: { listProcesses?: () => ProcessEntry[] } = {}): ChildTracker {
 	const listProcesses = options.listProcesses ?? listProcessesWithPs;
@@ -240,13 +285,15 @@ export function createChildTracker(options: { listProcesses?: () => ProcessEntry
 	const waiters = new Set<() => void>();
 	const listOnce = (): ProcessEntry[] => {
 		try {
-			return listProcesses();
+			return listProcessesRetried(listProcesses);
 		} catch {
 			return [];
 		}
 	};
+	// SIGTERM passes list too (#98): a child that dies on SIGTERM takes its parent links with it, so what it started in a group
+	// of its own can only be found now.
 	const killAll = (signal: NodeJS.Signals) => {
-		const processes = signal === "SIGKILL" && live.size > 0 ? listOnce() : undefined;
+		const processes = live.size > 0 ? listOnce() : undefined;
 		for (const kill of [...live]) {
 			try {
 				kill(signal, processes);
@@ -462,14 +509,23 @@ export async function runChild(options: RunOptions, deps: ChildRunDeps): Promise
 			// Own process group (not on win32, where groups do not apply): a signal to the group reaches grandchildren too.
 			const proc = spawn(invocation.command, invocation.args, { cwd, env: launch.env, shell: false, stdio: launch.stdio, detached: platform !== "win32" });
 			const signaller = createProcessSignaller({ pid: () => proc.pid, killSelf: (signal) => void proc.kill(signal), killGroup, killPid, listProcesses, selfPid, platform });
-			// A command the child's bash tool runs has a process group of its own, so the child's group kill misses it.
-			// SIGKILL is the forced path (grace over, shutdown survivors, exit guard): it takes the descendants' groups too,
-			// listed while the child is alive (`processes` is the listing a tracker pass already took for every child).
-			// SIGTERM stays graceful so the child can clean up its own tool processes.
-			const signalChild = (signal: NodeJS.Signals, processes?: readonly ProcessEntry[]) => signaller.signal(signal, signal === "SIGKILL" ? signaller.descendants(processes) : undefined);
+			let exited = false;
+			// A command the child's bash tool runs has a process group of its own, so the child's group kill misses it, and once the
+			// child dies the parent links are gone. So every signal while the child lives lists the descendants and remembers them
+			// (`processes` is the listing a tracker pass already took for every child). SIGKILL (grace over, shutdown survivors,
+			// exit guard) takes their groups too; SIGTERM signals the child's group only, so it can clean up its own tool
+			// processes, and what is left of them gets SIGKILL when the child exits (#98: before, nothing listed them on SIGTERM).
+			let stopRequested = false;
+			let descendants: DescendantTargets | undefined;
+			const signalChild = (signal: NodeJS.Signals, processes?: readonly ProcessEntry[]) => {
+				if (!exited) {
+					stopRequested = true;
+					descendants = mergeDescendantTargets(descendants, signaller.descendants(processes));
+				}
+				signaller.signal(signal, signal === "SIGKILL" ? descendants : undefined);
+			};
 			const release = tracker.add(signalChild);
 			let buffer = "";
-			let exited = false;
 			// Set once the run settled: later output or events change nothing.
 			let done = false;
 			let closeTimer: unknown;
@@ -576,6 +632,8 @@ export async function runChild(options: RunOptions, deps: ChildRunDeps): Promise
 					result.messages.length = finished.messages;
 					Object.assign(result, { stopReason: finished.stopReason, errorMessage: finished.errorMessage });
 				}
+				// A stopped child settles with nothing it started still running, once it is no longer tracked (#98).
+				if (stopRequested) signaller.killMovedOut(descendants);
 				release();
 				resolveExit(stalled ? 1 : ours ? 0 : (code ?? 0));
 			};
@@ -585,6 +643,9 @@ export async function runChild(options: RunOptions, deps: ChildRunDeps): Promise
 			proc.on("exit", (code: number | null) => {
 				if (done) return;
 				exited = true;
+				// A stop was requested and the child is gone: the descendants that sit in groups of their own would outlive it (#98).
+				// (Its own group is left to the drain below, so what shares it keeps the time it had to handle SIGTERM.)
+				if (stopRequested) signaller.killDescendants(descendants, true);
 				closeTimer ??= setTimer(() => {
 					// Whatever still holds the pipes belongs to this child's group: end it, then settle without `close`. The child is
 					// gone, so its descendants were reparented (a walk would find none) and its pid may already belong to someone else:
