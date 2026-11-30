@@ -888,8 +888,9 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 				if (head && (await live(contains(deps, cwd, head, state.target)))) return go(runtime, context, at("check", carry));
 				const base = await live(readBase(deps, cwd, runtime.signal));
 				if ("error" in base) return stop(runtime, context, carry, `cannot read the base branch before the sync: ${base.error}`, again);
-				// Not "false" only: a pruned target is a commit git cannot find, which is just as gone.
-				if ((await live(contains(deps, cwd, base.sha, state.target))) !== true) {
+				// Not "false" only: a pruned target is a commit git cannot find, which is just as gone. A target that is the base itself is merged: a git that fails
+				// on every call then stops at the merge below instead of retargeting forever.
+				if (base.sha !== state.target && (await live(contains(deps, cwd, base.sha, state.target))) !== true) {
 					logLine(task.input.docPath, dateOf(runtime), `origin/${base.branch} no longer has ${short(state.target)} (force-pushed?); syncing with ${short(base.sha)}`);
 					return go(runtime, context, { phase: "sync", target: base.sha, ...carry });
 				}

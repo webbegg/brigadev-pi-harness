@@ -674,6 +674,26 @@ describe("the merge gate (A5)", () => {
 		assert.ok(logLines().some((line) => line.includes(`origin/main no longer has ${moved.slice(0, 7)} (force-pushed?); syncing with ${now.slice(0, 7)}`)), logLines().join("\n"));
 	});
 
+	it("S17 (#91): a base fetch that fails during a resumed sync stops for you, and resume tries the sync again", async () => {
+		let gate = false;
+		const offline = failingFetch("fatal: unable to access 'https://example.invalid/': Could not resolve host", () => gate);
+		const { id } = await begin({}, "app.js", offline.deps);
+		await atMerge(id);
+		pushMain("app.js", "conflicting line from main\n");
+		assert.equal((await mergeLoop(runner!, ws.docPath)).result, "delivered");
+		await atStop(id);
+
+		gate = true;
+		assert.equal((await resumeLoop(runner!, ws.docPath)).result, "delivered");
+		const offlineStop = await driveTo(id, (pr) => pr.asleep && (pr.resumeKey === "resume-2" || pr.mergeKey === "merge-2"));
+		assert.match(offlineStop.reason ?? "", /^cannot read the base branch before the sync: git fetch origin main failed: fatal: unable to access/);
+
+		gate = false;
+		assert.equal((await resumeLoop(runner!, ws.docPath)).result, "delivered");
+		const conflict = await driveTo(id, (pr) => pr.asleep && (pr.resumeKey === "resume-3" || pr.mergeKey === "merge-2"));
+		assert.match(conflict.reason ?? "", /^base moved and the merge conflicts: app\.js/, "back in the sync, which conflicts again");
+	});
+
 	it("an approval that does not come in 24 h stops with `merge approval expired`; resume asks again with a new key", async () => {
 		const { id } = await begin({});
 		await atMerge(id);

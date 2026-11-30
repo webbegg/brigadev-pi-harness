@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- A runner PR loop stopped on a base-sync conflict could not get past it if the base was force-pushed (or the saved commit pruned) meanwhile: every `resume` merged the same saved commit again, conflicting again or merging commits the base had dropped (#91). The sync now fetches the base before merging; a target the base no longer has is logged (`origin/<base> no longer has <sha> (force-pushed?); syncing with <new sha>`) and the sync starts over with the base as it is now.
+- A runner PR loop stopped on a base-sync conflict could not get past it if the base was force-pushed (or the saved commit pruned) meanwhile: every `resume` tried to merge the same saved commit again: it conflicted again, or brought in commits the base had dropped (#91). The sync now fetches the base before merging; a target the base no longer has is logged (`origin/<base> no longer has <sha> (force-pushed?); syncing with <new sha>`) and the sync starts over with the base as it is now. Dropped commits the branch already merged stay in it: the runner never rewrites history. A fetch that fails there stops for you, and `resume` tries the sync again.
 
 ## [0.29.2] - 2026-11-30
 
