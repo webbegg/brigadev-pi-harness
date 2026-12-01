@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.30.1] - 2026-12-01
+
 ### Changed
 
 - Tests: the runner PR loop's recovery and reporting paths (#92). A failed `git merge --abort` stops mid-merge and `resume` goes back to the sync; closing during the pause between base fetch tries starts no further fetch; no base warning when the base moved to a commit the branch already has; the `cannot check the base it merged onto` line for a git error and for an undecidable `contains`. The fake PR now makes a real merge commit by default, so a stray `cannot check` in older merge tests fails them; on a git older than 2.38 (no `git merge-tree --write-tree`) the tests that need one are skipped with that reason.
