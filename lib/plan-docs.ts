@@ -11,8 +11,9 @@ import { join, sep } from "node:path";
 import { isFingerprint, isPlanName } from "./bus.ts";
 import { MAX_PLAN_BYTES, readPlanText } from "./plan-file.ts";
 import { type ApprovalState, approvalOf, approvalState, approvePlan, type GateCheck, readyGate, type ReviewState, reviewOf, reviewState, type Severity } from "./plan-gate.ts";
+import { planCard } from "./plan-card.ts";
 import { type PlanFinding, reviewFindings } from "./plan-review.ts";
-import { writeFileAtomic } from "./ticket-list.ts";
+import { parseTicketList, writeFileAtomic } from "./ticket-list.ts";
 
 /** Newest plans kept in the view. */
 export const MAX_PLANS = 50;
@@ -36,6 +37,20 @@ export interface PlanSnapshot {
 	/** The plan review receipt (S8) and, when it is of this version, its findings. */
 	review: { state: ReviewState; fingerprint?: string; date?: string; counts?: Record<Severity, number> };
 	findings: PlanFinding[];
+	/** Listed by default (one-gesture S5): open tickets, or not approved and changed in the last ACTIVE_DAYS; the rest is finished history. */
+	active: boolean;
+	/** The approval card's text (lib/plan-card.ts) when the gate passes. */
+	card?: string;
+}
+
+/** How long a plan with no open ticket and no current approval stays listed by default. */
+export const ACTIVE_DAYS = 14;
+const OPEN_STATUSES = new Set(["pending", "in_progress", "blocked"]);
+
+/** Whether the Plans panel lists the plan by default (one-gesture S5). */
+export function isActivePlan(text: string, mtime: number, now: number = Date.now()): boolean {
+	if (parseTicketList(text.replace(/\r\n/g, "\n")).tickets.some((t) => t.status === undefined || OPEN_STATUSES.has(t.status))) return true;
+	return approvalState(text) !== "current" && now - mtime <= ACTIVE_DAYS * 24 * 3600 * 1000;
 }
 
 /** The view's event for a plan that is gone from `tasks/`. */
@@ -49,7 +64,7 @@ export function displayPath(path: string, home: string = homedir()): string {
 	return home && (path === home || path.startsWith(home + sep)) ? `~${path.slice(home.length)}` : path;
 }
 
-export function planSnapshot(id: string, path: string, text: string, mtime: number): PlanSnapshot {
+export function planSnapshot(id: string, path: string, text: string, mtime: number, now: number = Date.now()): PlanSnapshot {
 	if (Buffer.byteLength(text, "utf8") > MAX_PLAN_BYTES) return tooLargeSnapshot(id, path, mtime);
 	const gate = readyGate(text);
 	const approval = approvalOf(text);
@@ -67,6 +82,8 @@ export function planSnapshot(id: string, path: string, text: string, mtime: numb
 		approval: { state: approvalState(text), ...(approval ? { fingerprint: approval.fingerprint, date: approval.date } : {}) },
 		review: { state: reviewState(text), ...(review ?? {}) },
 		findings: reviewFindings(text),
+		active: isActivePlan(text, mtime, now),
+		...(gate.ok ? { card: planCard(text, displayPath(path)) } : {}),
 	};
 }
 
@@ -87,6 +104,8 @@ function tooLargeSnapshot(id: string, path: string, mtime: number): PlanSnapshot
 		approval: { state: "missing" },
 		review: { state: "missing" },
 		findings: [],
+		// Unread, so its tickets are unknown: listed, so it is not hidden.
+		active: true,
 	};
 }
 
