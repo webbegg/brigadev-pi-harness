@@ -16,6 +16,21 @@
 ### Fixed
 
 - Web UI: the status strip showed `null` next to `Idle`.
+- The guard took text it should run for a heredoc body, so the lines after it were never classified (#113): a quoted or escaped `<<X` (`echo '<<X'`), a here-string (`<<<X`), a shift in arithmetic (`$[1<<y]`), a body read from a newline inside quotes, a `<<-` body past its tab-indented end, a body past a delimiter line that ends in `\` (bash joins it with the next line), a `<<X` in a comment after a body holding a quote (`it's`) or after a quoted substitution holding one (`"$(echo '"')"`), and, under macOS `/bin/bash` 3.2, a body in a `$(…)` that holds a `)` (bash 3.2 ends the substitution there) all hid the commands that followed, `rm -rf ~` included. A body is now blanked only where bash surely reads one; and what an unquoted body expands (`$(…)`, backticks) is classified, since bash runs it.
+- A `"` inside a double-quoted `$(…)` or backtick (`echo "$(echo '"')"`) closed the quote early for the guard, so the lines after it were read as one quoted word and never classified. Quoted substitutions now nest their own quotes, as in bash.
+
+## [0.29.5] - 2026-12-01
+
+### Fixed
+
+- A push with its `# why:` on the same line (`git push -u origin feat/x # why: share it`) asked every time, even with a session grant: the comment's words were read as push arguments. The comment now ends the arguments, and the grant covers it; its words no longer read as flags either (`# why: skip -f` was taken for a force push). A quoted or escaped `#` is still an argument, so such a push still asks. A trailing comment with a shell operator (`;`, `|`, `(`, …) may still ask; put that why on its own line (#96).
+- A command whose name begins with a quoted or escaped `#` (`'#'x`, `\#/../x`) was read as a comment beside a plain push, so a session push grant could cover it. bash runs it as a program; such a command now gets no grant.
+- The guard never looked inside a backtick substitution or a `$(…)` in double quotes, so the command there ran without asking: `` echo `rm -rf ~` `` and `echo "$(rm -rf ~)"` went through, while `echo $(rm -rf ~)` was blocked. What they run is now classified like any other command, catastrophic deletes blocked, and a push in one or beside one gets no session grant. Backticks in single quotes, escaped, or in a comment (``# why: `npm test` passes``) are still text (#104).
+- The guard read `$'…'` words wrongly: it dropped each backslash, so `git push origin $'\x2bHEAD\x3amain'` looked like a plain push of a branch named `x2bHEADx3amain` while bash ran `git push origin +HEAD:main`, a force push to main a session push grant could cover. `$'…'` is now decoded as bash does (`\n`, octal, `\x`, `\u`, `\U`, `\c`; an unknown escape keeps its backslash; a NUL ends it, except a `\u` one, which macOS bash 3.2 keeps as text), so the force and refspec checks see what git gets (#105).
+
+### Changed
+
+- `docs/safety.md` describes "Yes, and don't ask again this session": what it covers, what ends it, and what a push grant does not cover (what the hooks call, `~/.ssh/config`, a trailing `# why:` that holds a shell operator) (#96).
 
 ## [0.29.4] - 2026-11-30
 
