@@ -12,7 +12,7 @@
 
 ### Changed
 
-- `brigadev-runner start` refuses a plan that fails the ready gate or has no current approval (exit 1, naming `/brigadev:ready`). A loop started on an approved plan pauses (`plan changed since its approval`) when the plan is edited or the approval removed, and continues after a new approval and `resume`. Docs that ran before need a plan review and `/brigadev:ready` once. The ready gate also refuses an `(open)` decision and an implementation ticket that does not come after its spec's acceptance ticket.
+- `brigadev-runner start` refuses a plan that fails the ready gate or has no current approval (exit 1, naming `/brigadev:ready`). A loop started on an approved plan pauses (`plan changed since its approval`) when the plan is edited or the approval removed, and continues after a new approval and `resume`. Docs that ran before need a plan review and `/brigadev:ready` once. The ready gate also refuses an `(open)` decision, a `[D#]` a spec names (`- S2 [D1]:`) with no `## Decisions` line (such plans passed before), and an implementation ticket that does not come after its spec's acceptance ticket.
 
 ### Fixed
 

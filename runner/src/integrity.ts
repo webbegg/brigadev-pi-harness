@@ -9,7 +9,7 @@
 // fs. The remote's refs are read with the runner's real environment, so they are skipped when the config changed (a changed config could point `ls-remote`
 // at a program of the agent's): the config change is reported on its own.
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { agentDir } from "../../lib/runtime.ts";
@@ -57,6 +57,21 @@ function hashFile(path: string): string {
 		return ABSENT;
 	}
 }
+
+/** A locked file as it is on disk, without following or opening anything but a regular file (a FIFO would block a read): its sha256, `link:<target>`, `other`, or `absent`. */
+function diskState(path: string): string {
+	try {
+		const stat = lstatSync(path);
+		if (stat.isSymbolicLink()) return `link:${readlinkSync(path)}`;
+		if (!stat.isFile()) return "other";
+		return hashFile(path);
+	} catch {
+		return ABSENT;
+	}
+}
+
+/** The most files one acceptance ticket may lock: tests, not a generated tree (every later conversation checks each one). */
+export const MAX_LOCKED_FILES = 200;
 
 const git = (exec: ExecFn, cwd: string, ...args: string[]) => exec("git", [...GIT_SAFE, ...args], { cwd, timeout: GIT_TIMEOUT });
 
@@ -123,11 +138,17 @@ export async function takeIntegrity(cwd: string, exec: ExecFn, options: Integrit
 	if (options.locked && options.locked.length > 0) {
 		const top = await git(exec, cwd, "rev-parse", "--show-toplevel");
 		const root = top.code === 0 ? top.stdout.trim() : cwd;
-		locked = {};
-		for (const path of options.locked) {
-			const blob = await git(exec, cwd, "rev-parse", "-q", "--verify", `HEAD:${path}`);
-			locked[path] = `${blob.code === 0 ? blob.stdout.trim() : ABSENT} ${hashFile(join(root, path))}`;
+		// One git call for every locked path (root-relative, taken literally): `<mode> <type> <object>\t<path>\0`.
+		const tree = await git(exec, root, "--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", "HEAD", "--", ...options.locked);
+		const committed = new Map<string, string>();
+		if (tree.code === 0) {
+			for (const entry of tree.stdout.split("\0")) {
+				const tab = entry.indexOf("\t");
+				if (tab !== -1) committed.set(entry.slice(tab + 1), entry.slice(0, tab).replace(/\s+/g, " "));
+			}
 		}
+		locked = {};
+		for (const path of options.locked) locked[path] = `${tree.code === 0 ? (committed.get(path) ?? ABSENT) : "unreadable"} ${diskState(join(root, path))}`;
 	}
 
 	return {

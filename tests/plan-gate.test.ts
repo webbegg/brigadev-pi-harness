@@ -75,9 +75,35 @@ describe("decisions and acceptance tickets (plan-first S10)", () => {
 			"- D3 (allow): no command here",
 			"- D5 (allow): `npm install zod@3.23.8` the schema library S1 needs",
 		]);
-		assert.deepEqual(failing(text).decisions, ["D2 is open: decide it in the plan (a decided D# line), then review again", "S1 names D4, which is not under ## Decisions", "D3 (allow) names no `command`"]);
+		assert.deepEqual(failing(text).decisions, ["D2 is open: decide it in the plan (a decided D# line), then review again", "D3 (allow) names no `command`", "S1 names D4, which is not under ## Decisions"]);
 		const decided = text.replace("- D2 (open): which store holds the token?", "- D2: the OS keychain.").replace("- D3 (allow): no command here", "- D3: no command here").replace("[D1, D4]", "[D1]");
 		assert.equal(failing(decided).decisions, undefined);
+	});
+
+	it("reads decisions above ## Log only: a section after it is outside the approved version and allows nothing (PR 5 R1-001)", () => {
+		const text = `${doc(SPECS, TICKETS)}\n## Decisions\n- D1 (allow): \`rm -rf build\` added after approval\n- D2 (open): later?\n`;
+		assert.deepEqual(allowedCommands(text), []);
+		assert.equal(failing(text).decisions, undefined);
+	});
+
+	it("a decision line it cannot read, an unknown qualifier, or an (allow) with two commands blocks ready: an open question never passes as decided (PR 5 R1-003)", () => {
+		const text = withDecisions(doc(SPECS, TICKETS), [
+			"- D1 (open question): which store?",
+			"- D2 (open) : spaced colon?",
+			"* D3 (open): star bullet?",
+			"- **D4 (open)**: bold?",
+			"  - D5 (open): indented?",
+			"- D6 (allow): `npm i` or `npm ci` either",
+			"Some prose about D7 is fine.",
+		]);
+		assert.deepEqual(failing(text).decisions, [
+			"D1 has an unknown qualifier (open question): use `- D1: ...`, `- D1 (open): ...`, or `- D1 (allow): ...`",
+			"D6 (allow) names more than one `command`: one decision per command",
+			"## Decisions line 2 is not `- D<n>: ...`, `- D<n> (open): ...`, or `- D<n> (allow): ...`: - D2 (open) : spaced colon?",
+			"## Decisions line 3 is not `- D<n>: ...`, `- D<n> (open): ...`, or `- D<n> (allow): ...`: * D3 (open): star bullet?",
+			"## Decisions line 4 is not `- D<n>: ...`, `- D<n> (open): ...`, or `- D<n> (allow): ...`: - **D4 (open)**: bold?",
+			"## Decisions line 5 is not `- D<n>: ...`, `- D<n> (open): ...`, or `- D<n> (allow): ...`: - D5 (open): indented?",
+		]);
 	});
 
 	it("reads the allowed commands of a plan, exact and trimmed", () => {

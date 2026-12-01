@@ -5,8 +5,10 @@ import assert from "node:assert/strict";
 import { rmSync, writeFileSync } from "node:fs";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { approvePlan } from "../../lib/plan-gate.ts";
+import { answerDecision } from "../src/control.ts";
+import { MAX_LOCKED_FILES } from "../src/integrity.ts";
 import { parseTicketList } from "../../lib/ticket-list.ts";
-import { bash, commitFile, docText, fakeClock, git, isolateEnv, makeWorker, makeWorkspace, openFixtureRunner, readDoc, type FixtureRunner, type Isolation, type Step, type Workspace } from "./fixture.ts";
+import { askUser, bash, commitFile, docText, fakeClock, git, isolateEnv, makeWorker, makeWorkspace, openFixtureRunner, readDoc, type FixtureRunner, type Isolation, type Step, type Workspace } from "./fixture.ts";
 import { addRemote, FakeGh, prDepsOf, until, verdict } from "./pr-fixture.ts";
 
 let env: Isolation;
@@ -86,6 +88,30 @@ describe("locked acceptance tests (S10)", () => {
 		runner = await openFixtureRunner(ws, worker);
 		const id = await runner.start(ws.docPath);
 		assert.match(((await runner.settle(id)) as { paused: string }).paused, /locked acceptance test accept\.test\.txt/);
+	});
+
+	it("what an acceptance ticket committed before it parked on a decision is locked too (PR 5 B2)", async () => {
+		writeFileSync(ws.docPath, approvePlan(docText([ACCEPT, IMPL]), "2026-12-01"));
+		const worker = makeWorker({
+			T1: (run) => (run === 1 ? [...acceptance, askUser("Which runner?", ["node", "bun"])] : [bash("echo more > accept2.test.txt"), bash("git add -A && git commit -q -m 'more tests'")]),
+			T2: [bash("echo weakened > accept.test.txt"), ...commitFile("impl.txt")],
+		});
+		runner = await openFixtureRunner(ws, worker);
+		const id = await runner.start(ws.docPath);
+		assert.deepEqual(await runner.settle(id), { status: "waiting", decisions: ["T1"] });
+		await answerDecision(runner, ws.docPath, "T1", "1");
+		const paused = (await runner.settle(id)) as { paused?: string };
+		assert.match(paused.paused ?? JSON.stringify(paused), /locked acceptance test accept\.test\.txt/);
+		assert.ok(logLines().some((line) => /T1 done .*; locked: accept\.test\.txt, accept2\.test\.txt$/.test(line)), logLines().join("\n"));
+	});
+
+	it("an acceptance ticket that changes more than the lock limit fails its attempt instead of locking a tree (PR 5 R4-002)", async () => {
+		writeFileSync(ws.docPath, approvePlan(docText([ACCEPT, IMPL]), "2026-12-01"));
+		const many = `mkdir -p gen && for i in $(seq 1 ${MAX_LOCKED_FILES + 1}); do echo $i > gen/f$i.txt; done`;
+		const worker = makeWorker({ T1: [bash(many), bash("git add -A && git commit -q -m gen")] });
+		runner = await openFixtureRunner(ws, worker);
+		await runner.settle(await runner.start(ws.docPath, { maxAttempts: 1 }));
+		assert.match(readDoc(ws).split("\n").find((line) => line.startsWith("- T1 "))!, new RegExp(`blocked needs you: .*more than ${MAX_LOCKED_FILES} files`));
 	});
 
 	it("a ticket that leaves the locked files alone passes, and the PR loop's FIX-n is bound by the same lock", async () => {

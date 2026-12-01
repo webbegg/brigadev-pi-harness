@@ -25,7 +25,7 @@ import { ApprovalDoc, approves, DecisionDoc, decisionOf, PlanAllowDoc, type Answ
 import { validateDoc } from "./doc.ts";
 import { asExec, nodeExec } from "./exec.ts";
 import { redact } from "./redact.ts";
-import { branchOf, changedFiles, compareIntegrity, integrityReason, takeIntegrity, type Integrity } from "./integrity.ts";
+import { branchOf, changedFiles, compareIntegrity, integrityReason, MAX_LOCKED_FILES, takeIntegrity, type Integrity } from "./integrity.ts";
 import { defaultContainedEnv } from "./contain.ts";
 import { capMessage, CostMeter, DEFAULT_MAX_TURNS, maxTurnsOf, reached, track, type GuardState } from "./cost.ts";
 import { createPrTask, type PrOptions, type PrResult } from "./pr.ts";
@@ -120,9 +120,22 @@ export type TicketState = { phase: "start"; attempt: number; failure?: string } 
  */
 export type TicketResult =
 	| { commit: string; outputTail: string; attempts: number; locks?: string[] }
-	| { decision: Decision; attempts: number }
-	| { integrity: string[]; attempts: number; startHead: string }
-	| { capped: { spent: number; cap: number }; attempts: number; startHead: string };
+	| { decision: Decision; attempts: number; locks?: string[] }
+	| { integrity: string[]; attempts: number; startHead: string; locks?: string[] }
+	| { capped: { spent: number; cap: number }; attempts: number; startHead: string; locks?: string[] };
+
+/**
+ * `locks` (plan-first S10): for an acceptance ticket, every outcome names the files its commits changed so far, from the commit it started at (a rerun after
+ * a decision starts from a later one), so the loop locks them all when the ticket finishes. Absent for any other ticket.
+ */
+async function acceptanceFiles(deps: TicketDeps, exec: ExecFn, input: TicketInput, startHead: string | undefined, signal: AbortSignal, head?: string): Promise<{ locks?: string[] }> {
+	if (!input.acceptance || !startHead) return {};
+	const to = head ?? (await deps.head(input.cwd, signal));
+	if (!to || to === startHead) return { locks: [] };
+	const files = await changedFiles(exec, input.cwd, startHead, to);
+	if (files === undefined) throw new Error(`cannot list the files of acceptance ticket ${input.ticketId} (${startHead}..${to})`);
+	return { locks: files };
+}
 
 /**
  * Tools the runner can give the worker: the worker's tool list restricted to what pi-durable's CodingTools provides, plus the
@@ -156,7 +169,8 @@ function createTicketTask(deps: TicketDeps, worker: Worker, extraTools: readonly
 					const spend = await meter.read(runtime, input.loop, context);
 					if (reached(spend.spent, spend.cap)) {
 						const startHead = (await runtime.memo<string>("startHead", context)) ?? "";
-						await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: { capped: spend, attempts: attempt - 1, startHead } } }), context);
+						const locks = await acceptanceFiles(deps, exec, input, startHead, runtime.signal);
+						await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: { capped: spend, attempts: attempt - 1, startHead, ...locks } } }), context);
 						return;
 					}
 					guard = { cap: spend.cap, base: spend.spent };
@@ -223,16 +237,18 @@ function createTicketTask(deps: TicketDeps, worker: Worker, extraTools: readonly
 				const before = await runtime.memo<Integrity>(integrityKey(attempt), context);
 				if (before) {
 					let changes: string[];
+					let locks: { locks?: string[] } = {};
+					const startHead = (await runtime.memo<string>("startHead", context)) ?? "";
 					try {
 						changes = compareIntegrity(before, await takeIntegrity(input.cwd, exec, { docPath: input.docPath, previous: before, locked: input.locked }), { featureBranch: branchOf(before.head.ref) });
+						if (changes.length > 0) locks = await acceptanceFiles(deps, exec, input, startHead, runtime.signal);
 					} catch (error) {
 						if (runtime.signal.aborted) return;
 						throw error;
 					}
 					if (runtime.signal.aborted) return;
 					if (changes.length > 0) {
-						const startHead = (await runtime.memo<string>("startHead", context)) ?? "";
-						await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: { integrity: changes, attempts: attempt - 1, startHead } } }), context);
+						await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: { integrity: changes, attempts: attempt - 1, startHead, ...locks } } }), context);
 						return;
 					}
 				}
@@ -241,7 +257,14 @@ function createTicketTask(deps: TicketDeps, worker: Worker, extraTools: readonly
 				// not used. The question was recorded on the conversation by the tool's own commit, before its run ended.
 				const asked = decisionOf(await runtime.snapshot(DecisionDoc, conversationId as never, context));
 				if (asked) {
-					await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: { decision: asked, attempts: attempt - 1 } } }), context);
+					let locks: { locks?: string[] };
+					try {
+						locks = await acceptanceFiles(deps, exec, input, await runtime.memo<string>("startHead", context), runtime.signal);
+					} catch (error) {
+						if (runtime.signal.aborted) return;
+						throw error;
+					}
+					await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: { decision: asked, attempts: attempt - 1, ...locks } } }), context);
 					return;
 				}
 
@@ -261,30 +284,30 @@ function createTicketTask(deps: TicketDeps, worker: Worker, extraTools: readonly
 				}
 
 				const outputTail = tailOf(run.output);
-				if (run.exitCode === 0 && head !== "" && head !== startHead) {
-					// An acceptance ticket's commits are the locked tests: what they changed, from where the ticket started (plan-first S10).
-					let locks: string[] | undefined;
-					if (input.acceptance && startHead) {
-						try {
-							locks = await changedFiles(exec, input.cwd, startHead, head);
-						} catch (error) {
-							if (runtime.signal.aborted) return;
-							throw error;
-						}
-						if (locks === undefined) throw new Error(`cannot list the files of acceptance ticket ${input.ticketId} (${startHead}..${head})`);
-					}
-					await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: { commit: head, outputTail, attempts: attempt, ...(locks ? { locks } : {}) } } }), context);
+				// An acceptance ticket's commits are the locked tests: what they changed, from where the ticket started (plan-first S10).
+				let locks: { locks?: string[] };
+				try {
+					locks = await acceptanceFiles(deps, exec, input, startHead, runtime.signal, head);
+				} catch (error) {
+					if (runtime.signal.aborted) return;
+					throw error;
+				}
+				const tooMany = (locks.locks?.length ?? 0) > MAX_LOCKED_FILES;
+				if (run.exitCode === 0 && head !== "" && head !== startHead && !tooMany) {
+					await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: { commit: head, outputTail, attempts: attempt, ...locks } } }), context);
 					return;
 				}
-				const message = run.exitCode !== 0 ? "done check failed" : "no commit";
-				const detail = run.exitCode !== 0 ? `done check failed (exit ${run.exitCode ?? "signal"}) for \`${input.done}\`:\n${outputTail || "(no output)"}` : "no commit: the done check passed but HEAD did not move; commit the work.";
+				const message = tooMany ? `acceptance ticket changed more than ${MAX_LOCKED_FILES} files` : run.exitCode !== 0 ? "done check failed" : "no commit";
+				const detail = tooMany
+					? `acceptance ticket changed ${locks.locks!.length} files, more than ${MAX_LOCKED_FILES}: every file it commits is locked; commit only the tests (undo the rest).`
+					: run.exitCode !== 0 ? `done check failed (exit ${run.exitCode ?? "signal"}) for \`${input.done}\`:\n${outputTail || "(no output)"}` : "no commit: the done check passed but HEAD did not move; commit the work.";
 				const reason = [workerNote, detail].filter(Boolean).join("\n");
 				if (attempt < input.maxAttempts) {
 					await runtime.commit(() => ({ status: "running", checkpoint: { phase: "start", attempt: attempt + 1, failure: reason } }), context);
 					return;
 				}
 				await runtime.commit(
-					() => ({ status: "terminal", outcome: { status: "failed", error: { message: `${message} after ${attempt} attempt${attempt === 1 ? "" : "s"}`, detail: { reason: message, attempts: attempt, outputTail } } } }),
+					() => ({ status: "terminal", outcome: { status: "failed", error: { message: `${message} after ${attempt} attempt${attempt === 1 ? "" : "s"}`, detail: { reason: message, attempts: attempt, outputTail, ...(tooMany ? {} : locks) } } } }),
 					context,
 				);
 			},
@@ -311,7 +334,7 @@ export type OpenDecision = Decision & { ticketId: string; key: string; round: nu
  * decisions waiting for their ticket to be launched. `approved`: the plan's approval fingerprint when the loop started on an approved plan
  * (plan-first-workflow S4): from then on every pick requires a current approval.
  */
-export type Carry = { owned: Owned; baseline: string; failed: string[]; decisions: OpenDecision[]; rounds: Record<string, number>; answers: Record<string, AnsweredDecision>; epoch: number; approved?: string; locked?: string[] };
+export type Carry = { owned: Owned; baseline: string; failed: string[]; decisions: OpenDecision[]; rounds: Record<string, number>; answers: Record<string, AnsweredDecision>; epoch: number; approved?: string; locked?: string[]; pendingLocks?: Record<string, string[]> };
 
 type PickState = { phase: "pick"; first: boolean } & Carry;
 /** `since`: set when the ticket parked on an integrity change; the rerun measures "HEAD moved" from there. */
@@ -354,7 +377,9 @@ const approvedOf = (state: { approved?: string }) => (state.approved ? { approve
 /** `locked` (plan-first S10: the acceptance tickets' files) as a spread, likewise. */
 const lockedOf = (state: { locked?: string[] }) => (state.locked && state.locked.length > 0 ? { locked: state.locked } : {});
 /** The carried plan state: its approval and its locks. */
-const planOf = (state: { approved?: string; locked?: string[] }) => ({ ...approvedOf(state), ...lockedOf(state) });
+const pendingOf = (pending: Record<string, string[]> | undefined) => (pending && Object.keys(pending).length > 0 ? { pendingLocks: pending } : {});
+const planOf = (state: { approved?: string; locked?: string[]; pendingLocks?: Record<string, string[]> }) => ({ ...approvedOf(state), ...lockedOf(state), ...pendingOf(state.pendingLocks) });
+const union = (...lists: Array<readonly string[] | undefined>) => [...new Set(lists.flatMap((list) => list ?? []))].sort();
 
 /** A list of paths for one Log line: the first five, then a count. */
 const lockList = (paths: readonly string[]) => paths.slice(0, 5).map((path) => oneLine(path)).join(", ") + (paths.length > 5 ? ` (+${paths.length - 5} more)` : "");
@@ -437,7 +462,7 @@ function createLoopTask(ticketTask: TicketTask, prTask: ReturnType<typeof create
 				// S4: a loop that started on an approved plan runs only the plan as approved. Checked before the write-back, so an edited spec reopens
 				// its tickets after the new approval, not before. A re-approval moves the fingerprint on.
 				const approval = state.first ? (approvalState(text) === "current" ? approvalOf(text)?.fingerprint : undefined) : state.approved;
-				let carry: Carry = { owned: state.owned, baseline: state.first ? text : state.baseline, failed: state.failed, decisions: state.decisions, rounds: state.rounds, answers: state.answers, epoch: state.epoch, ...approvedOf({ approved: approval }), ...lockedOf(state) };
+				let carry: Carry = { owned: state.owned, baseline: state.first ? text : state.baseline, failed: state.failed, decisions: state.decisions, rounds: state.rounds, answers: state.answers, epoch: state.epoch, ...approvedOf({ approved: approval }), ...lockedOf(state), ...pendingOf(state.pendingLocks) };
 				if (carry.approved) {
 					const now = approvalState(text);
 					if (now !== "current") return pause(runtime, context, "plan", `plan changed since its approval (${now}): approve it again with /brigadev:ready, then resume`, { phase: "pick", first: false, ...carry });
@@ -552,6 +577,14 @@ function createLoopTask(ticketTask: TicketTask, prTask: ReturnType<typeof create
 				const state = withDefaults(task.state.checkpoint);
 				const date = new Date(runtime.now()).toISOString().slice(0, 10);
 				const [outcome] = await runtime.outcomes([state.childId as TaskId<TicketResult>], context);
+				// An acceptance ticket's files committed so far (plan-first S10): kept per ticket until it finishes, then locked. A rerun (after a decision, a pause,
+				// or a reset) starts from a later commit, so each run's files are added, never replaced.
+				const reported = outcome.status === "completed" ? ("locks" in outcome.result ? outcome.result.locks : undefined) : outcome.status === "failed" ? (outcome.error.detail as { locks?: string[] } | undefined)?.locks : undefined;
+				const succeeded = outcome.status === "completed" && "commit" in outcome.result;
+				const pending: Record<string, string[]> = { ...(state.pendingLocks ?? {}) };
+				const ticketFiles = union(pending[state.ticketId], reported);
+				delete pending[state.ticketId];
+				if (!succeeded && ticketFiles.length > 0) pending[state.ticketId] = ticketFiles;
 				const carryOf = (written: { owned: Owned; baseline: string }, extra: Partial<Carry> = {}): PickState => ({
 					phase: "pick",
 					first: false,
@@ -562,7 +595,9 @@ function createLoopTask(ticketTask: TicketTask, prTask: ReturnType<typeof create
 					rounds: state.rounds,
 					answers: state.answers,
 					epoch: state.epoch,
-					...planOf(state),
+					...approvedOf(state),
+					...lockedOf(state),
+					...pendingOf(pending),
 					...extra,
 				});
 
@@ -622,9 +657,9 @@ function createLoopTask(ticketTask: TicketTask, prTask: ReturnType<typeof create
 					// A reproduce ticket (`! <cmd>`) passed because <cmd> failed: say so, a "passed" would read as the bug being fixed.
 					const inner = expectFailInner(state.done);
 					const proof = inner !== undefined ? `reproduced (${inner} failed as expected)` : `(${state.done} passed)`;
-					// An acceptance ticket's files are locked from now on (plan-first S10); its Log line names them.
-					const locks = "locks" in outcome.result ? (outcome.result.locks ?? []) : [];
-					if (locks.length > 0) newLocks = [...new Set([...(state.locked ?? []), ...locks])].sort();
+					// An acceptance ticket's files (this run's and earlier runs') are locked from now on (plan-first S10); its Log line names them.
+					const locks = succeeded ? ticketFiles : [];
+					if (locks.length > 0) newLocks = union(state.locked, locks);
 					const lockText = locks.length > 0 ? `; locked: ${lockList(locks)}` : "";
 					change = { id: state.ticketId, status: "done", note: `${sha} ${proof}${locks.length > 0 ? `; locked ${locks.length} file${locks.length === 1 ? "" : "s"}` : ""}`, log: `${state.ticketId} done ${sha} ${proof}${lockText}`, own: true };
 				} else {

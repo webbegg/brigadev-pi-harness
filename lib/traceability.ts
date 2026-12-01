@@ -15,7 +15,7 @@ const MAX_CELL = 300;
 
 /** One table cell: one line, no column break, no @mention, bounded. */
 function cell(text: string): string {
-	const flat = text.replace(/\s+/g, " ").trim().replace(/\|/g, "\\|").replace(/@(?=[A-Za-z0-9])/g, "@\u200b");
+	const flat = text.replace(/\s+/g, " ").trim().replace(/\\*\|/g, "\\|").replace(/@(?=[A-Za-z0-9])/g, "@\u200b");
 	return flat.length > MAX_CELL ? `${flat.slice(0, MAX_CELL - 1)}…` : flat || "—";
 }
 

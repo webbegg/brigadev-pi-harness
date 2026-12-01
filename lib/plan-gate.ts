@@ -111,21 +111,38 @@ export interface Decision {
 }
 
 const DECISION_LINE = /^- (D\d+)(?:\s+\(([^)]*)\))?:\s*(.*)$/;
+/** A list item that names a decision first: if it is not a DECISION_LINE, the gate says so rather than skip it (an open question must never pass as decided). */
+const DECISION_LIKE = /^\s*[-*+]\s+[*_`]*D\d+\b/;
+const QUALIFIERS = new Set(["open", "allow"]);
 
-/** The `## Decisions` lines, in order (none without the section). */
-export function planDecisions(text: string): Decision[] {
-	const lines = text.replace(/\r\n/g, "\n").split("\n");
+/** The `## Decisions` section above `## Log` (the approved part: a section after `## Log` is not), its decisions, and the decision-like lines it cannot read (with their line in the section). */
+function readDecisions(text: string): { decisions: Decision[]; unreadable: Array<{ at: number; line: string }>; commands: Record<string, number> } {
+	const all = text.replace(/\r\n/g, "\n").split("\n");
+	const log = all.findIndex((line) => line.trim() === "## Log");
+	const lines = log === -1 ? all : all.slice(0, log);
 	const range = sectionRange(lines, "Decisions");
-	if (!range) return [];
 	const decisions: Decision[] = [];
+	const unreadable: Array<{ at: number; line: string }> = [];
+	const commands: Record<string, number> = {};
+	if (!range) return { decisions, unreadable, commands };
 	for (let i = range.start; i < range.end; i += 1) {
 		const match = DECISION_LINE.exec(lines[i]);
-		if (!match) continue;
+		if (!match) {
+			if (DECISION_LIKE.test(lines[i])) unreadable.push({ at: i - range.start + 1, line: lines[i].trim() });
+			continue;
+		}
 		const qualifier = match[2]?.trim().toLowerCase();
-		const command = qualifier === "allow" ? /`([^`]*)`/.exec(match[3])?.[1].trim() : undefined;
-		decisions.push({ id: match[1], ...(qualifier ? { qualifier } : {}), text: match[3].trim(), ...(command ? { command } : {}) });
+		const quoted = [...match[3].matchAll(/`([^`]*)`/g)].map((m) => m[1].trim());
+		const command = qualifier === "allow" && quoted.length === 1 && quoted[0] !== "" ? quoted[0] : undefined;
+		if (qualifier === "allow") commands[match[1]] = quoted.filter(Boolean).length;
+		decisions.push({ id: match[1], ...(qualifier !== undefined ? { qualifier } : {}), text: match[3].trim(), ...(command ? { command } : {}) });
 	}
-	return decisions;
+	return { decisions, unreadable, commands };
+}
+
+/** The `## Decisions` lines above `## Log`, in order (none without the section). */
+export function planDecisions(text: string): Decision[] {
+	return readDecisions(text).decisions;
 }
 
 /** The exact commands `(allow)` decisions name: the runner's worker may run them although the guard would ask. */
@@ -140,11 +157,17 @@ export function specDecisionRefs(line: string): string[] {
 }
 
 function decisionProblems(text: string): string[] {
-	const decisions = planDecisions(text);
+	const { decisions, unreadable, commands } = readDecisions(text);
 	const ids = new Set(decisions.map((decision) => decision.id));
-	const problems = decisions.filter((decision) => decision.qualifier === "open").map((decision) => `${decision.id} is open: decide it in the plan (a decided D# line), then review again`);
+	const problems: string[] = [];
+	for (const decision of decisions) {
+		if (decision.qualifier !== undefined && !QUALIFIERS.has(decision.qualifier)) problems.push(`${decision.id} has an unknown qualifier (${decision.qualifier}): use \`- ${decision.id}: ...\`, \`- ${decision.id} (open): ...\`, or \`- ${decision.id} (allow): ...\``);
+		if (decision.qualifier === "open") problems.push(`${decision.id} is open: decide it in the plan (a decided D# line), then review again`);
+		if (decision.qualifier === "allow" && (commands[decision.id] ?? 0) === 0) problems.push(`${decision.id} (allow) names no \`command\``);
+		if (decision.qualifier === "allow" && (commands[decision.id] ?? 0) > 1) problems.push(`${decision.id} (allow) names more than one \`command\`: one decision per command`);
+	}
 	for (const [spec, line] of specLines(text)) for (const ref of specDecisionRefs(line)) if (!ids.has(ref)) problems.push(`${spec} names ${ref}, which is not under ## Decisions`);
-	for (const decision of decisions) if (decision.qualifier === "allow" && !decision.command) problems.push(`${decision.id} (allow) names no \`command\``);
+	for (const { at, line } of unreadable) problems.push(`## Decisions line ${at} is not \`- D<n>: ...\`, \`- D<n> (open): ...\`, or \`- D<n> (allow): ...\`: ${line.slice(0, 120)}`);
 	return problems;
 }
 

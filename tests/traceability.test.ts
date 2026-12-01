@@ -46,6 +46,12 @@ describe("traceabilitySection (S10)", () => {
 		assert.ok(lines.includes("| S3 | T3 done 9a9a9a9, T4 pending | — | ask @​octocat \\| `x` |"), lines.join("\n"));
 	});
 
+	it("a backslash before a pipe cannot unescape it and split the row (PR 5 R3-002)", () => {
+		const lines = traceabilitySection(DOC.replace("Check: the audit log shows it", "Check: a \\\\| b \\| c"), []);
+		const row = lines.find((line) => line.startsWith("| S3 "))!;
+		assert.equal(row, "| S3 | T3 dropped, T4 pending | — | a \\| b \\| c |");
+	});
+
 	it("is empty for a document without specs", () => {
 		assert.deepEqual(traceabilitySection("# X\n\n## Tasks\n- T1 [S1] inline: a done: `x` — pending\n", []), []);
 	});
