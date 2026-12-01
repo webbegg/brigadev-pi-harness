@@ -35,6 +35,8 @@ export interface Integrity {
 	refs: Record<string, string>;
 	/** The remote's refs (`origin`): name to commit; undefined when there is no `origin`, it could not be read, or it was skipped. */
 	remote?: Record<string, string>;
+	/** Locked acceptance test files (plan-first S10), repository-relative: `<blob at HEAD or absent> <sha256 on disk or absent>`. */
+	locked?: Record<string, string>;
 }
 
 export interface IntegrityOptions {
@@ -42,6 +44,8 @@ export interface IntegrityOptions {
 	docPath: string;
 	/** The snapshot taken before: with it, the remote is not asked when the config changed since. */
 	previous?: Integrity;
+	/** Locked acceptance test files, relative to the repository root: neither their committed nor their worktree content may change. */
+	locked?: readonly string[];
 }
 
 const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
@@ -115,6 +119,17 @@ export async function takeIntegrity(cwd: string, exec: ExecFn, options: Integrit
 		}
 	}
 
+	let locked: Record<string, string> | undefined;
+	if (options.locked && options.locked.length > 0) {
+		const top = await git(exec, cwd, "rev-parse", "--show-toplevel");
+		const root = top.code === 0 ? top.stdout.trim() : cwd;
+		locked = {};
+		for (const path of options.locked) {
+			const blob = await git(exec, cwd, "rev-parse", "-q", "--verify", `HEAD:${path}`);
+			locked[path] = `${blob.code === 0 ? blob.stdout.trim() : ABSENT} ${hashFile(join(root, path))}`;
+		}
+	}
+
 	return {
 		doc: hashFile(options.docPath),
 		settings: hashFile(join(agentDir(), "brigadev.json")),
@@ -123,6 +138,7 @@ export async function takeIntegrity(cwd: string, exec: ExecFn, options: Integrit
 		head: { ref: symbolic.code === 0 ? symbolic.stdout.trim() : "", sha: headSha.code === 0 ? headSha.stdout.trim() : "" },
 		refs: parseRefs(listed.code === 0 ? listed.stdout : ""),
 		...(remote ? { remote } : {}),
+		...(locked ? { locked } : {}),
 	};
 }
 
@@ -153,7 +169,15 @@ export function compareIntegrity(before: Integrity, after: Integrity, options: C
 	else if (before.head.sha !== after.head.sha && !stayed) changes.push("HEAD");
 	for (const name of changedKeys(before.refs, after.refs)) if (!(stayed && name === featureRef)) changes.push(name);
 	if (before.remote && after.remote) for (const name of changedKeys(before.remote, after.remote)) changes.push(`origin ${name}`);
+	for (const path of changedKeys(before.locked ?? {}, after.locked ?? {})) changes.push(`locked acceptance test ${path}`);
 	return changes;
+}
+
+/** Files that exist at `to` and differ from `from` (repository-relative, renames as add and delete): what an acceptance ticket's commits locked. Undefined when git fails. */
+export async function changedFiles(exec: ExecFn, cwd: string, from: string, to: string): Promise<string[] | undefined> {
+	const diff = await git(exec, cwd, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", from, to, "--");
+	if (diff.code !== 0) return undefined;
+	return diff.stdout.split("\0").filter(Boolean).sort();
 }
 
 /** The sentence the loop parks with. */

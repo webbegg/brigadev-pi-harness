@@ -104,6 +104,12 @@ describe("title and body (A2)", () => {
 		assert.match(body, /Risk tier: T2 \(security\)/);
 		assert.match(body, /Opened by brigadev-runner\./);
 	});
+
+	it("the body traces every spec to its tickets and fixes, after the tickets (plan-first S10)", () => {
+		const body = prBody(docText(["- T1 [S1] inline: first deps: none done: `true` — done abc1234 (true passed)"]), { tier: "T2", categories: [] }, undefined, [{ id: "FIX-1", specs: ["S2"] }]);
+		assert.match(body, /## Traceability\n\| Spec \| Tickets \| Decisions \| Check \|\n\| --- \| --- \| --- \| --- \|\n\| S1 \| T1 done abc1234 \| — \| t1 \|\n\| S2 \| FIX-1 \| — \| t2 \|\n\nSpecs without a finished ticket: S2\./);
+		assert.ok(body.indexOf("## Tickets") < body.indexOf("## Traceability") && body.indexOf("## Traceability") < body.indexOf("Risk tier:"));
+	});
 });
 
 describe("happy path (A2)", () => {

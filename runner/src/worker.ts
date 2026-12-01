@@ -49,6 +49,37 @@ export interface TicketBrief {
 	failure?: string;
 	/** A decision this ticket parked on, with the user's answer: the rerun's brief. */
 	decision?: AnsweredDecision;
+	/** The approved plan's `(allow)` commands (plan-first S10): the guard lets exactly these run. */
+	allowed?: string[];
+	/** Locked acceptance test files (plan-first S10): changing one fails the ticket's integrity check. */
+	locked?: string[];
+	/** An acceptance ticket (plan-first S10): its committed files are locked when it finishes. */
+	acceptance?: boolean;
+}
+
+/** An acceptance ticket's job: the spec's tests, committed failing, before any implementation; what it commits is locked. */
+function acceptanceSection(inner: string): string[] {
+	return [
+		"## Acceptance tests only",
+		`This ticket writes the acceptance tests of its linked specs before they are implemented: \`${inner}\` must fail (so the done command \`! ${inner}\` exits 0) because the behavior is missing, not for a typo, a missing file, or a broken import.`,
+		"Do not implement the behavior: later tickets do. Commit only the tests and what they need to run: every file your commits change is locked when this ticket finishes, and later tickets cannot change it.",
+	];
+}
+
+/** What the approved plan settled for this run: commands it allows, files it locks. */
+function policySection(brief: TicketBrief): string[] {
+	const lines: string[] = [];
+	if (brief.allowed && brief.allowed.length > 0) {
+		lines.push("## Commands the approved plan allows", "The guard runs exactly these although it would otherwise stop for a person (the plan's `(allow)` decisions). Any other form of them is still denied.");
+		for (const command of brief.allowed) lines.push(`- \`${command}\``);
+	}
+	if (brief.locked && brief.locked.length > 0) {
+		if (lines.length > 0) lines.push("");
+		lines.push("## Locked acceptance tests", "These files are the plan's acceptance tests. Do not change, move, or delete them, committed or not: a change fails this ticket's integrity check and stops the run for a person. If one is wrong, say so with `ask_user_choice`.");
+		for (const path of brief.locked.slice(0, 50)) lines.push(`- ${path}`);
+		if (brief.locked.length > 50) lines.push(`- (+${brief.locked.length - 50} more)`);
+	}
+	return lines;
 }
 
 /** The `## Decision` section of a rerun: the question, the numbered options, the user's answer, and an approved command. */
@@ -85,9 +116,11 @@ export function workerInstructions(worker: Worker, brief: TicketBrief): string {
 		`- attempt: ${brief.attempt} of ${brief.maxAttempts}`,
 	];
 	const inner = expectFailInner(brief.done);
-	if (inner !== undefined) lines.push("", ...reproduceSection(inner));
+	if (inner !== undefined) lines.push("", ...(brief.acceptance ? acceptanceSection(inner) : reproduceSection(inner)));
 	if (brief.spec) lines.push("", "## Spec", brief.spec);
 	if (brief.decision) lines.push("", ...decisionSection(brief.decision));
+	const policy = policySection(brief);
+	if (policy.length > 0) lines.push("", ...policy);
 	if (brief.failure) lines.push("", "## Previous attempt failed", brief.failure);
 	return lines.join("\n");
 }
