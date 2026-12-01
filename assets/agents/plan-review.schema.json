@@ -1,0 +1,25 @@
+{
+	"type": "object",
+	"required": ["findings", "reviewed"],
+	"additionalProperties": false,
+	"properties": {
+		"findings": {
+			"type": "array",
+			"description": "Every finding with its evidence; [] when the plan is ready to build as written.",
+			"items": {
+				"type": "object",
+				"required": ["id", "severity", "location", "problem", "impact", "correction"],
+				"additionalProperties": false,
+				"properties": {
+					"id": { "type": "string", "minLength": 1, "description": "F1, F2, ...: an earlier review's id when it is the same issue (see the plan review lines in ## Log), else the next free number." },
+					"severity": { "type": "string", "enum": ["P0", "P1", "P2", "P3"], "description": "P0 catastrophic or irreversible; P1 unsafe or incorrect; P2 likely to produce wrong, incompatible, or unprovable behavior; P3 clarity or efficiency, non-blocking." },
+					"location": { "type": "string", "minLength": 1, "description": "S#, T#, or header (comma-separated when it spans several, no spaces)." },
+					"problem": { "type": "string", "minLength": 1, "description": "What is wrong, with the evidence: the plan's words, the file or command it gets wrong, or the two readings." },
+					"impact": { "type": "string", "minLength": 1, "description": "What goes wrong in the build if it stays." },
+					"correction": { "type": "string", "minLength": 1, "description": "What must change in the plan." }
+				}
+			}
+		},
+		"reviewed": { "type": "string", "minLength": 1, "description": "One line of concrete evidence of what you read and checked (sections, files, commands)." }
+	}
+}

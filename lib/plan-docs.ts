@@ -118,7 +118,7 @@ export function listPlans(tasksDir: string): PlanFile[] {
 }
 
 /** The file's text, or undefined when it is over MAX_PLAN_BYTES: never more than that is read, even if it grew since its stat. Throws when it cannot be read. */
-function readPlanText(path: string): string | undefined {
+export function readPlanText(path: string): string | undefined {
 	const fd = openSync(path, "r");
 	try {
 		const buffer = Buffer.alloc(MAX_PLAN_BYTES + 1);

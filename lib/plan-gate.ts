@@ -6,11 +6,15 @@
 // line and the tickets' status tails, so the runner's write-back and new Log lines never invalidate it, and any change to the
 // header, a spec, or a ticket's plan fields does. Only deterministic code writes the line (`approvePlan`); the guard blocks
 // the agent from writing it.
+//
+// The plan review (S8) leaves a second receipt, `Reviewed: sha256:<16 hex> (<date>) P0 <n>, P1 <n>, P2 <n>, P3 <n>`, also outside
+// the fingerprint and written only by code (lib/plan-review.ts) from the reviewer's result. Ready needs one for the current
+// version with no open P0–P2: a correction changes the fingerprint, so it needs a new complete review.
 import { createHash } from "node:crypto";
 import { appendLogLine, expectFailInner, parseTicketList, sectionRange, specLines, ticketPlanText, validateForRun } from "./ticket-list.ts";
 
 export interface GateCheck {
-	name: "runnable" | "specs" | "specs resolve" | "specs checked" | "specs covered";
+	name: "runnable" | "specs" | "specs resolve" | "specs checked" | "specs covered" | "reviewed";
 	ok: boolean;
 	problems: string[];
 }
@@ -28,8 +32,26 @@ export interface Approval {
 
 export type ApprovalState = "missing" | "current" | "stale";
 
+/** A plan review finding's severity: P0–P2 block ready, P3 does not. */
+export const SEVERITIES = ["P0", "P1", "P2", "P3"] as const;
+export type Severity = (typeof SEVERITIES)[number];
+export const BLOCKING: readonly Severity[] = ["P0", "P1", "P2"];
+
+export interface Review {
+	fingerprint: string;
+	date: string;
+	counts: Record<Severity, number>;
+}
+
+/** `clean`: a review of this version with no open P0–P2; `blocking`: one with some; `stale`: a review of another version. */
+export type ReviewState = "missing" | "stale" | "blocking" | "clean";
+
 const APPROVED_LINE = /^Approved: (sha256:[0-9a-f]{16}) \((\d{4}-\d{2}-\d{2})\)\s*$/;
 const APPROVED_PREFIX = /^Approved:/;
+const REVIEWED_LINE = /^Reviewed: (sha256:[0-9a-f]{16}) \((\d{4}-\d{2}-\d{2})\) P0 (\d+), P1 (\d+), P2 (\d+), P3 (\d+)\s*$/;
+export const REVIEWED_PREFIX = /^Reviewed:/;
+/** Header lines outside the fingerprint: the receipts. */
+const RECEIPT_PREFIX = /^(?:Approved|Reviewed):/;
 
 /** Every reason the document cannot run unattended; empty when it can. The runner's rules: the S7 ticket rules plus what only a runner needs. */
 export function runnableProblems(text: string): string[] {
@@ -70,8 +92,22 @@ export function readyGate(text: string): ReadyGate {
 		{ name: "specs resolve", problems: resolve },
 		{ name: "specs checked", problems: checked },
 		{ name: "specs covered", problems: covered },
+		{ name: "reviewed", problems: reviewProblems(text) },
 	].map((check) => ({ ...check, ok: check.problems.length === 0 }) as GateCheck);
 	return { ok: checks.every((check) => check.ok), checks, fingerprint: planFingerprint(text) };
+}
+
+/** Why the plan's review does not let it be ready; empty when this version has a review with no open P0–P2. */
+function reviewProblems(text: string): string[] {
+	const review = reviewOf(text);
+	const state = reviewState(text);
+	if (state === "missing") return ["no plan review of this version: ask the agent to run brigadev-plan-review on this plan"];
+	if (state === "stale") return [`the plan review is of another version (${review!.fingerprint}): ask the agent to review this one`];
+	if (state === "blocking") {
+		const open = BLOCKING.filter((s) => review!.counts[s] > 0).map((s) => `${s} ${review!.counts[s]}`);
+		return [`the review of this version has open findings (${open.join(", ")}): correct the plan, then review it again`];
+	}
+	return [];
 }
 
 /** Index of the first `#`/`##` section heading after the title, or the line count: the header is everything before it. */
@@ -80,7 +116,7 @@ function headerEnd(lines: string[]): number {
 	return at === -1 ? lines.length : at;
 }
 
-/** The plan as hashed: lines above `## Log`, without the `Approved:` header line, ticket lines without their status tail, trailing spaces and blank lines trimmed. */
+/** The plan as hashed: lines above `## Log`, without the receipt header lines (`Approved:`, `Reviewed:`), ticket lines without their status tail, trailing spaces and blank lines trimmed. */
 function canonicalPlan(text: string): string {
 	const lines = text.replace(/\r\n/g, "\n").split("\n");
 	const log = lines.findIndex((line) => line.trim() === "## Log");
@@ -89,7 +125,7 @@ function canonicalPlan(text: string): string {
 	const tasks = sectionRange(plan, "Tasks");
 	const kept: string[] = [];
 	plan.forEach((line, i) => {
-		if (i < header && APPROVED_PREFIX.test(line)) return;
+		if (i < header && RECEIPT_PREFIX.test(line)) return;
 		const inTasks = tasks !== undefined && i >= tasks.start && i < tasks.end;
 		kept.push((inTasks ? (ticketPlanText(line) ?? line) : line).trimEnd());
 	});
@@ -120,21 +156,44 @@ export function approvalState(text: string): ApprovalState {
 	return approval.fingerprint === planFingerprint(text) ? "current" : "stale";
 }
 
+/** The header's `Reviewed:` receipt, or undefined (none, malformed, or below the header). */
+export function reviewOf(text: string): Review | undefined {
+	const lines = text.replace(/\r\n/g, "\n").split("\n");
+	const header = headerEnd(lines);
+	for (let i = 0; i < header; i += 1) {
+		const match = REVIEWED_LINE.exec(lines[i]);
+		if (match) return { fingerprint: match[1], date: match[2], counts: { P0: Number(match[3]), P1: Number(match[4]), P2: Number(match[5]), P3: Number(match[6]) } };
+	}
+	return undefined;
+}
+
+export function reviewState(text: string): ReviewState {
+	const review = reviewOf(text);
+	if (!review) return "missing";
+	if (review.fingerprint !== planFingerprint(text)) return "stale";
+	return BLOCKING.some((s) => review.counts[s] > 0) ? "blocking" : "clean";
+}
+
+/** `line` in place of the header line matching `prefix`, else inserted after the last non-blank header line. */
+export function setHeaderLine(text: string, prefix: RegExp, line: string): string {
+	const lines = text.split("\n");
+	const header = headerEnd(lines);
+	const existing = lines.findIndex((l, i) => i < header && prefix.test(l));
+	if (existing !== -1) lines[existing] = line;
+	else {
+		let at = header;
+		while (at > 1 && lines[at - 1].trim() === "") at -= 1;
+		lines.splice(at, 0, line);
+	}
+	return lines.join("\n");
+}
+
 /**
  * Write the receipt for the plan as it is: replace any `Approved:` header line, else insert one after the last non-blank
  * header line, and append a `## Log` line (naming `via`, where the user approved, when given). The caller runs the gate and asks the user first.
  */
 export function approvePlan(text: string, date: string, via?: string): string {
 	const fingerprint = planFingerprint(text);
-	const receipt = `Approved: ${fingerprint} (${date})`;
-	const lines = text.split("\n");
-	const header = headerEnd(lines);
-	const existing = lines.findIndex((line, i) => i < header && APPROVED_PREFIX.test(line));
-	if (existing !== -1) lines[existing] = receipt;
-	else {
-		let at = header;
-		while (at > 1 && lines[at - 1].trim() === "") at -= 1;
-		lines.splice(at, 0, receipt);
-	}
-	return appendLogLine(lines.join("\n"), date, `approved plan ${fingerprint}${via ? ` (${via})` : ""}`);
+	const approved = setHeaderLine(text, APPROVED_PREFIX, `Approved: ${fingerprint} (${date})`);
+	return appendLogLine(approved, date, `approved plan ${fingerprint}${via ? ` (${via})` : ""}`);
 }

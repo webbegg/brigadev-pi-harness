@@ -22,6 +22,7 @@ const AGENT_PHASE: Record<string, Phase> = {
 	worker: "implement",
 	"brigadev-verify": "check",
 	"review-4r": "check",
+	"brigadev-plan-review": "check",
 	reviewer: "check",
 };
 

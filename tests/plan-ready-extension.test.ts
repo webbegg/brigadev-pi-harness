@@ -6,8 +6,9 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import readyExtension from "../extensions/plan-ready.ts";
 import { approvalState, approvePlan, planFingerprint } from "../lib/plan-gate.ts";
 import { createFakeCtx, createFakePi } from "./helpers/fake-pi.ts";
+import { withReview } from "./helpers/plan.ts";
 
-const READY = [
+const READY = withReview([
 	"# Feature",
 	"Objective: x. Branch: `feat/x`. Delivery: single PR. Tests: `npm test`.",
 	"",
@@ -20,7 +21,7 @@ const READY = [
 	"## Log",
 	'- L1 (2026-11-30): "build x"',
 	"",
-].join("\n");
+].join("\n"));
 const NOT_READY = READY.replace("- T1 [S1]", "- T1 [S2]");
 
 describe("/brigadev:ready (S3)", () => {
@@ -120,7 +121,8 @@ describe("/brigadev:ready (S3)", () => {
 	});
 
 	it("a stale approval is shown and asked again", async () => {
-		const path = put("a.md", approvePlan(READY, "2026-11-30").replace("a thing", "a thing, now"));
+		// Edited after its approval, then reviewed again: the approval is stale, the gate passes.
+		const path = put("a.md", withReview(approvePlan(READY, "2026-11-30").replace("a thing", "a thing, now")));
 		const { asked } = await run("a", { confirm: true });
 		assert.match(String(asked[0].body), /stale/);
 		assert.equal(approvalState(readFileSync(path, "utf8")), "current");

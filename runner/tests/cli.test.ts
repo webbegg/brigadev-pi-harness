@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { main } from "../src/cli.ts";
 import { approvePlan } from "../../lib/plan-gate.ts";
-import { approvedDocText, docText, git, isolateEnv, makeWorkspace, type Workspace } from "./fixture.ts";
+import { approvedDocText, docText, git, isolateEnv, makeWorkspace, reviewedText, type Workspace } from "./fixture.ts";
 
 let dir: string;
 let restoreEnv: () => void;
@@ -74,6 +74,17 @@ describe("brigadev-runner start", () => {
 			assert.match(result.stderr, /not approved/);
 			assert.match(result.stderr, /\/brigadev:ready/);
 			assert.doesNotMatch(result.stderr, /worktree|git repository/);
+		});
+
+		it("refuses an approved plan without a clean review of this version, naming the plan review (S8)", async () => {
+			const path = join(dir, "feature.md");
+			writeFileSync(path, approvePlan(docText([VALID], ["- S1: First behavior. Check: t1."]), "2026-11-30"));
+			const result = await cli(["start", path]);
+			assert.equal(result.code, 1);
+			assert.match(result.stderr, /no plan review of this version: ask the agent to run brigadev-plan-review/);
+			const blocked = approvePlan(reviewedText(docText([VALID], ["- S1: First behavior. Check: t1."])).replace("P2 0", "P2 1"), "2026-11-30");
+			writeFileSync(path, blocked);
+			assert.match((await cli(["start", path])).stderr, /open findings \(P2 1\)/);
 		});
 
 		it("refuses a plan edited since its approval", async () => {

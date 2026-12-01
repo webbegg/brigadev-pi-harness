@@ -40,6 +40,8 @@ import { redact } from "../lib/redact.ts";
 import { isChildSession, readSettings } from "../lib/runtime.ts";
 import { loadOutputSchema } from "../lib/structured-output.ts";
 import { takeSnapshot } from "../lib/worktree-snapshot.ts";
+import { localDate } from "../lib/plan-docs.ts";
+import { PLAN_REVIEW_AGENT, preparePlanReview, recordReviewFile, type PreparedReview } from "../lib/plan-review.ts";
 import { worktreeTreeResult } from "../lib/worktree-tree.ts";
 
 const MAX_PARALLEL_TASKS = 8;
@@ -205,6 +207,19 @@ function verifyRecordFor(request: LaunchRequest, log: VerifyLog, result: { faile
 	return buildVerifyRecord({ ts: new Date().toISOString(), branch: log.branch, ...log.keyed, runId, scope: parseRecheck(request.reason) ? "recheck" : "branch", categories: riskCategories(request.reason), rechecked: parseRecheck(request.reason), result });
 }
 
+/** Records a finished plan review into its plan (code writes the receipt, never the agent) and says what happened, for the parent. */
+function planReviewNote(review: PreparedReview, result: RunResult): string {
+	if (runStatus(result) !== "done") return `Plan review NOT recorded in ${review.docPath}: the run did not finish. Run it again.`;
+	try {
+		const outcome = recordReviewFile(review.docPath, review.fingerprint, result.structured, localDate(), result.runId);
+		if (!outcome.recorded) return `Plan review NOT recorded in ${review.docPath}: ${outcome.reason}.`;
+		const next = outcome.blocking > 0 ? "open P0–P2 findings block ready: correct the plan (logging why), then run the plan review again" : "no blocking findings: the user can approve it with /brigadev:ready or in the web plan view";
+		return `Plan review recorded in ${review.docPath}: ${outcome.receipt}. ${next}.`;
+	} catch (error) {
+		return `Plan review NOT recorded in ${review.docPath}: ${(error as Error).message}.`;
+	}
+}
+
 function routeLabel(route: ResolvedRoute, profileName: string | undefined): string {
 	if (route.profileKey && profileName) return `profile:${profileName}/${route.profileKey}`;
 	return route.modelSource === "none" ? "pi default" : route.modelSource;
@@ -367,11 +382,24 @@ export default function (pi: ExtensionAPI) {
 			return { content: [{ type: "text" as const, text: `Launch rejected by brigadev delegation rules:\n- cwd must be a checkout inside the project (${ctx.cwd}), such as ".worktrees/<name>"; got "${params.cwd}".` }], details: { mode: (params.tasks?.length ? "parallel" : "single") as Details["mode"], results: [] } as Details, isError: true };
 		}
 		const agents = loadAgents(ctx);
-		const requests: LaunchRequest[] = params.tasks?.length
+		const asked: LaunchRequest[] = params.tasks?.length
 			? params.tasks
 			: params.agent
 				? [{ agent: params.agent, task: params.task ?? "", reason: params.reason ?? "", allowedEditSurfaces: params.allowedEditSurfaces, featureDoc: params.featureDoc, skills: params.skills }]
 				: [];
+		// A plan review (plan-first-workflow S8) runs the task code writes, on the plan's fingerprint now; its result is recorded after the run.
+		const planReviews = new Map<number, PreparedReview>();
+		const planProblems: string[] = [];
+		const requests = asked.map((request, i) => {
+			if (request.agent !== PLAN_REVIEW_AGENT) return request;
+			const prepared = preparePlanReview(request, agents.find((a) => a.name === request.agent), ctx.cwd);
+			if ("problem" in prepared) {
+				planProblems.push(`${asked.length > 1 ? `task ${i + 1}: ` : ""}${prepared.problem}`);
+				return request;
+			}
+			planReviews.set(i, prepared);
+			return prepared.request;
+		});
 		const mode: Details["mode"] = params.tasks?.length ? "parallel" : "single";
 		const reject = (text: string) => ({ content: [{ type: "text" as const, text }], details: { mode, results: [] } as Details, isError: true });
 
@@ -380,7 +408,7 @@ export default function (pi: ExtensionAPI) {
 
 		const resolved = requests.map((request) => ({ request, agent: agents.find((a) => a.name === request.agent) }));
 		const admission = resolved.map(({ request, agent }) => admitLaunch(request, agent, agents));
-		const problems = admission.flatMap((found, i) => found.map((p) => (requests.length > 1 ? `task ${i + 1}: ${p}` : p)));
+		const problems = [...planProblems, ...admission.flatMap((found, i) => found.map((p) => (requests.length > 1 ? `task ${i + 1}: ${p}` : p)))];
 		// A writer's surfaces, the overlap check against running writers, and the outside-surface backstop are all the project's.
 		if (elsewhere && resolved.some(({ agent }) => agent?.writer)) problems.push("cwd runs read-only agents only; a writer works in the project, with allowedEditSurfaces relative to it");
 		problems.push(...writerConflicts(resolved.filter((r) => r.agent).map((r) => ({ agent: r.agent!, surfaces: r.request.allowedEditSurfaces ?? [] })), activeWriters));
@@ -530,9 +558,7 @@ export default function (pi: ExtensionAPI) {
 		repaintViewer?.();
 
 		try {
-			return toResult(
-				mode,
-				await runLaunch(
+			const launched = await runLaunch(
 					{ mode, tasks, results, signal, hooks, exposeCancel: (cancel) => void (cancelTask = cancel) },
 					{
 						slots,
@@ -552,8 +578,11 @@ export default function (pi: ExtensionAPI) {
 						view,
 						snapshot: () => takeSnapshot(exec, canonicalPath(cwd)),
 					},
-				),
-			);
+				);
+			const result = toResult(mode, launched);
+			const notes = [...planReviews].map(([index, review]) => planReviewNote(review, launched.details.results[index]));
+			if (notes.length > 0) result.content.push({ type: "text", text: notes.join("\n") });
+			return result;
 		} finally {
 			// Nothing of this launch can be cancelled any more; each task's last word reaches the bus (a task the launch abort ended included).
 			cancelTask = undefined;

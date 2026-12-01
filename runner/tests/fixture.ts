@@ -11,7 +11,7 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall, type FauxProviderHandle } from "@earendil-works/pi-ai/providers/faux";
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import type { Report, Storage } from "@earendil-works/pi-durable";
-import { approvePlan } from "../../lib/plan-gate.ts";
+import { approvePlan, planFingerprint, REVIEWED_PREFIX, setHeaderLine } from "../../lib/plan-gate.ts";
 import { openRunner, type Runner } from "../src/runner.ts";
 import type { PrDeps } from "../src/pr.ts";
 import { defaultDeps, type TicketDeps } from "../src/tasks.ts";
@@ -161,9 +161,14 @@ export function docText(tickets: string[], specs: string[] = SPECS): string {
 	return ["# Feature", "Objective: fixture.", "", "## Specs", ...specs, "", "## Tasks", ...tickets, "", "## Log", "- L1 (2026-11-20): start", ""].join("\n");
 }
 
-/** `docText` that passes the ready gate and carries a current approval (plan-first-workflow S4): what `start` requires. Its specs default to S1 only. */
+/** `text` with a clean plan review of this version (plan-first-workflow S8), which the ready gate requires. */
+export function reviewedText(text: string): string {
+	return setHeaderLine(text, REVIEWED_PREFIX, `Reviewed: ${planFingerprint(text)} (2026-11-30) P0 0, P1 0, P2 0, P3 0`);
+}
+
+/** `docText` that passes the ready gate (reviewed) and carries a current approval (plan-first-workflow S4, S8): what `start` requires. Its specs default to S1 only. */
 export function approvedDocText(tickets: string[], specs: string[] = [SPECS[0]]): string {
-	return approvePlan(docText(tickets, specs), "2026-11-30");
+	return approvePlan(reviewedText(docText(tickets, specs)), "2026-11-30");
 }
 
 export function readDoc(ws: Workspace): string {

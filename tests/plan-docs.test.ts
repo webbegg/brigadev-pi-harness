@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { approvePlanFile, createPlanScanner, displayPath, isPlanName, listPlans, MAX_PLAN_BYTES, PlanRefused, planSnapshot } from "../lib/plan-docs.ts";
 import { approvalState, approvePlan, planFingerprint } from "../lib/plan-gate.ts";
+import { withReview } from "./helpers/plan.ts";
 
-const READY = [
+const READY = withReview([
 	"# Ready feature",
 	"Objective: x. Branch: `feat/x`. Delivery: single PR. Tests: `npm test`.",
 	"",
@@ -19,7 +20,7 @@ const READY = [
 	"## Log",
 	'- L1 (2026-11-30): "build x"',
 	"",
-].join("\n");
+].join("\n"));
 const NOT_READY = READY.replace("- S1: a thing. Check: `npm test`.", "- S1: a thing.");
 
 const root = mkdtempSync(join(tmpdir(), "plan-docs-"));
@@ -197,7 +198,7 @@ describe("approvePlanFile (the web UI's Approve)", () => {
 	});
 
 	it("re-approves a stale plan (edited after its approval)", () => {
-		const edited = approvePlan(READY, "2026-11-29").replace("a thing", "a better thing");
+		const edited = withReview(approvePlan(READY, "2026-11-29").replace("a thing", "a better thing"));
 		const dir = tasksDir({ "a.md": edited });
 		assert.equal(approvalState(edited), "stale");
 		approvePlanFile(dir, "a.md", planFingerprint(edited), "2026-11-30");
