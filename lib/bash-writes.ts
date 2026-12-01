@@ -4,7 +4,7 @@
 // after the fact by the worktree snapshot comparison.
 
 import { relative, resolve, sep } from "node:path";
-import { basename, blankConditionals, blankHeredocs, SHELLS, tokenize, unwrap } from "./command-classifier.ts";
+import { basename, blankConditionals, blankHeredocs, hiddenSubstitutions, SHELLS, tokenize, unwrap } from "./command-classifier.ts";
 import { isWithinSurfaces } from "./edit-surfaces.ts";
 import { canonicalPath, expandHome, isInside } from "./paths.ts";
 
@@ -125,15 +125,18 @@ export function extractWriteTargets(command: string, cwd: string): string[] {
 		if (!found.includes(path)) found.push(path);
 	};
 
-	const walk = (text: string) => {
+	const walk = (text: string, depth = 0) => {
 		// Directory to return to at each open `(`: a subshell's cd ends at its `)`.
 		const scopes: Array<string | undefined> = [];
+		// Every directory a segment starts in: where a backtick or quoted `$(…)` runs is one of them.
+		const dirs = new Set<string | undefined>([dir]);
 		// Open `case` statements, as the scope depth they started at: while one is
 		// innermost, a `)` with no `(` to close ends a pattern, not a subshell.
 		const cases: number[] = [];
 		for (const segment of tokenize(blankConditionals(blankHeredocs(text)), { redirections: true })) {
 			if (segment.before === "(") scopes.push(dir);
 			else if (segment.before === ")" && scopes.length > 0 && cases[cases.length - 1] !== scopes.length) dir = scopes.pop();
+			dirs.add(dir);
 
 			for (const redirect of segment.redirects) {
 				if (!isDescriptorDuplication(redirect.op, redirect.target)) add(redirect.target);
@@ -164,6 +167,17 @@ export function extractWriteTargets(command: string, cwd: string): string[] {
 				for (const raw of commandTargets(name, args)) add(raw);
 			}
 		}
+		// What a backtick or a double-quoted `$(…)` runs (#117): `tokenize` keeps it in one word. Its place among the cds is not known,
+		// so a relative target is resolved from each directory the command passes through (more targets, never fewer).
+		if (depth >= 4) return;
+		const after = dir;
+		for (const inner of hiddenSubstitutions(blankHeredocs(text))) {
+			for (const from of dirs) {
+				dir = from;
+				walk(inner, depth + 1);
+			}
+		}
+		dir = after;
 	};
 
 	walk(command);
