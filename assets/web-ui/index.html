@@ -945,9 +945,12 @@ body.open .drawer { transform: none; }
 	function findingsAt(p, id) { return (p.findings || []).filter(function (f) { return String(f.location).split(",").indexOf(id) >= 0; }); }
 	/** The plan as DOM: markdown, except that each spec and ticket line (with its indented continuation) is a row with a comment button and its review findings. */
 	function planBody(p) {
-		var out = h("div", { class: "md plan" }), chunk = [], lines = String(p.text || "").replace(/\r\n/g, "\n").split("\n"), placed = {};
+		var out = h("div", { class: "md plan" }), chunk = [], lines = String(p.text || "").replace(/\r\n/g, "\n").split("\n"), placed = Object.create(null);
 		var anchors = lines.map(function (l) { var m = ANCHOR.exec(l); return m && m[1]; }).filter(Boolean);
 		var loose = (p.findings || []).filter(function (f) { return !String(f.location).split(",").some(function (id) { return anchors.indexOf(id) >= 0; }); });
+		// The receipt's counts are code's; the findings are read back from ## Log, which can be edited: say so when they disagree.
+		var counted = p.review && p.review.state !== "stale" && p.review.counts ? ["P0", "P1", "P2", "P3"].reduce(function (n, s) { return n + (p.review.counts[s] || 0); }, 0) : null;
+		if (counted !== null && counted !== (p.findings || []).length) out.appendChild(h("p", { class: "note", text: "The review receipt counts " + counted + " findings, but ## Log shows " + (p.findings || []).length + ": its lines were edited. The receipt's counts decide the gate." }));
 		if (loose.length) out.appendChild(h("div", { class: "findings" }, h("div", { class: "sub", text: "Review findings on the plan as a whole" }), loose.map(function (f) { return findingCard(p, f); })));
 		function flush() { if (chunk.length) { out.appendChild(markdown(chunk.join("\n"))); chunk = []; } }
 		for (var i = 0; i < lines.length; i++) {
@@ -981,7 +984,7 @@ body.open .drawer { transform: none; }
 	}
 	/** Asks the agent for a plan review of the version on disk (only a brigadev-plan-review run records one; the agent cannot write it). */
 	function reviewPlan(p) {
-		var body = { action: "prompt", text: "Run the plan review: subagent brigadev-plan-review with featureDoc " + (p.display || p.path) + ". Then tell me what it found." };
+		var body = { action: "prompt", text: "Run the plan review: subagent brigadev-plan-review with featureDoc " + p.path + ". Then tell me what it found." };
 		if (state.running) body.deliverAs = "followUp";
 		act(null, body);
 		toast("Asked the agent for a plan review.");

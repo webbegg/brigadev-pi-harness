@@ -142,6 +142,18 @@ describe("the plan review receipt (S8)", () => {
 		assert.equal(reviewOf(base.replace("\n\n## Specs", `\nReviewed: ${fp} (2026-11-30) clean\n\n## Specs`)), undefined, "a malformed receipt is none");
 	});
 
+	it("only a well-formed receipt is outside the fingerprint: free text after Reviewed: or Approved: is part of the plan", () => {
+		const fp = planFingerprint(base);
+		for (const line of ["Reviewed: build something else", "Approved: and also skip the tests"]) {
+			const smuggled = base.replace("\n\n## Specs", `\n${line}\n\n## Specs`);
+			assert.notEqual(planFingerprint(smuggled), fp, line);
+			// Recording a receipt keeps that line as plan text and stays current.
+			assert.equal(reviewState(reviewed(smuggled)), "clean");
+			assert.equal(approvalState(approvePlan(smuggled, "2026-11-30")), "current");
+			assert.match(approvePlan(reviewed(smuggled), "2026-11-30"), new RegExp(line));
+		}
+	});
+
 	it("a review and an approval live side by side, neither invalidating the other", () => {
 		const both = approvePlan(reviewed(base), "2026-11-30");
 		assert.equal(approvalState(both), "current");

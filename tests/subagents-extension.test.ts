@@ -584,6 +584,14 @@ const plan = /Review the plan \`([^\`]+)\`/.exec(task)?.[1];
 writeFileSync(plan + ".task", task);
 const text = readFileSync(plan, "utf8");
 if (text.includes("EDIT-DURING")) writeFileSync(plan, text.replace("a thing", "a changed thing"));
+if (text.includes("NO-RESULT")) {
+	line({ type: "session", version: 3, id: "fake", timestamp: new Date().toISOString(), cwd: process.cwd() });
+	line({ type: "agent_start" });
+	line({ type: "message_end", message: message({ content: [{ type: "text", text: "looks fine to me" }], stopReason: "stop" }) });
+	line({ type: "agent_end", messages: [], willRetry: false });
+	line({ type: "agent_settled", aborted: false });
+	process.exit(0);
+}
 const findings = text.includes("WANT-P2") ? [{ id: "F1", severity: "P2", location: "S1", problem: "Two readings of S1.", impact: "Wrong result.", correction: "Pick one." }] : [];
 line({ type: "session", version: 3, id: "fake", timestamp: new Date().toISOString(), cwd: process.cwd() });
 line({ type: "agent_start" });
@@ -616,7 +624,9 @@ line({ type: "agent_settled", aborted: false });
 	};
 	let n = 0;
 	const planFile = (text: string) => {
-		const file = path.join(cwd, `plan-${++n}.md`);
+		const tasks = path.join(repoDocsDir(cwd), "tasks");
+		fs.mkdirSync(tasks, { recursive: true });
+		const file = path.join(tasks, `plan-${++n}.md`);
 		fs.writeFileSync(file, text);
 		return file;
 	};
@@ -655,11 +665,24 @@ line({ type: "agent_settled", aborted: false });
 		});
 	});
 
-	it("is rejected without a featureDoc, or for a file that is not a plan", async () => {
+	it("records nothing when the reviewer returns no result", { timeout: 60_000 }, async () => {
+		await withReviewer(async (review) => {
+			const file = planFile(PLAN("NO-RESULT"));
+			const result = await review({ featureDoc: file, task: "" });
+			assert.equal(gate.reviewOf(fs.readFileSync(file, "utf8")), undefined);
+			assert.match(text(result), /Plan review NOT recorded/);
+		});
+	});
+
+	it("is rejected without a featureDoc, outside the repo docs tasks/, or for a file that is not a plan", async () => {
 		await withReviewer(async (review) => {
 			assert.match(text(await review({ task: "x" })), /Launch rejected[\s\S]*needs featureDoc/);
 			assert.match(text(await review({ task: "x", featureDoc: "missing.md" })), /not a readable plan file/);
 			assert.match(text(await review({ task: "x", featureDoc: planFile("# F\nno log\n") })), /no ## Log section/);
+			const outside = path.join(cwd, "plan.md");
+			fs.writeFileSync(outside, PLAN());
+			assert.match(text(await review({ task: "x", featureDoc: outside })), /reviews only a plan in the repo docs tasks\/ folder/);
+			assert.equal(fs.readFileSync(outside, "utf8"), PLAN());
 		});
 	});
 });

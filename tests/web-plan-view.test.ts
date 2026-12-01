@@ -56,11 +56,14 @@ test("plan view: review findings sit at the anchors their location names (the fi
 	assert.deepEqual(findingsAt(p, "T2").map((f) => f.id), ["F2"]);
 	assert.deepEqual(findingsAt(p, "S10").map((f) => f.id), [], "S1 is not S10");
 	assert.match(page, /if \(placed\[f\.id\]\) return false;/);
+	assert.match(page, /placed = Object\.create\(null\);/, "an id like `constructor` is not already placed (R1-003)");
+	assert.match(page, /The review receipt counts " \+ counted \+ " findings, but ## Log shows/);
 	assert.match(page, /"Review findings on the plan as a whole"/);
 });
 
 test("plan view: Review asks the agent for a brigadev-plan-review run; the page never writes a review (S8)", () => {
-	assert.match(page, /text: "Run the plan review: subagent brigadev-plan-review with featureDoc " \+ \(p\.display \|\| p\.path\)/);
+	// The absolute path: the launch takes ~/ too, but the agent gets the exact file (B1).
+	assert.match(page, /text: "Run the plan review: subagent brigadev-plan-review with featureDoc " \+ p\.path \+/);
 	assert.doesNotMatch(page, /action: "review-plan"|Reviewed: sha256/, "no page action records a review");
 	assert.match(page, /current \|\| reviewed \|\| p\.tooLarge \? null : h\("button", \{ class: "btn", onclick: function \(\) \{ reviewPlan\(p\); \}/);
 });

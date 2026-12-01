@@ -5,11 +5,14 @@
 // Pi-free, so it can be tested without a session.
 
 import { lstatSync } from "node:fs";
-import { resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { AgentDefinition } from "./agents.ts";
+import { isPlanName } from "./bus.ts";
 import type { LaunchRequest } from "./delegation.ts";
+import { canonicalPath, expandHome } from "./paths.ts";
 import { readPlanText } from "./plan-file.ts";
-import { BLOCKING, planFingerprint, REVIEWED_PREFIX, reviewOf, SEVERITIES, type Severity, setHeaderLine } from "./plan-gate.ts";
+import { BLOCKING, planFingerprint, REVIEWED_LINE, reviewOf, SEVERITIES, type Severity, setHeaderLine } from "./plan-gate.ts";
+import { repoDocsDir } from "./repo-docs.ts";
 import { appendLogLine, sectionRange, writeFileAtomic } from "./ticket-list.ts";
 
 export const PLAN_REVIEW_AGENT = "brigadev-plan-review";
@@ -27,16 +30,22 @@ export interface PlanFinding {
 const MAX_FIELD = 600;
 const FIELDS = ["id", "severity", "location", "problem", "impact", "correction"] as const;
 const FINDING_LINE = /^- L\d+ \(\d{4}-\d{2}-\d{2}\): plan review (sha256:[0-9a-f]{16}) (\S+) (P[0-3]) (\S+): (.*?) Impact: (.*?) Fix: (.*)$/;
+/** A review's summary line: its findings follow it. A finding's own text never matches (its line has the id after the fingerprint). */
+const SUMMARY_LINE = /^- L\d+ \(\d{4}-\d{2}-\d{2}\): plan review (sha256:[0-9a-f]{16}): P0 \d+, P1 \d+, P2 \d+, P3 \d+(?: \(run [^)]*\))?$/;
+const nonEmpty = (value: unknown) => typeof value === "string" && value.trim() !== "";
 
-/** The reviewer's result, or undefined when it is not one: an unknown severity or shape is rejected, never read as clean. */
+/**
+ * The reviewer's result, or undefined when it is not one: an unknown severity, an empty field, or no `reviewed` (what it read) is
+ * rejected, never read as clean. The schema says the same on the child's side; this does not rely on it.
+ */
 export function parseReviewResult(structured: unknown): { findings: PlanFinding[] } | undefined {
 	if (!structured || typeof structured !== "object") return undefined;
-	const findings = (structured as { findings?: unknown }).findings;
-	if (!Array.isArray(findings)) return undefined;
+	const { findings, reviewed } = structured as { findings?: unknown; reviewed?: unknown };
+	if (!Array.isArray(findings) || !nonEmpty(reviewed)) return undefined;
 	for (const finding of findings) {
 		if (!finding || typeof finding !== "object") return undefined;
 		const record = finding as Record<string, unknown>;
-		if (FIELDS.some((field) => typeof record[field] !== "string")) return undefined;
+		if (FIELDS.some((field) => !nonEmpty(record[field]))) return undefined;
 		if (!(SEVERITIES as readonly string[]).includes(record.severity as string)) return undefined;
 	}
 	return { findings: findings.map((f) => Object.fromEntries(FIELDS.map((field) => [field, (f as Record<string, string>)[field]])) as unknown as PlanFinding) };
@@ -56,10 +65,18 @@ export const countsLine = (counts: Record<Severity, number>) => SEVERITIES.map((
 export function recordPlanReview(text: string, date: string, fingerprint: string, findings: readonly PlanFinding[], runId?: string): string {
 	if (planFingerprint(text) !== fingerprint) throw new Error(`the plan is another version than the reviewed ${fingerprint}`);
 	const counts = Object.fromEntries(SEVERITIES.map((s) => [s, findings.filter((f) => f.severity === s).length])) as Record<Severity, number>;
-	let out = setHeaderLine(text, REVIEWED_PREFIX, `Reviewed: ${fingerprint} (${date}) ${countsLine(counts)}`);
-	out = appendLogLine(out, date, `plan review ${fingerprint}: ${countsLine(counts)}${runId ? ` (run ${oneLine(runId)})` : ""}`);
-	findings.forEach((finding, i) => {
-		const id = /^[A-Za-z0-9-]{1,12}$/.test(finding.id) ? finding.id : `F${i + 1}`;
+	let out = setHeaderLine(text, REVIEWED_LINE, `Reviewed: ${fingerprint} (${date}) ${countsLine(counts)}`);
+	out = appendLogLine(out, date, `plan review ${fingerprint}: ${countsLine(counts)}${runId ? ` (run ${oneLine(runId).replace(/[()]/g, "")})` : ""}`);
+	// Ids are unique within a review: an odd or repeated one gets the next free F<n>.
+	const used = new Set<string>();
+	const nextFree = () => {
+		let n = 1;
+		while (used.has(`F${n}`) || findings.some((f) => f.id === `F${n}`)) n += 1;
+		return `F${n}`;
+	};
+	findings.forEach((finding) => {
+		const id = /^[A-Za-z0-9-]{1,12}$/.test(finding.id) && !used.has(finding.id) ? finding.id : nextFree();
+		used.add(id);
 		const location = oneLine(finding.location).replace(/\s+/g, "").slice(0, 40) || "plan";
 		out = appendLogLine(out, date, `plan review ${fingerprint} ${id} ${finding.severity} ${location}: ${oneLine(finding.problem)} Impact: ${oneLine(finding.impact)} Fix: ${oneLine(finding.correction)}`);
 	});
@@ -74,13 +91,13 @@ export function reviewFindings(text: string): PlanFinding[] {
 	const log = sectionRange(lines, "Log");
 	if (!log) return [];
 	// A review of the same version recorded twice: only the last one's lines.
-	const found = new Map<string, PlanFinding>();
+	let found: PlanFinding[] = [];
 	for (let i = log.start; i < log.end; i += 1) {
-		if (lines[i].includes(`plan review ${review.fingerprint}: `)) found.clear();
+		if (SUMMARY_LINE.exec(lines[i])?.[1] === review.fingerprint) found = [];
 		const match = FINDING_LINE.exec(lines[i]);
-		if (match?.[1] === review.fingerprint) found.set(match[2], { id: match[2], severity: match[3] as Severity, location: match[4], problem: match[5], impact: match[6], correction: match[7] });
+		if (match?.[1] === review.fingerprint) found.push({ id: match[2], severity: match[3] as Severity, location: match[4], problem: match[5], impact: match[6], correction: match[7] });
 	}
-	return [...found.values()];
+	return found;
 }
 
 export type RecordOutcome = { recorded: true; receipt: string; blocking: number } | { recorded: false; reason: string };
@@ -104,7 +121,7 @@ export function recordReviewFile(path: string, launched: string, structured: unk
 	const out = recordPlanReview(text, date, launched, result.findings, runId);
 	writeFileAtomic(path, out);
 	const review = reviewOf(out)!;
-	return { recorded: true, receipt: out.split("\n").find((line) => REVIEWED_PREFIX.test(line))!, blocking: BLOCKING.reduce((sum, s) => sum + review.counts[s], 0) };
+	return { recorded: true, receipt: out.split("\n").find((line) => REVIEWED_LINE.test(line.replace(/\r$/, "")))!.replace(/\r$/, ""), blocking: BLOCKING.reduce((sum, s) => sum + review.counts[s], 0) };
 }
 
 export interface PreparedReview {
@@ -115,13 +132,19 @@ export interface PreparedReview {
 
 /**
  * A plan review launch as code runs it: the packaged agent only (an override's instructions are not the reviewer a receipt vouches for),
- * a `featureDoc` that is a readable plan, its fingerprint now, and the task written by code: the parent's task, reason, and skills are
- * dropped, so nothing of the author's reaches the reviewer but the plan itself.
+ * a `featureDoc` that is a plan file in the repo docs `tasks/` (code writes into it, so never any other file), its fingerprint now,
+ * and the task written by code: the parent's task, reason, skills, and featureDoc section are dropped, so nothing of the author's
+ * reaches the reviewer but the plan itself. The doc is named as the plan view and `/brigadev:ready` name it: a path (`~/` or
+ * from `cwd`) or a bare file name in `tasks/`.
  */
-export function preparePlanReview(request: LaunchRequest, agent: AgentDefinition | undefined, cwd: string): PreparedReview | { problem: string } {
+export function preparePlanReview(request: LaunchRequest, agent: AgentDefinition | undefined, cwd: string, tasksDir: string = join(repoDocsDir(cwd), "tasks")): PreparedReview | { problem: string } {
 	if (agent && agent.source !== "package") return { problem: `${PLAN_REVIEW_AGENT} must be the packaged agent: its result becomes the plan's Reviewed: receipt, so a ${agent.source} override (${agent.filePath}) cannot run it` };
-	if (!request.featureDoc?.trim()) return { problem: `${PLAN_REVIEW_AGENT} needs featureDoc: the plan to review` };
-	const docPath = resolve(cwd, request.featureDoc);
+	const asked = request.featureDoc?.trim();
+	if (!asked) return { problem: `${PLAN_REVIEW_AGENT} needs featureDoc: the plan to review` };
+	const docPath = /[\\/]/.test(asked) || asked.startsWith("~") ? resolve(cwd, expandHome(asked)) : join(tasksDir, asked);
+	if (!isPlanName(basename(docPath)) || canonicalPath(dirname(docPath)) !== canonicalPath(tasksDir)) {
+		return { problem: `${PLAN_REVIEW_AGENT} reviews only a plan in the repo docs tasks/ folder (${tasksDir}), named <name>.md: got ${JSON.stringify(asked)}` };
+	}
 	let text: string | undefined;
 	try {
 		text = lstatSync(docPath).isFile() ? readPlanText(docPath) : undefined;
@@ -131,7 +154,7 @@ export function preparePlanReview(request: LaunchRequest, agent: AgentDefinition
 	if (text === undefined) return { problem: `${PLAN_REVIEW_AGENT}: ${docPath} is not a readable plan file (a regular file of at most 512 KB)` };
 	if (!sectionRange(text.replace(/\r\n/g, "\n").split("\n"), "Log")) return { problem: `${PLAN_REVIEW_AGENT}: ${docPath} has no ## Log section, where the review is recorded` };
 	const fingerprint = planFingerprint(text);
-	return { request: { agent: request.agent, task: planReviewTask(docPath, fingerprint), reason: "plan review before approval", featureDoc: docPath }, docPath, fingerprint };
+	return { request: { agent: request.agent, task: planReviewTask(docPath, fingerprint), reason: "plan review before approval" }, docPath, fingerprint };
 }
 
 /** The reviewer's whole task, written by code: the document and the version only, so the author cannot suggest a verdict. */

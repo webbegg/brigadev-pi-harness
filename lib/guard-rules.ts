@@ -148,7 +148,7 @@ export function writesPlanApproval(toolName: string, input: unknown, current: st
 	if (!edits) return false;
 	const after = current === undefined ? undefined : replayEdits(current, edits);
 	if (after !== undefined) return receiptChanged(current, after);
-	const namesReceipt = (text: string) => /approved|reviewed/i.test(fuzzyNormal(text));
+	const namesReceipt = (text: string) => /approved|reviewed:/i.test(fuzzyNormal(text));
 	return edits.some((edit) => namesReceipt(edit.newText)) || (current !== undefined && namesReceipt(current));
 }
 
