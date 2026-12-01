@@ -8,7 +8,7 @@
 //   - credential stores by name (`security`, `.git-credentials`, `.netrc`, `.config/gh`, `hosts.yml`, `credential-osxkeychain`);
 //   - a shell that reads its program from stdin (a heredoc, a pipe): opaque, so blocked.
 // The verifier (read-only) also may not write through a flag (`--output`, `--ext-diff`, `--textconv`) or run an interpreter with inline code.
-import { basename, blankHeredocs, SHELLS, tokenize, unwrap } from "../../lib/command-classifier.ts";
+import { basename, blankHeredocs, hiddenSubstitutions, SHELLS, tokenize, unwrap } from "../../lib/command-classifier.ts";
 
 const BLOCK = (what: string, why = "the runner contains the agent's credentials"): string => `Blocked by brigadev guard: ${what} (${why}). Use plain git for local work and commit on the branch; the runner pushes and opens the PR.`;
 
@@ -35,9 +35,17 @@ interface Seg {
 	raw: string[];
 	/** The command and its arguments, wrappers and assignments stripped. */
 	argv: string[];
+	/** A script nested deeper than the rules read (`bash -c`, `eval`, a substitution): blocked, since it cannot be inspected. */
+	tooDeep?: boolean;
 }
 
-/** Every command of a string, with the scripts of `bash -c '…'` and `eval` expanded in place of their shell, and `$(…)` and backticks as commands of their own. */
+const MAX_DEPTH = 4;
+const TOO_DEEP: Seg = { raw: [], argv: [], tooDeep: true };
+
+/**
+ * Every command of a string, with the scripts of `bash -c '…'` and `eval` expanded in place of their shell, and `$(…)` and backticks as commands of their own,
+ * double-quoted ones included (#117: `"$(git config alias.p push)"` is one word to `tokenize`).
+ */
 function segmentsOf(command: string, depth = 0): Seg[] {
 	const out: Seg[] = [];
 	for (const segment of tokenize(blankHeredocs(command.replaceAll("`", ";")), { redirections: true })) {
@@ -46,13 +54,14 @@ function segmentsOf(command: string, depth = 0): Seg[] {
 		out.push({ raw: segment.argv, argv });
 		if (argv.length === 0) continue;
 		const name = basename(argv[0]);
-		if ((SHELLS.has(name) || name === "eval") && depth < 4) {
+		if (SHELLS.has(name) || name === "eval") {
 			const args = argv.slice(1);
 			const flag = name === "eval" ? 0 : args.findIndex((arg) => /^-[a-z]*c[a-z]*$/.test(arg));
 			const script = name === "eval" ? args.join(" ") : flag >= 0 ? args[flag + 1] : undefined;
-			if (script !== undefined) out.push(...segmentsOf(script, depth + 1));
+			if (script !== undefined) out.push(...(depth < MAX_DEPTH ? segmentsOf(script, depth + 1) : [TOO_DEEP]));
 		}
 	}
+	for (const inner of hiddenSubstitutions(blankHeredocs(command))) out.push(...(depth < MAX_DEPTH ? segmentsOf(inner, depth + 1) : [TOO_DEEP]));
 	return out;
 }
 
@@ -195,6 +204,7 @@ export function containmentReason(command: string): string | undefined {
 	if (HEREDOC_TO_SHELL.test(command)) return BLOCK("a shell fed a heredoc or here-string runs a program that cannot be inspected", "the guard reads commands, not scripts");
 	if (CREDENTIAL_STORE.test(command)) return BLOCK("it names a credential store (keychain helper, .git-credentials, .netrc, the gh config)", "agents never read the user's credential stores");
 	for (const seg of segmentsOf(command)) {
+		if (seg.tooDeep) return BLOCK("a command nested too deep in shells or substitutions to be inspected", "the guard reads commands, not scripts");
 		const set = protectedVar(seg);
 		if (set) return BLOCK(`it sets or unsets ${set}, a credential or containment variable`);
 		if (seg.argv.length === 0) continue;
@@ -221,6 +231,7 @@ const INLINE_CODE: Array<{ name: RegExp; flag: RegExp }> = [
 export function readOnlyExtraReason(command: string): string | undefined {
 	const blocked = (what: string) => `Blocked by brigadev guard: the verifier is read-only (${what}). It never edits, commits, or changes git state; run probes in a scratch copy outside the worktree.`;
 	for (const seg of segmentsOf(command)) {
+		if (seg.tooDeep) return blocked("a command nested too deep to be inspected");
 		if (seg.argv.length === 0) continue;
 		const name = basename(seg.argv[0]);
 		const args = seg.argv.slice(1);
