@@ -33,8 +33,8 @@ import { containmentReason, readOnlyExtraReason } from "./containment-rules.ts";
 import { costBlock } from "./cost.ts";
 import { ASK_TOOL, commandApproved } from "./decision.ts";
 import { nodeExec } from "./exec.ts";
-import { REVIEW_ROLE, REVIEW_TOOL } from "./review.ts";
-import { READ_ONLY_ROLES, RoleDoc, VERDICT_TOOL, VERIFY_TOOLS } from "./verify.ts";
+import { REVIEW_ROLE } from "./review.ts";
+import { READ_ONLY_ROLES, readOnlyToolsFor, RoleDoc, VERIFY_ROLE, VERIFY_TOOLS } from "./verify.ts";
 
 /** The agent name on evidence records the worker's `check` calls write. */
 export const RUNNER_AGENT = "runner-worker";
@@ -334,8 +334,8 @@ export function createGuard(options: GuardOptions) {
 export function guardExtension(options: GuardOptions) {
 	const guard = createGuard(options);
 	// A conversation whose `RoleDoc` names a read-only role (verify, review) is decided by the read-only rules instead, each with its own result tool.
-	const verifier = createGuard({ ...options, tools: ["read", "bash", VERDICT_TOOL], readOnly: true });
-	const reviewer = createGuard({ ...options, tools: ["read", "bash", REVIEW_TOOL], readOnly: true });
+	const verifier = createGuard({ ...options, tools: readOnlyToolsFor(VERIFY_ROLE), readOnly: true });
+	const reviewer = createGuard({ ...options, tools: readOnlyToolsFor(REVIEW_ROLE), readOnly: true });
 	return defineExtension({
 		name: "brigadev-guard",
 		hooks: [

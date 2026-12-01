@@ -7,7 +7,8 @@
 //   tests/command-classifier.test.ts  `rm -rf build` is destructive; `rm -rf /` is a hard deny.
 // The evidence/docs dir is BRIGADEV_HOME in a temp dir (isolateEnv), so the real ~/.brigadev is never written.
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -21,6 +22,7 @@ import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { evidenceFile } from "../../lib/evidence.ts";
 import { repoDocsDir } from "../../lib/repo-docs.ts";
 import { createGuard, guardExtension, type GuardCall } from "../src/guard.ts";
+import { readOnlyToolsFor } from "../src/verify.ts";
 import { FEATURE_BRANCH, git, isolateEnv, makeWorkspace, type Isolation, type Workspace } from "./fixture.ts";
 
 let env: Isolation;
@@ -293,6 +295,22 @@ const VERIFY_CASES: Case[] = [
 	{ name: "npm test", call: () => bash("npm test"), expect: "allow" },
 	{ name: "a scratch copy outside the worktree", call: () => bash("S=$(mktemp -d) && rsync -a --exclude .git ./ \"$S/work/\" && echo hi > /tmp/brigadev-verify-probe.txt"), expect: "allow" },
 ];
+
+describe("each read-only role gets only its own result tool (plan-first S9)", () => {
+	it("verify: verify_verdict, not review_findings; review: review_findings, not verify_verdict; an unreadable role is decided as verify", async () => {
+		const cwd = mkdtempSync(join(tmpdir(), "brigadev-roles-"));
+		try {
+			const decide = (role: string | undefined, name: string) => createGuard({ cwd, readOnly: true, tools: readOnlyToolsFor(role) }).decide({ name, arguments: {} } as never);
+			assert.equal(await decide("verify", "verify_verdict"), undefined);
+			assert.match((await decide("verify", "review_findings")) ?? "", /Blocked/);
+			assert.equal(await decide("review", "review_findings"), undefined);
+			assert.match((await decide("review", "verify_verdict")) ?? "", /Blocked/);
+			assert.deepEqual(readOnlyToolsFor(undefined), readOnlyToolsFor("verify"));
+		} finally {
+			rmSync(cwd, { recursive: true, force: true });
+		}
+	});
+});
 
 describe("verify guard: read-only (A4)", { concurrency: 8 }, () => {
 	before(() => {

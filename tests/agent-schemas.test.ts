@@ -117,6 +117,8 @@ describe("brigadev-verify agent", () => {
 	});
 });
 
+const SPEC_LIST = /^(?:none|[SA][0-9]+(?:, ?[SA][0-9]+)*)$/;
+
 describe("brigadev-verify schema", () => {
 	const report = {
 		verdicts: [{ spec: "S1", verdict: "met", evidence: "probe" }],
@@ -149,8 +151,11 @@ describe("brigadev-verify schema", () => {
 	it("a blocker names the spec items it breaks or leaves unmet (S#, A#, a list), or none: a fix ticket is linked to them (plan-first S9)", () => {
 		const schema = schemaOf("brigadev-verify");
 		for (const spec of ["S1", "A2", "S1, S3", "S1,S12", "none"]) assert.deepEqual(validateAgainstSchema(schema, { ...report, blockers: [{ summary: "s", reproduction: "r", spec }] }), [], spec);
-		for (const spec of ["", "S", "spec 1", "S1; rm -rf", "S1 and S2"]) assert.equal(validateAgainstSchema(schema, { ...report, blockers: [{ summary: "s", reproduction: "r", spec }] }).length, 1, spec);
+		assert.equal(validateAgainstSchema(schema, { ...report, blockers: [{ summary: "s", reproduction: "r", spec: "" }] }).length, 1, "empty");
 		assert.equal(validateAgainstSchema(schema, { ...report, blockers: [{ summary: "s", reproduction: "r" }] }).length, 1, "required");
+		// The format is the schema's documented pattern (the model sees it; the runner's verdict tool enforces it in code, linear): the same one.
+		const pattern = ((schema.properties as any).blockers.items.properties.spec.pattern ?? "") as string;
+		assert.equal(pattern, SPEC_LIST.source);
 	});
 
 	it("allows only the documented verdicts", () => {

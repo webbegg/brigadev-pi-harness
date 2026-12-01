@@ -6,10 +6,11 @@
  *
  * The validator covers the JSON Schema subset our agent schemas use: type
  * (string or list), properties, required, additionalProperties: false,
- * items, enum, minItems, minLength, minProperties, pattern. Other keywords are ignored.
- * A pattern is checked on values of at most MAX_PATTERN_INPUT characters (a
- * longer one is a violation): a project schema's pattern is not ours to vet,
- * and a backtracking one must not hang the parent on a crafted output.
+ * items, enum, minItems, minLength, minProperties. Other keywords are ignored,
+ * `pattern` included on purpose: a project schema's pattern is not ours to
+ * vet, and a backtracking one would hang the parent on a crafted output (no
+ * length cap prevents that). A format that matters is checked by the code
+ * that reads the result (e.g. runner/src/verify.ts SPEC_LIST).
  */
 
 import { readFileSync } from "node:fs";
@@ -32,20 +33,6 @@ function matchesType(expected: string, value: unknown): boolean {
 	return typeOf(value) === expected;
 }
 
-export const MAX_PATTERN_INPUT = 10_000;
-
-/** JSON Schema patterns are ECMA-262 with the u flag; one that compiles only without it (`\-`) is still taken. */
-function compilePattern(source: string): RegExp | undefined {
-	for (const flags of ["u", ""]) {
-		try {
-			return new RegExp(source, flags);
-		} catch {
-			// next
-		}
-	}
-	return undefined;
-}
-
 function check(schema: JsonSchema, value: unknown, path: string, errors: string[]): void {
 	const types = typeof schema.type === "string" ? [schema.type] : Array.isArray(schema.type) ? (schema.type as string[]) : [];
 	if (types.length > 0 && !types.some((t) => matchesType(t, value))) {
@@ -57,12 +44,6 @@ function check(schema: JsonSchema, value: unknown, path: string, errors: string[
 	}
 	if (typeof value === "string" && typeof schema.minLength === "number" && value.length < schema.minLength) {
 		errors.push(`${path}: expected at least ${schema.minLength} characters`);
-	}
-	if (typeof value === "string" && typeof schema.pattern === "string") {
-		const pattern = compilePattern(schema.pattern);
-		if (!pattern) errors.push(`${path}: the schema's pattern does not compile`);
-		else if (value.length > MAX_PATTERN_INPUT) errors.push(`${path}: too long to check against its pattern (over ${MAX_PATTERN_INPUT} characters)`);
-		else if (!pattern.test(value)) errors.push(`${path}: does not match ${schema.pattern}`);
 	}
 	if (Array.isArray(value)) {
 		if (typeof schema.minItems === "number" && value.length < schema.minItems) {

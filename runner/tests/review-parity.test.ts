@@ -154,10 +154,10 @@ describe("revise rounds (S9)", () => {
 		assert.match(text, /verify: slow start/);
 	});
 
-	it("blockers past review.maxRounds stop for a person with them open in the ledger; resume reviews again with fresh rounds", async () => {
+	it("blockers past review.maxRounds stop for a person with them open in the ledger; resume reviews again with fresh rounds, and the ledger counts them all", async () => {
 		env.settings({ check: { test: "true" }, review: { maxRounds: 1 } });
 		const blocker = finding();
-		const { worker, id } = await begin({ REVIEW: (run) => [findings(run <= 2 ? [blocker] : [])], "FIX-1": commitFile("fix1.js") });
+		const { worker, id } = await begin({ REVIEW: (run) => [findings(run <= 3 ? [blocker] : [])], "FIX-1": commitFile("fix1.js"), "FIX-2": commitFile("fix2.js") });
 		const stopped = await atStop(id);
 		assert.match(stopped.reason ?? "", /^review blockers remain after 1 of 1 revise round: R3-001 CRITICAL app\.js:1: the app crashes on empty input$/);
 		assert.deepEqual(ids(worker), ["T1", "VERIFY", "REVIEW", "FIX-1", "REVIEW"]);
@@ -169,9 +169,10 @@ describe("revise rounds (S9)", () => {
 		const resumed = await resumeLoop(runner!, ws.docPath);
 		assert.equal(resumed.code, 0, resumed.text);
 		await asleepAt(id, "wait-ci");
-		assert.deepEqual(ids(worker), ["T1", "VERIFY", "REVIEW", "FIX-1", "REVIEW", "REVIEW"], "resume reviews again; the clean third review pushes");
+		assert.deepEqual(ids(worker), ["T1", "VERIFY", "REVIEW", "FIX-1", "REVIEW", "REVIEW", "FIX-2", "REVIEW"], "resume reviews again with a fresh round: FIX-2, then the clean fourth review pushes");
 		text = ledger();
 		assert.match(text, /^Verdict: blockers fixed$/m);
+		assert.match(text, /^Rounds: 2 \(at most 1 between resumes\)$/m);
 		assert.equal(gh.pushes().length, 1);
 	});
 
@@ -181,6 +182,18 @@ describe("revise rounds (S9)", () => {
 		const stopped = await atStop(id);
 		assert.match(stopped.reason ?? "", /^verify blockers remain after 0 of 0 revise rounds: verify round 1: s \(S1\)$/);
 		assert.deepEqual(ids(worker), ["T1", "VERIFY"]);
+	});
+});
+
+describe("the verdict's blocker specs (S9)", () => {
+	it("a blocker spec that is not an S#/A# list or none is refused by the verdict tool, and the run can correct it", async () => {
+		const bad = { summary: "s", reproduction: "r", spec: "S1 and S2" };
+		const { worker, id } = await begin({ VERIFY: [verdict([bad]), verdict()] });
+		await asleepAt(id, "wait-ci");
+		const results = worker.results.filter((r) => r.ticketId === "VERIFY");
+		assert.equal(results[0].isError, true);
+		assert.match(results[0].text, /blockers\[0\]\.spec must be S#\/A# items \(S2, or S2, S5\) or none: got "S1 and S2"/);
+		assert.ok(logLines().some((line) => /verify round 1: clean/.test(line)), "the corrected verdict counts");
 	});
 });
 

@@ -18,8 +18,13 @@ export const VERIFY_AGENT_PATH = fileURLToPath(new URL("../../assets/agents/brig
 export const VERIFY_SCHEMA_PATH = fileURLToPath(new URL("../../assets/agents/brigadev-verify.schema.json", import.meta.url));
 
 export const VERDICT_TOOL = "verify_verdict";
-/** What a read-only conversation (verify, review) may call; the guard blocks everything else. Each is configured with its own result tool only. */
+/** What any read-only conversation (verify, review) may call: the union, the default of a read-only guard. */
 export const VERIFY_TOOLS: readonly string[] = ["read", "bash", VERDICT_TOOL, REVIEW_TOOL];
+/** What one read-only role may call: its own result tool only. A role that cannot be read is decided as verify. */
+export const readOnlyToolsFor = (role: string | undefined): readonly string[] => ["read", "bash", role === REVIEW_ROLE ? REVIEW_TOOL : VERDICT_TOOL];
+
+/** A blocker's `spec`: S#/A# items or `none`. The schema documents the same pattern; the shared validator never runs patterns, so the tool checks it here. */
+export const SPEC_LIST = /^(?:none|[SA][0-9]+(?:, ?[SA][0-9]+)*)$/;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Role: which rules the guard applies to a conversation
@@ -113,6 +118,10 @@ export function createVerdictTool() {
 			schemaCache ??= loadOutputSchema(VERIFY_SCHEMA_PATH);
 			if ("error" in schemaCache) return { isError: true, output: text(`Error: ${schemaCache.error}`) };
 			const errors = validateAgainstSchema(schemaCache.schema, JSON.parse(JSON.stringify(args)));
+			// Linear and bounded by the model's own output; a fix ticket is linked to these.
+			args.blockers.forEach((blocker, index) => {
+				if (typeof blocker.spec === "string" && !SPEC_LIST.test(blocker.spec)) errors.push(`blockers[${index}].spec must be S#/A# items (S2, or S2, S5) or none: got ${JSON.stringify(blocker.spec.slice(0, 80))}`);
+			});
 			if (errors.length > 0) return { isError: true, output: text(`Error: the verdict does not match its schema:\n${errors.join("\n")}`) };
 			await api.commit(async (tx) => {
 				const doc = await tx.doc(VerdictDoc, api.conversationId);

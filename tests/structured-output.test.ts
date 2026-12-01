@@ -59,16 +59,10 @@ describe("validateAgainstSchema", () => {
 		assert.deepEqual(validateAgainstSchema({ type: "string", minLength: 2 }, "a"), ["$: expected at least 2 characters"]);
 	});
 
-	it("checks a string pattern (unicode, whole value only when the pattern anchors it); a pattern that does not compile is a violation, never a pass", () => {
-		const spec = { type: "string", pattern: "^(?:none|[SA]\\d+(?:, ?[SA]\\d+)*)$" };
-		assert.deepEqual(validateAgainstSchema(spec, "S1, A2"), []);
-		assert.deepEqual(validateAgainstSchema(spec, "S1 and S2"), ["$: does not match ^(?:none|[SA]\\d+(?:, ?[SA]\\d+)*)$"]);
-		assert.deepEqual(validateAgainstSchema({ type: "string", pattern: "(" }, "x"), ["$: the schema's pattern does not compile"]);
-		assert.deepEqual(validateAgainstSchema({ pattern: "^a$" }, 1), [], "a pattern applies to strings only");
-		assert.deepEqual(validateAgainstSchema({ type: "string", pattern: "^\\-a$" }, "-a"), [], "a pattern that compiles only without the u flag still applies");
-		// A project schema's catastrophic pattern runs on bounded input only: a value past the bound is a violation, never a hang.
+	it("never runs a schema's pattern: a project schema's backtracking pattern cannot hang the parent on a crafted output (PR 4 R1-001)", () => {
 		const started = Date.now();
-		assert.deepEqual(validateAgainstSchema({ type: "string", pattern: "^(a+)+$" }, `${"a".repeat(20_000)}!`), ["$: too long to check against its pattern (over 10000 characters)"]);
+		assert.deepEqual(validateAgainstSchema({ type: "string", pattern: "^(a+)+$" }, `${"a".repeat(40)}!`), []);
+		assert.deepEqual(validateAgainstSchema({ type: "string", pattern: "(" }, "x"), [], "not even compiled");
 		assert.ok(Date.now() - started < 1000);
 	});
 
