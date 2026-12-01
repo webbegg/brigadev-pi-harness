@@ -709,6 +709,47 @@ describe("git push: force and delete in combined short flags, and a plain push (
 	});
 });
 
+describe("`$'…'` words are read as bash decodes them (#105)", () => {
+	const pushes = (command: string) => classifyCommand(command).filter((m) => /push/.test(m.reason)).map((m) => m.push);
+
+	it("decodes escapes like bash, so a forced refspec built from them is a force push", () => {
+		for (const word of ["$'\\x2bHEAD\\x3amain'", "$'\\053HEAD:main'", "$'\\u002bHEAD:main'", "$'\\x3amain'", "x$'\\x2b'"]) {
+			const command = `git push origin ${word}`;
+			if (word.startsWith("x")) assert.deepEqual(pushes(command), [undefined], command);
+			else assert.deepEqual(kinds(command), [COMMAND_KIND.DESTRUCTIVE], command);
+		}
+		assert.deepEqual(kinds("git push $'-\\x66' origin feat/x"), [COMMAND_KIND.DESTRUCTIVE]);
+		assert.ok(hardDenied("rm -rf $'\\x2f'"));
+	});
+
+	it("a plain push stays plain only for what bash passes", () => {
+		assert.deepEqual(pushes("git push origin $'feat\\x2fx'"), [{ remote: "origin", ref: "feat/x" }]);
+		assert.deepEqual(pushes("git push origin $'ma\\x69n'"), [undefined]);
+		// Unknown escapes keep their backslash; a NUL ends the quoted part.
+		assert.deepEqual(pushes("git push origin $'feat\\q'"), [undefined]);
+		assert.deepEqual(pushes("git push origin feat$'\\0:main'"), [{ remote: "origin", ref: "feat" }]);
+	});
+
+	it("a `\\u` NUL does not end the word: bash 3.2 (macOS /bin/bash) keeps `\\u0000` as text", () => {
+		assert.deepEqual(kinds("rm -rf $'/tmp/x\\u0000/../../../Users/me'"), [COMMAND_KIND.DESTRUCTIVE]);
+		assert.deepEqual(kinds("rm -rf $'/tmp/x\\U00000000/../../../Users/me'"), [COMMAND_KIND.DESTRUCTIVE]);
+		assert.deepEqual(pushes("git push origin feat$'\\u0000:main'"), [undefined]);
+	});
+
+	it("tokenize decodes simple, octal, hex, unicode, and control escapes", () => {
+		const word = (text: string) => tokenize(`echo ${text}`)[0].argv[1];
+		assert.equal(word("$'a\\tb\\n'"), "a\tb\n");
+		assert.equal(word("$'\\0101'"), "\b1");
+		assert.equal(word("$'\\x414'"), "A4");
+		assert.equal(word("$'\\xZ\\8\\q'"), "\\xZ\\8\\q");
+		assert.equal(word("$'\\cA\\e'"), "\x01\x1b");
+		assert.equal(word("$'\\u00e9\\U0001F600'"), "é😀");
+		assert.equal(word("$'it\\'s'"), "it's");
+		assert.equal(word("a$'b\\0c'd"), "abd");
+		assert.equal(word("$'a\\u0000b'"), "a\\u0000b");
+	});
+});
+
 describe("command substitution: what a backtick or a double-quoted `$(…)` runs is classified (#104)", () => {
 	const pushes = (command: string) => classifyCommand(command).filter((m) => m.reason === "git push").map((m) => m.push);
 
