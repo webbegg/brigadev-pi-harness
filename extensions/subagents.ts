@@ -41,7 +41,7 @@ import { isChildSession, readSettings } from "../lib/runtime.ts";
 import { loadOutputSchema } from "../lib/structured-output.ts";
 import { takeSnapshot } from "../lib/worktree-snapshot.ts";
 import { localDate } from "../lib/plan-docs.ts";
-import { PLAN_REVIEW_AGENT, preparePlanReview, recordReviewFile, type PreparedReview } from "../lib/plan-review.ts";
+import { nextStepAfterReview, PLAN_REVIEW_AGENT, preparePlanReview, recordReviewFile, type PreparedReview } from "../lib/plan-review.ts";
 import { worktreeTreeResult } from "../lib/worktree-tree.ts";
 
 const MAX_PARALLEL_TASKS = 8;
@@ -213,8 +213,7 @@ function planReviewNote(review: PreparedReview, result: RunResult): string {
 	try {
 		const outcome = recordReviewFile(review.docPath, review.fingerprint, result.structured, localDate(), result.runId);
 		if (!outcome.recorded) return `Plan review NOT recorded in ${review.docPath}: ${outcome.reason}.`;
-		const next = outcome.blocking > 0 ? "open P0–P2 findings block ready: correct the plan (logging why), then run the plan review again" : "no blocking findings: the user can approve it with /brigadev:ready or in the web plan view";
-		return `Plan review recorded in ${review.docPath}: ${outcome.receipt}. ${next}.`;
+		return `Plan review recorded in ${review.docPath}: ${outcome.receipt}. ${nextStepAfterReview(outcome.blocking, outcome.streak)}.`;
 	} catch (error) {
 		return `Plan review NOT recorded in ${review.docPath}: ${(error as Error).message}.`;
 	}
