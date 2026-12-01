@@ -11,11 +11,14 @@
 
 - `brigadev-runner start` refuses a plan that fails the ready gate or has no current approval (exit 1, naming `/brigadev:ready`). A loop started on an approved plan pauses (`plan changed since its approval`) when the plan is edited or the approval removed, and continues after a new approval and `resume`. Docs that ran before need `/brigadev:ready` once.
 
+### Fixed
+
+- Web UI: the status strip showed `null` next to `Idle`.
+
 ## [0.29.6] - 2026-12-01
 
 ### Fixed
 
-- Web UI: the status strip showed `null` next to `Idle`.
 - The runner's guard did not look inside a double-quoted `$(…)` or backtick, which bash runs like an unquoted one (#117). The containment rules let `echo "$(git config alias.p push)"`, `x="$(GH_TOKEN=y gh api user)"`, and `git -c` or `git update-ref` in quotes through, while the unquoted forms were blocked; the delivery rule missed `git merge` and `gh pr`/`gh release` there; the verifier's read-only rules missed git writes, inline interpreters, and file writes (`echo "$(touch a.ts)"`, bare backticks included, also for the write-target check the extension uses); and a write in a commit's quoted substitution (`git commit -m "$(echo x >> a.ts)"`) escaped the commit-alone rule. Each now reads what the substitution runs, and a command nested deeper than the rules read (shells, `eval`, substitutions) is blocked instead of passed. A commit message built with `"$(cat <<'EOF' …)"` stays allowed. The commit-alone rule also no longer skips a bare redirect (`>a.ts; git commit -am m`), which truncates or creates its file.
 - The guard took text it should run for a heredoc body, so the lines after it were never classified (#113): a quoted or escaped `<<X` (`echo '<<X'`), a here-string (`<<<X`), a shift in arithmetic (`$[1<<y]`), a body read from a newline inside quotes, a `<<-` body past its tab-indented end, a body past a delimiter line that ends in `\` (bash joins it with the next line), a `<<X` in a comment after a body holding a quote (`it's`) or after a quoted substitution holding one (`"$(echo '"')"`), and, under macOS `/bin/bash` 3.2, a body in a `$(…)` that holds a `)` (bash 3.2 ends the substitution there) all hid the commands that followed, `rm -rf ~` included. A body is now blanked only where bash surely reads one; and what an unquoted body expands (`$(…)`, backticks) is classified, since bash runs it.
 - A `"` inside a double-quoted `$(…)` or backtick (`echo "$(echo '"')"`) closed the quote early for the guard, so the lines after it were read as one quoted word and never classified. Quoted substitutions now nest their own quotes, as in bash.
