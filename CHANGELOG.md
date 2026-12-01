@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.29.6] - 2026-12-01
+
 ### Fixed
 
 - The runner's guard did not look inside a double-quoted `$(…)` or backtick, which bash runs like an unquoted one (#117). The containment rules let `echo "$(git config alias.p push)"`, `x="$(GH_TOKEN=y gh api user)"`, and `git -c` or `git update-ref` in quotes through, while the unquoted forms were blocked; the delivery rule missed `git merge` and `gh pr`/`gh release` there; the verifier's read-only rules missed git writes, inline interpreters, and file writes (`echo "$(touch a.ts)"`, bare backticks included, also for the write-target check the extension uses); and a write in a commit's quoted substitution (`git commit -m "$(echo x >> a.ts)"`) escaped the commit-alone rule. Each now reads what the substitution runs, and a command nested deeper than the rules read (shells, `eval`, substitutions) is blocked instead of passed. A commit message built with `"$(cat <<'EOF' …)"` stays allowed. The commit-alone rule also no longer skips a bare redirect (`>a.ts; git commit -am m`), which truncates or creates its file.
