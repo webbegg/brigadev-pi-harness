@@ -169,7 +169,8 @@ export default function (pi: ExtensionAPI) {
 			if (remoteUrls.length === 0) return undefined;
 			// A remote on this machine (a path, `file://`) runs its own hooks and config during the push, which `pushCode` does not read; a
 			// `<helper>::<address>` URL (`ext::`, `hg::`) runs a transport program.
-			if (remoteUrls.some((url) => /^file:/i.test(url) || /^[A-Za-z0-9+.-]+::/.test(url) || !(/^[a-z][a-z0-9+.-]*:\/\//i.test(url) || /^[^/:]+:/.test(url)))) return undefined;
+			// A scheme git does not speak itself runs `git-remote-<scheme>` from the PATH.
+			if (remoteUrls.some((url) => /^file:/i.test(url) || /^[A-Za-z0-9+.-]+::/.test(url) || !(/^(https?|git|ssh|git\+ssh|ssh\+git):\/\//i.test(url) || /^[^/:]+:(?!\/\/)/.test(url)))) return undefined;
 			// Over ssh, the client config may run a program on the push (`ProxyCommand`, `Match exec`; #96); `pushCode` does not read it. An
 			// ssh command of git's own (`GIT_SSH*`, `core.sshCommand`) may read another config, or none.
 			for (const url of remoteUrls) {

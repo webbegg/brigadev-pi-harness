@@ -862,6 +862,9 @@ describe("guard: yes, and don't ask again this session", () => {
 			await noGrant("core.sshCommand may read another config");
 			git(cwd, "config", "--unset", "core.sshCommand");
 			assert.equal(await s.bash("git push"), undefined, "back to a config that runs nothing");
+			// An unknown scheme runs `git-remote-<scheme>` from the PATH.
+			git(cwd, "remote", "set-url", "origin", "zzz://example.invalid/r");
+			await noGrant("a scheme git hands to a remote helper");
 		} finally {
 			process.env.HOME = savedHome;
 		}

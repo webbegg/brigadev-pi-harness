@@ -65,8 +65,10 @@ export function sshHost(url: string): string | null | undefined {
 		const bracketed = /^(?:[^@/:[\]]*@)?\[([^\]]*)\]:/.exec(url);
 		host = bracketed ? bracketed[1] : /^(?:[^@/:[\]]*@)?([^@/:[\]]+):/.exec(url)?.[1];
 	}
-	// Only plain names and addresses: git decodes `%` escapes, and anything else may reach another host than it reads.
-	return host && /^[A-Za-z0-9._:-]+$/.test(host) ? host.toLowerCase() : undefined;
+	// Only plain names and addresses: git decodes `%` escapes, and anything else may reach another host than it reads. A colon is only for an
+	// IPv6 address (two or more): git splits `[host:port]` into a host and a port.
+	if (!host || !/^[A-Za-z0-9._:-]+$/.test(host) || host.split(":").length === 2) return undefined;
+	return host.toLowerCase();
 }
 
 /** Why the environment may make ssh run a program of its own choosing (askpass without a tty, a security key library), or undefined. */
@@ -222,9 +224,12 @@ export function sshProgramReason(host: string, fs: SshConfigFs, homes: readonly 
 		const reason = read(`${home}/.ssh/config`, `${home}/.ssh`, home, "yes", 0);
 		if (reason) return reason;
 	}
-	for (const system of SYSTEM_CONFIGS) {
-		const reason = read(system, system.slice(0, system.lastIndexOf("/")), homes[0] ?? fs.home, "yes", 0);
-		if (reason) return reason;
+	// A system config's `~/` is the account's home, which `$HOME` may not be: read once for each.
+	for (const home of new Set(homes)) {
+		for (const system of SYSTEM_CONFIGS) {
+			const reason = read(system, system.slice(0, system.lastIndexOf("/")), home, "yes", 0);
+			if (reason) return reason;
+		}
 	}
 	return undefined;
 }

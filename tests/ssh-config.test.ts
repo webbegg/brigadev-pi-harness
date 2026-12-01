@@ -39,6 +39,9 @@ describe("ssh host of a git push URL", () => {
 		assert.equal(sshHost("ssh://git@evil%2Eexample/x"), undefined, "git decodes % escapes");
 		assert.equal(sshHost("ssh://[git@evil:22]/x"), undefined);
 		assert.equal(sshHost("[git@evil]:x"), undefined);
+		// git takes `host:port` in brackets as the host and a port: ssh reads its config for `evil`, not `evil:2222`.
+		assert.equal(sshHost("[evil:2222]:x"), undefined);
+		assert.equal(sshHost("ssh://[evil:2222]/x"), undefined);
 	});
 
 	it("is null for transports that do not use ssh", () => {
@@ -130,6 +133,8 @@ describe("ssh config: a program ssh runs for the host", () => {
 		assert.match(sshProgramReason("github.com", fs({ "/opt/homebrew/etc/ssh/ssh_config": "ProxyCommand ./x\n" })) ?? "", /homebrew/);
 		assert.match(sshProgramReason("github.com", fs({ "/usr/local/etc/ssh/ssh_config": "ProxyCommand ./x\n" })) ?? "", /usr\/local/);
 		assert.match(sshProgramReason("github.com", fs({ "/Users/u/.ssh/config": "ProxyCommand ./x\n" }), ["/Users/u"]) ?? "", /\/Users\/u/);
+		const systemHome = { "/opt/homebrew/etc/ssh/ssh_config": "Include ~/extra\n", "/Users/u/extra": "ProxyCommand ./x\n" };
+		assert.match(sshProgramReason("github.com", fs(systemHome), [HOME, "/Users/u"]) ?? "", /\/Users\/u\/extra/, "a system ~/ Include, read for each home");
 	});
 
 	it("matches dotfiles only for a pattern that starts with a dot, and fails closed on ~user and too many files", () => {
