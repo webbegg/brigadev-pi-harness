@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { sshHost, sshProgramReason, type SshConfigFs } from "../lib/ssh-config.ts";
+import { sshEnvReason, sshHost, sshProgramReason, type SshConfigFs } from "../lib/ssh-config.ts";
 
 const HOME = "/home/u";
 
@@ -34,8 +34,25 @@ describe("ssh host of a git push URL", () => {
 		assert.equal(sshHost("ssh://[::1]:22/r"), "::1");
 	});
 
+	it("reads the host git connects to, or none when it may differ (review of #96)", () => {
+		assert.equal(sshHost("a:b@evil:repo"), "a", "git takes the host before the first colon");
+		assert.equal(sshHost("ssh://git@evil%2Eexample/x"), undefined, "git decodes % escapes");
+		assert.equal(sshHost("ssh://[git@evil:22]/x"), undefined);
+		assert.equal(sshHost("[git@evil]:x"), undefined);
+	});
+
 	it("is null for transports that do not use ssh", () => {
 		for (const url of ["https://github.com/o/r.git", "http://h/r", "git://h/r", "file:///tmp/r", "/tmp/r", "./r"]) assert.equal(sshHost(url), null, url);
+	});
+});
+
+describe("ssh environment: a program ssh runs", () => {
+	it("finds a security key library, or an askpass ssh would run without a tty", () => {
+		assert.equal(sshEnvReason({}), undefined);
+		assert.equal(sshEnvReason({ SSH_ASKPASS: "/usr/lib/ssh/ssh-askpass" }), undefined);
+		assert.match(sshEnvReason({ SSH_ASKPASS: "./x", DISPLAY: ":0" }) ?? "", /SSH_ASKPASS/);
+		assert.match(sshEnvReason({ SSH_ASKPASS: "./x", SSH_ASKPASS_REQUIRE: "force" }) ?? "", /SSH_ASKPASS/);
+		assert.match(sshEnvReason({ SSH_SK_PROVIDER: "./x.so" }) ?? "", /SSH_SK_PROVIDER/);
 	});
 });
 
@@ -74,8 +91,10 @@ describe("ssh config: a program ssh runs for the host", () => {
 		assert.equal(sshProgramReason("github.com", user("Match all\n  User x\n")), undefined);
 	});
 
-	it("finds a canonicalized host name, which makes ssh read the config again for another name", () => {
+	it("finds a canonicalized host name or Match final, which make ssh read the config again for another name", () => {
 		assert.match(sshProgramReason("github.com", user("CanonicalizeHostname yes\n")) ?? "", /CanonicalizeHostname/);
+		assert.match(sshProgramReason("github.com", user("Host github.com\n Hostname gh-proxy\nHost gh-proxy\n ProxyCommand ./x\nMatch final\n")) ?? "", /Match final/);
+		assert.match(sshProgramReason("github.com", user("Match canonical host x\n")) ?? "", /Match canonical/);
 		assert.equal(sshProgramReason("github.com", user("CanonicalizeHostname no\n")), undefined);
 	});
 
@@ -99,6 +118,28 @@ describe("ssh config: a program ssh runs for the host", () => {
 		assert.match(sshProgramReason("github.com", user("Host github.com\n  Include orb2\n  ProxyCommand ./x\n", { [`${HOME}/.ssh/orb2`]: "Host other\n" })) ?? "", /ProxyCommand/);
 		// A Match exec in a file included from a block that does not apply still runs.
 		assert.match(sshProgramReason("github.com", user("Host orb\n  Include m\n", { [`${HOME}/.ssh/m`]: "Match exec ./x\n" })) ?? "", /Match exec/);
+	});
+
+	it("finds an XAuthLocation, reads a line only up to a NUL, and takes SecurityKeyProvider internal as no program", () => {
+		assert.match(sshProgramReason("github.com", user("XAuthLocation ./x\n")) ?? "", /XAuthLocation/);
+		assert.match(sshProgramReason("github.com", user("Host github.com\0junk\n ProxyCommand ./x\n")) ?? "", /ProxyCommand/);
+		assert.equal(sshProgramReason("github.com", user("SecurityKeyProvider internal\n")), undefined);
+	});
+
+	it("reads the system config of a Homebrew ssh too, and every home it is given", () => {
+		assert.match(sshProgramReason("github.com", fs({ "/opt/homebrew/etc/ssh/ssh_config": "ProxyCommand ./x\n" })) ?? "", /homebrew/);
+		assert.match(sshProgramReason("github.com", fs({ "/usr/local/etc/ssh/ssh_config": "ProxyCommand ./x\n" })) ?? "", /usr\/local/);
+		assert.match(sshProgramReason("github.com", fs({ "/Users/u/.ssh/config": "ProxyCommand ./x\n" }), ["/Users/u"]) ?? "", /\/Users\/u/);
+	});
+
+	it("matches dotfiles only for a pattern that starts with a dot, and fails closed on ~user and too many files", () => {
+		const dot = { [`${HOME}/.ssh/d/.hidden`]: "ProxyCommand ./x\n" };
+		assert.equal(sshProgramReason("github.com", user("Include d/*\n", dot)), undefined);
+		assert.match(sshProgramReason("github.com", user("Include d/.*\n", dot)) ?? "", /hidden/);
+		assert.match(sshProgramReason("github.com", user("Include ~bob/x\n")) ?? "", /~bob/);
+		const many: Record<string, string> = {};
+		for (let i = 0; i < 300; i++) many[`${HOME}/.ssh/d/${i}`] = "User x\n";
+		assert.match(sshProgramReason("github.com", user("Include d/*\n", many)) ?? "", /too many/);
 	});
 
 	it("fails closed on what it cannot read: an unreadable file, a wildcard in a folder, a token or variable, an Include loop", () => {

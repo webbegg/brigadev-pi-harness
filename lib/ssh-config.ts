@@ -5,7 +5,7 @@
  * The files are read, never run: `ssh -G` would itself run a `Match exec`. Fails closed: whatever cannot be read for sure counts as a program.
  */
 
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 
 export interface SshConfigFs {
 	home: string;
@@ -18,12 +18,18 @@ export interface SshConfigFs {
 const MISSING = new Set(["ENOENT", "ENOTDIR", "EISDIR"]);
 const missing = (error: unknown): boolean => MISSING.has((error as NodeJS.ErrnoException).code ?? "");
 
+/** Larger than any real ssh config: past it (or not a regular file: a FIFO, a device) the file counts as unreadable. */
+const MAX_FILE_BYTES = 1 << 20;
+
 /** The real file system, with `home` as the user's home folder. */
 export function nodeSshConfigFs(home: string): SshConfigFs {
 	return {
 		home,
 		readFile: (path) => {
 			try {
+				const stat = statSync(path);
+				if (stat.isDirectory()) return undefined;
+				if (!stat.isFile() || stat.size > MAX_FILE_BYTES) throw new Error(`${path}: not a regular file of at most ${MAX_FILE_BYTES} bytes`);
 				return readFileSync(path, "utf8");
 			} catch (error) {
 				if (missing(error)) return undefined;
@@ -47,23 +53,41 @@ export function nodeSshConfigFs(home: string): SshConfigFs {
  */
 export function sshHost(url: string): string | null | undefined {
 	const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(url);
+	let host: string | undefined;
 	if (scheme) {
 		if (!["ssh", "git+ssh", "ssh+git"].includes(scheme[1].toLowerCase())) return null;
-		const authority = url.slice(scheme[0].length).split("/")[0].replace(/^.*@/, "");
-		const host = authority.startsWith("[") ? /^\[([^\]]*)\]/.exec(authority)?.[1] : authority.replace(/:\d*$/, "");
-		return host ? host.toLowerCase() : undefined;
+		const authority = url.slice(scheme[0].length).split("/")[0];
+		const bracketed = /^(?:[^@[\]]*@)?\[([^\]]*)\](?::\d*)?$/.exec(authority);
+		host = bracketed ? bracketed[1] : /^(?:[^@[\]]*@)?([^@:[\]]+)(?::\d*)?$/.exec(authority)?.[1];
+	} else {
+		// git's scp-like form, `[user@]host:path`: a colon before any slash; git takes the host from before the first colon.
+		if (!/^[^/]*:/.test(url) || url.startsWith("/")) return null;
+		const bracketed = /^(?:[^@/:[\]]*@)?\[([^\]]*)\]:/.exec(url);
+		host = bracketed ? bracketed[1] : /^(?:[^@/:[\]]*@)?([^@/:[\]]+):/.exec(url)?.[1];
 	}
-	// git's scp-like form, `[user@]host:path`: a colon before any slash.
-	const scp = /^(?:[^@/]*@)?(\[[^\]]*\]|[^/:[]+):/.exec(url);
-	if (!scp) return null;
-	const host = scp[1].replace(/^\[|\]$/g, "");
-	return host ? host.toLowerCase() : undefined;
+	// Only plain names and addresses: git decodes `%` escapes, and anything else may reach another host than it reads.
+	return host && /^[A-Za-z0-9._:-]+$/.test(host) ? host.toLowerCase() : undefined;
+}
+
+/** Why the environment may make ssh run a program of its own choosing (askpass without a tty, a security key library), or undefined. */
+export function sshEnvReason(env: NodeJS.ProcessEnv): string | undefined {
+	if (env.SSH_SK_PROVIDER) return "SSH_SK_PROVIDER loads a library";
+	if (env.SSH_ASKPASS && (env.SSH_ASKPASS_REQUIRE || env.DISPLAY)) return "SSH_ASKPASS may run";
+	return undefined;
 }
 
 /** Settings that run a local program, or load code, when ssh connects. */
 const PROGRAM_SETTINGS = new Map(
-	["ProxyCommand", "LocalCommand", "KnownHostsCommand", "ProxyJump", "PKCS11Provider", "SecurityKeyProvider"].map((name) => [name.toLowerCase(), name]),
+	["ProxyCommand", "LocalCommand", "KnownHostsCommand", "ProxyJump", "PKCS11Provider", "SecurityKeyProvider", "XAuthLocation"].map((name) => [name.toLowerCase(), name]),
 );
+/** Values of those settings that run nothing of the user's. */
+const NO_PROGRAM = new Set(["none", "internal"]);
+
+/** Where ssh looks for its system config: the OS's, and Homebrew's (whichever `ssh` the PATH picks). */
+const SYSTEM_CONFIGS = ["/etc/ssh/ssh_config", "/opt/homebrew/etc/ssh/ssh_config", "/usr/local/etc/ssh/ssh_config"];
+
+/** More files than any real config includes: past it (an `Include` of a wildcard that includes itself) the config counts as unreadable. */
+const MAX_FILES = 256;
 
 /** Whether a block applies to the host: surely, surely not, or maybe (a `Match` this reader does not evaluate). */
 type Applies = "yes" | "no" | "maybe";
@@ -122,16 +146,19 @@ const within = (outer: Applies, result: Applies): Applies => (outer === "no" || 
 const MAX_INCLUDE_DEPTH = 16;
 
 /**
- * Why ssh may run a local program (or load code) when it connects to `host`, read from `~/.ssh/config` and `/etc/ssh/ssh_config` and the
- * files they `Include`; undefined when it surely does not. Any `Match exec` counts (ssh runs it while reading the config); a setting under a
- * `Match` other than `Match all` counts as applying; `CanonicalizeHostname` counts (ssh reads the config again for another name).
+ * Why ssh may run a local program (or load code) when it connects to `host`, read from `.ssh/config` in each of `homes`, the system configs
+ * (`SYSTEM_CONFIGS`), and the files they `Include`; undefined when it surely does not. Any `Match exec` counts (ssh runs it while reading the
+ * config); a setting under a `Match` other than `Match all` counts as applying; `CanonicalizeHostname`, `Match final`, and `Match canonical`
+ * count (ssh reads the config again for another name).
  */
-export function sshProgramReason(host: string, fs: SshConfigFs): string | undefined {
+export function sshProgramReason(host: string, fs: SshConfigFs, homes: readonly string[] = [fs.home]): string | undefined {
 	const target = host.toLowerCase();
+	let files = 0;
 
-	const expandInclude = (arg: string, base: string): string[] | string => {
+	const expandInclude = (arg: string, base: string, home: string): string[] | string => {
 		if (/[%$]/.test(arg)) return `Include ${arg}: a token or variable`;
-		const path = arg.startsWith("~/") ? `${fs.home}/${arg.slice(2)}` : arg.startsWith("/") ? arg : `${base}/${arg}`;
+		if (arg.startsWith("~") && !arg.startsWith("~/")) return `Include ${arg}: another user's home`;
+		const path = arg.startsWith("~/") ? `${home}/${arg.slice(2)}` : arg.startsWith("/") ? arg : `${base}/${arg}`;
 		const slash = path.lastIndexOf("/");
 		const dir = path.slice(0, slash);
 		const name = path.slice(slash + 1);
@@ -139,12 +166,14 @@ export function sshProgramReason(host: string, fs: SshConfigFs): string | undefi
 		if (!/[*?[]/.test(name)) return [path];
 		if (name.includes("[")) return `Include ${arg}: a bracket wildcard`;
 		const names = fs.listDir(dir) ?? [];
-		return names.filter((entry) => !entry.startsWith(".") && glob(name).test(entry)).sort().map((entry) => `${dir}/${entry}`);
+		// As glob(3): a wildcard matches a leading dot only when the pattern starts with one.
+		return names.filter((entry) => (name.startsWith(".") || !entry.startsWith(".")) && glob(name).test(entry)).sort().map((entry) => `${dir}/${entry}`);
 	};
 
 	/** Reads `path` with `outer` the state of the block that included it; ssh keeps no `Host` it reads there when `outer` is "no". */
-	const read = (path: string, base: string, outer: Applies, depth: number): string | undefined => {
+	const read = (path: string, base: string, home: string, outer: Applies, depth: number): string | undefined => {
 		if (depth > MAX_INCLUDE_DEPTH) return `${path}: Include nested too deep`;
+		if (++files > MAX_FILES) return `${path}: too many files included`;
 		let text: string | undefined;
 		try {
 			text = fs.readFile(path);
@@ -154,36 +183,48 @@ export function sshProgramReason(host: string, fs: SshConfigFs): string | undefi
 		if (text === undefined) return undefined;
 		let applies = outer;
 		for (const line of text.split(/\r?\n/)) {
-			const [keyword, ...args] = words(line);
+			// ssh reads a line only up to a NUL.
+			const [keyword, ...args] = words(line.split("\0")[0]);
 			if (keyword === undefined) continue;
 			const key = keyword.toLowerCase();
 			if (key === "host") {
 				applies = within(outer, hostMatches(args, target) ? "yes" : "no");
 			} else if (key === "match") {
 				if (args.some((arg) => /^!?exec(=|$)/i.test(arg))) return `${path}: Match exec runs a program while ssh reads its config`;
+				// ssh reads the whole config again, matching `Host` against the `Hostname` it found, which this reader does not follow.
+				const again = args.find((arg) => /^!?(final|canonical)$/i.test(arg));
+				if (again) return `${path}: Match ${again.replace(/^!/, "").toLowerCase()} reads the config again for another name`;
 				applies = within(outer, args.length === 1 && args[0].toLowerCase() === "all" ? "yes" : "maybe");
 			} else if (key === "include") {
 				for (const arg of args) {
 					let paths: string[] | string;
 					try {
-						paths = expandInclude(arg, base);
+						paths = expandInclude(arg, base, home);
 					} catch {
 						return `cannot read the folder of Include ${arg} in ${path}`;
 					}
 					if (typeof paths === "string") return `${path}: ${paths}`;
 					for (const included of paths) {
-						const reason = read(included, base, applies, depth + 1);
+						const reason = read(included, base, home, applies, depth + 1);
 						if (reason) return reason;
 					}
 				}
 			} else if (applies !== "no") {
 				const setting = PROGRAM_SETTINGS.get(key);
-				if (setting && args[0]?.toLowerCase() !== "none") return `${path}: ${setting} for ${host}`;
+				if (setting && !NO_PROGRAM.has(args[0]?.toLowerCase() ?? "")) return `${path}: ${setting} for ${host}`;
 				if (key === "canonicalizehostname" && ["yes", "always"].includes(args[0]?.toLowerCase() ?? "")) return `${path}: CanonicalizeHostname for ${host}`;
 			}
 		}
 		return undefined;
 	};
 
-	return read(`${fs.home}/.ssh/config`, `${fs.home}/.ssh`, "yes", 0) ?? read("/etc/ssh/ssh_config", "/etc/ssh", "yes", 0);
+	for (const home of new Set(homes)) {
+		const reason = read(`${home}/.ssh/config`, `${home}/.ssh`, home, "yes", 0);
+		if (reason) return reason;
+	}
+	for (const system of SYSTEM_CONFIGS) {
+		const reason = read(system, system.slice(0, system.lastIndexOf("/")), homes[0] ?? fs.home, "yes", 0);
+		if (reason) return reason;
+	}
+	return undefined;
 }

@@ -9,7 +9,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { isToolCallEventType, type ExtensionAPI, type ExtensionContext, type ToolCallEvent, type ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import { writesOutsideSurfaces } from "../lib/bash-writes.ts";
@@ -27,7 +27,7 @@ import { decideCommand, isPermissionMode, isSensitivePath, MODE_PROMPT, PERMISSI
 import { canonicalPath, expandHome, isInside } from "../lib/paths.ts";
 import { decidePrGate, opensPrCreate, PR_FACTS_ERROR_REASON, prCreateDirectory, prGateBlockMessage, prGateDialogText, riskMapFor, UNRESOLVED_DIRECTORY_REASON, type PrGateDecision } from "../lib/pr-gate.ts";
 import { brigadevHome, repoDocsDir } from "../lib/repo-docs.ts";
-import { nodeSshConfigFs, sshHost, sshProgramReason } from "../lib/ssh-config.ts";
+import { nodeSshConfigFs, sshEnvReason, sshHost, sshProgramReason } from "../lib/ssh-config.ts";
 import { redact } from "../lib/redact.ts";
 import { branchRisk, type RiskCategory } from "../lib/risk-map.ts";
 import { agentDir, CHILD_ENV, childAllowedSurfaces, isChildSession, PACKAGE_ROOT, readSettings, writeSettings } from "../lib/runtime.ts";
@@ -175,9 +175,10 @@ export default function (pi: ExtensionAPI) {
 			for (const url of remoteUrls) {
 				const host = sshHost(url);
 				if (host === null) continue;
-				if (host === undefined || process.env.GIT_SSH || process.env.GIT_SSH_COMMAND) return undefined;
+				if (host === undefined || process.env.GIT_SSH || process.env.GIT_SSH_COMMAND || sshEnvReason(process.env)) return undefined;
 				if ((await setting("--get", "core.sshCommand")) !== "") return undefined;
-				if (sshProgramReason(host, nodeSshConfigFs(homedir())) !== undefined) return undefined;
+				// ssh finds the user's config through the account's home, which `$HOME` may not be: both are read.
+				if (sshProgramReason(host, nodeSshConfigFs(homedir()), [homedir(), userInfo().homedir]) !== undefined) return undefined;
 			}
 			const code = await pushCode(cwd, remote);
 			if (code === undefined) return undefined;
