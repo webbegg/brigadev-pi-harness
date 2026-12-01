@@ -61,11 +61,16 @@ describe("/brigadev:ready (S3)", () => {
 		const ctx = createFakeCtx({ cwd, hasUI: options.hasUI ?? true });
 		const asked: Array<{ kind: string; title: string; body: unknown }> = [];
 		Object.assign(ctx.ui as object, {
-			select: async (title: string, choices: string[]) => (asked.push({ kind: "select", title, body: choices }), options.pick?.(choices)),
-			confirm: async (title: string, body: string) => {
-				asked.push({ kind: "confirm", title, body });
-				return typeof options.confirm === "function" ? options.confirm(body) : (options.confirm ?? false);
+			// The doc pick list, or the approval card (one-gesture S4): its body is the notification shown just before the choice.
+			select: async (title: string, choices: string[]) => {
+				if (title === "Which plan?") return (asked.push({ kind: "select", title, body: choices }), options.pick?.(choices));
+				const card = ctx.notifications.at(-1)?.message ?? "";
+				asked.push({ kind: "card", title, body: card });
+				assert.deepEqual(choices, ["Approve", "Request changes", "Not now"]);
+				const yes = typeof options.confirm === "function" ? options.confirm(card) : (options.confirm ?? false);
+				return yes ? "Approve" : "Not now";
 			},
+			confirm: async (title: string, body: string) => (asked.push({ kind: "confirm", title, body }), false),
 		});
 		await pi.commands.get("brigadev:ready").handler(args, ctx);
 		return { pi, asked, text: ctx.notifications.map((n) => n.message).join("\n"), types: ctx.notifications.map((n) => n.type) };
@@ -90,11 +95,14 @@ describe("/brigadev:ready (S3)", () => {
 		assert.equal(readFileSync(path, "utf8"), NOT_READY);
 	});
 
-	it("asks once with the fingerprint; declined writes nothing", async () => {
+	it("shows the approval card once, with the fingerprint and the specs; Not now writes nothing", async () => {
 		const path = put("a.md", READY);
 		const { asked, text } = await run("a.md", { confirm: false });
 		assert.equal(asked.length, 1);
-		assert.equal(asked[0].title, "brigadev: approve this plan?");
+		assert.equal(asked[0].kind, "card");
+		assert.equal(asked[0].title, 'Approve "Feature"?');
+		assert.match(String(asked[0].body), /S1: a thing\./);
+		assert.doesNotMatch(String(asked[0].body), /✓ runnable/, "a passing gate shows the card, not the checklist");
 		assert.match(String(asked[0].body), new RegExp(planFingerprint(READY)));
 		assert.match(String(asked[0].body), /brigadev-runner start/);
 		assert.match(text, /not approved/i);
@@ -151,7 +159,7 @@ describe("/brigadev:ready (S3)", () => {
 		utimesSync(old, new Date(2020, 0, 1), new Date(2020, 0, 1));
 		const { asked } = await run("", { pick: (choices) => choices[1], confirm: false });
 		assert.deepEqual(asked[0].body, ["new.md", "old.md"]);
-		assert.equal(asked[1].kind, "confirm");
+		assert.equal(asked[1].kind, "card");
 		assert.match(String(asked[1].body), /old\.md/);
 	});
 

@@ -79,7 +79,7 @@ export default function (pi: ExtensionAPI) {
 
 	let atStart: Map<string, string | undefined> | undefined;
 	/** `path` + fingerprint of each version whose card was shown: once per version per session. */
-	const shown = new Set<string>();
+	const cardShown = new Set<string>();
 
 	pi.on("session_start", async (_event, ctx) => {
 		atStart = reviewSnapshot(join(repoDocsDir(ctx.cwd), "tasks"));
@@ -104,8 +104,8 @@ export default function (pi: ExtensionAPI) {
 			if (approvalState(text) === "current") continue;
 			const gate = readyGate(text);
 			const key = `${plan.path}\n${gate.fingerprint}`;
-			if (!gate.ok || shown.has(key)) continue;
-			shown.add(key);
+			if (!gate.ok || cardShown.has(key)) continue;
+			cardShown.add(key);
 			await showCard(ctx, plan.path, text);
 			return;
 		}
@@ -115,7 +115,12 @@ export default function (pi: ExtensionAPI) {
 	async function showCard(ctx: Ctx, path: string, text: string): Promise<void> {
 		const display = displayPath(path);
 		const title = text.replace(/\r\n/g, "\n").split("\n").find((line) => line.startsWith("# "))?.slice(2).trim() || display;
-		ctx.ui.notify(planCard(text, display), "info");
+		const approval = approvalOf(text);
+		const stale = approval && approvalState(text) === "stale" ? `\n\nApproval: stale (approved ${approval.date} as ${approval.fingerprint}).` : "";
+		ctx.ui.notify(
+			`${planCard(text, display)}${stale}\n\nApproving lets \`brigadev-runner start ${path}\` run it unattended. Any later change to the header, Specs, Decisions, or Tasks needs a new approval.`,
+			"info",
+		);
 		const choice = await ctx.ui.select(`Approve "${title}"?`, [...CARD_CHOICES]);
 		if (choice === "Approve") return approveAsShown(ctx, path, text, "Run /brigadev:ready again.");
 		if (choice === "Request changes") {
@@ -162,13 +167,9 @@ export default function (pi: ExtensionAPI) {
 			if (approvalState(text) === "current") return ctx.ui.notify(`${shown.body}\nAlready approved on ${approvalOf(text)!.date}; nothing to do.`, "info");
 			if (!ctx.hasUI) return ctx.ui.notify(`${shown.body}\nno UI: nothing approved. Run /brigadev:ready in an interactive session.`, "info");
 
-			const approve = await ctx.ui.confirm(
-				"brigadev: approve this plan?",
-				`${shown.body}\n\nApproving lets \`brigadev-runner start ${path}\` run it unattended. Any later change to the header, Specs, or Tasks needs a new approval.`,
-			);
-			if (!approve) return ctx.ui.notify("Plan not approved; nothing written.", "info");
-			// The receipt is for what the user saw: an edit while the dialog was open (the agent's, an editor's) voids it.
-			return approveAsShown(ctx, path, text, "Run /brigadev:ready again.");
+			// The same card as after a review (one-gesture S4); an edit while it was open (the agent's, an editor's) voids the approval.
+			cardShown.add(`${path}\n${readyGate(text).fingerprint}`);
+			return showCard(ctx, path, text);
 		},
 	});
 }
