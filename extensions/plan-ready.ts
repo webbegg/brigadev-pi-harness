@@ -9,6 +9,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { localDate } from "../lib/plan-docs.ts";
 import { approvalOf, approvalState, approvePlan, readyGate } from "../lib/plan-gate.ts";
 import { expandHome } from "../lib/paths.ts";
 import { repoDocsDir } from "../lib/repo-docs.ts";
@@ -31,12 +32,6 @@ function report(path: string, text: string): { ok: boolean; body: string } {
 /** The header's `Branch:` value, for the run hint. */
 function branchOf(text: string): string | undefined {
 	return /Branch: `([^`]+)`/.exec(text.split("\n## ")[0])?.[1];
-}
-
-function localDate(): string {
-	const now = new Date();
-	const pad = (n: number) => String(n).padStart(2, "0");
-	return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
 export default function (pi: ExtensionAPI) {

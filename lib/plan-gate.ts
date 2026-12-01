@@ -122,9 +122,9 @@ export function approvalState(text: string): ApprovalState {
 
 /**
  * Write the receipt for the plan as it is: replace any `Approved:` header line, else insert one after the last non-blank
- * header line, and append a `## Log` line. The caller runs the gate and asks the user first.
+ * header line, and append a `## Log` line (naming `via`, where the user approved, when given). The caller runs the gate and asks the user first.
  */
-export function approvePlan(text: string, date: string): string {
+export function approvePlan(text: string, date: string, via?: string): string {
 	const fingerprint = planFingerprint(text);
 	const receipt = `Approved: ${fingerprint} (${date})`;
 	const lines = text.split("\n");
@@ -136,5 +136,5 @@ export function approvePlan(text: string, date: string): string {
 		while (at > 1 && lines[at - 1].trim() === "") at -= 1;
 		lines.splice(at, 0, receipt);
 	}
-	return appendLogLine(lines.join("\n"), date, `approved plan ${fingerprint}`);
+	return appendLogLine(lines.join("\n"), date, `approved plan ${fingerprint}${via ? ` (${via})` : ""}`);
 }

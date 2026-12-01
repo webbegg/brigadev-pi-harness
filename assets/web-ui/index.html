@@ -32,6 +32,7 @@ h1 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -.01em; }
 .hbtn { background: none; border: 1px solid var(--line); border-radius: 7px; padding: 3px 10px; font-size: 12px; color: var(--muted); }
 .hbtn:hover { color: var(--text); border-color: var(--muted); }
 .hbtn .n { color: var(--text); margin-left: 4px; font-family: var(--mono); }
+.hbtn.waiting { color: var(--changes); border-color: color-mix(in srgb, var(--changes) 45%, transparent); }
 .mode { font-family: var(--mono); font-size: 11px; padding: 2px 8px; border-radius: 6px; color: var(--muted); border: 1px solid var(--line); }
 .mode.yolo { color: var(--changes); border-color: color-mix(in srgb, var(--changes) 45%, transparent); }
 .status { font-family: var(--mono); font-size: 12px; color: var(--muted); }
@@ -166,6 +167,25 @@ body.open .drawer { transform: none; }
 .list-row.done .mark { color: var(--pass); } .list-row.in_progress .mark { color: var(--active); }
 .list-row.done .txt { color: var(--muted); }
 .list-row .sub { color: var(--faint); font-size: 11.5px; font-family: var(--mono); }
+.list-row.click { cursor: pointer; } .list-row.click:hover { background: var(--card); }
+.list-row .chips { margin: 0; flex: none; }
+.list-row .mark.ok { color: var(--pass); } .list-row .mark.no { color: var(--human); }
+
+/* Plan view: the rendered plan, one comment button per spec and ticket, and the bar with its gate, approval, and next step */
+.plan-bar { position: sticky; top: -20px; z-index: 1; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: -20px -28px 16px; padding: 12px 28px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.plan-bar .chip { font-size: 11px; }
+.plan-bar .grow { flex: 1; }
+.plan-bar .hint { width: 100%; font-size: 11.5px; color: var(--faint); }
+.run-cmd { font-family: var(--mono); font-size: 11.5px; color: var(--muted); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; overflow-wrap: anywhere; }
+.anchor { display: flex; gap: 10px; align-items: flex-start; padding: 3px 6px; margin: 0 -6px; border-radius: 6px; }
+.anchor:hover { background: var(--card); }
+.anchor .a-id { font-family: var(--mono); font-size: 12px; color: var(--active); flex: none; min-width: 3.2em; padding-top: 3px; }
+.anchor .a-body { flex: 1; min-width: 0; }
+.anchor .a-body > :last-child { margin-bottom: 0; }
+.anchor .ask { opacity: .35; flex: none; }
+.anchor:hover .ask, .anchor .ask:focus-visible { opacity: 1; }
+.anchor.st-done .a-body { color: var(--muted); } .anchor.st-dropped .a-body { color: var(--faint); text-decoration: line-through; }
+.anchor.st-in_progress .a-id { color: var(--changes); } .anchor.st-blocked .a-id { color: var(--human); }
 
 /* Conversation */
 #timeline { display: flex; flex-direction: column; gap: 8px; }
@@ -224,6 +244,7 @@ body.open .drawer { transform: none; }
 	<h1 id="title">brigadev</h1>
 	<span class="where" id="where"></span>
 	<span class="spacer"></span>
+	<button class="hbtn" id="open-plans" hidden title="Feature documents: review, comment, approve">Plans<span class="n" id="n-plans"></span></button>
 	<button class="hbtn" id="open-tasks" hidden>Tasks<span class="n" id="n-tasks"></span></button>
 	<button class="hbtn" id="open-guard">Guard log<span class="n" id="n-guard"></span></button>
 	<button class="hbtn" id="open-convo">Conversation</button>
@@ -294,10 +315,10 @@ body.open .drawer { transform: none; }
 	var state = {
 		session: null, phase: null, mode: null, running: false, runNo: 0, live: { active: false, text: "" },
 		fatal: "", timeline: new Map(), agents: new Map(), agentCol: new Map(), prompts: new Map(), promptCol: new Map(),
-		checks: [], todos: [], guard: [], work: new Map(), commits: new Map(), toolCol: new Map(),
+		checks: [], todos: [], guard: [], work: new Map(), commits: new Map(), toolCol: new Map(), plans: new Map(),
 	};
 	var pending = new Set(); // prompt/agent ids with an action in flight
-	var view = null; // the open drawer: { kind: "agent" | "check" | "convo" | "tasks" | "guard", id?, tab? }
+	var view = null; // the open drawer: { kind: "agent" | "check" | "convo" | "tasks" | "guard" | "plans" | "plan", id?, tab? }
 
 	// ---- tiny DOM helpers: text only goes in through textContent, never innerHTML ----
 	function h(tag, props) {
@@ -492,6 +513,11 @@ body.open .drawer { transform: none; }
 			case "brigadev_check": state.checks.unshift(d); state.checks.length = Math.min(state.checks.length, 40); break;
 			case "brigadev_guard": state.guard.unshift(d); state.guard.length = Math.min(state.guard.length, 200); break;
 			case "brigadev_todo": state.todos = Array.isArray(d.todos) ? d.todos : []; break;
+			case "plan":
+				if (typeof d.id !== "string") break;
+				if (d.removed) state.plans.delete(d.id);
+				else state.plans.set(d.id, d);
+				break;
 		}
 	}
 	function putTimeline(key, seq, kind, data) {
@@ -546,6 +572,12 @@ body.open .drawer { transform: none; }
 		$("open-tasks").hidden = !todos.length;
 		$("n-tasks").textContent = todos.length ? todos.filter(function (t) { return /^(done|completed)$/.test(t.status); }).length + "/" + todos.length : "";
 		$("n-guard").textContent = state.guard.length ? String(state.guard.length) : "";
+		// Plans: the count is the ones ready and waiting for your approval, else how many there are.
+		$("open-plans").hidden = runner || !state.plans.size;
+		var waiting = 0;
+		state.plans.forEach(function (p) { if (awaitsApproval(p)) waiting++; });
+		$("n-plans").textContent = waiting ? waiting + " to approve" : state.plans.size ? String(state.plans.size) : "";
+		$("open-plans").className = "hbtn" + (waiting ? " waiting" : "");
 	}
 
 	function drawNow() {
@@ -555,12 +587,14 @@ body.open .drawer { transform: none; }
 		var sig = JSON.stringify([step, p.detail, typing, state.running]);
 		if (now._sig === sig) return;
 		now._sig = sig;
-		now.replaceChildren(
+		// replaceChildren would show a null as the text "null": only nodes go in.
+		now.replaceChildren.apply(now, [
 			state.running ? h("span", { class: "pulse", "aria-label": "running" }) : h("span", { class: "idle-dot" }),
 			h("span", { class: "step", text: step ? step.charAt(0).toUpperCase() + step.slice(1) : state.running ? "Working" : "Idle" }),
 			p.detail && state.running ? h("span", { class: "detail", text: p.detail }) : null,
 			typing ? h("span", { class: "typing", text: "“" + typing + "”" }) : h("span", { class: "typing", text: state.running ? "" : isRunner() ? "Nothing is running: the runner waits for you or has finished." : "Send a message below, or open the conversation." }),
-			step ? h("span", { class: "inferred", text: "inferred" }) : null);
+			step ? h("span", { class: "inferred", text: "inferred" }) : null,
+		].filter(Boolean));
 	}
 
 	// One view model per card: plain data, so reconcile can tell when it changed.
@@ -759,7 +793,7 @@ body.open .drawer { transform: none; }
 			$("d-title").textContent = "Conversation";
 			return;
 		}
-		var content = view.kind === "agent" ? agentDoc() : view.kind === "check" ? checkDoc() : view.kind === "tasks" ? tasksDoc() : guardDoc();
+		var content = view.kind === "agent" ? agentDoc() : view.kind === "check" ? checkDoc() : view.kind === "tasks" ? tasksDoc() : view.kind === "plans" ? plansDoc() : view.kind === "plan" ? planDoc() : guardDoc();
 		if (!content) { closeView(); return; }
 		$("d-kind").textContent = content.kind;
 		$("d-title").textContent = content.title;
@@ -838,6 +872,121 @@ body.open .drawer { transform: none; }
 			},
 		};
 	}
+	// ---- plans (the plan view): review a feature document, comment on a spec or ticket through the composer, approve this exact version ----
+	function awaitsApproval(p) { return !!(p && !p.tooLarge && p.gate && p.gate.ok && p.approval && p.approval.state !== "current"); }
+	function gateChip(p) {
+		if (p.tooLarge) return h("span", { class: "chip warn", text: "too large for the view", title: "Over 512 KB: review it in an editor and approve it with /brigadev:ready" });
+		var failing = (p.gate.checks || []).filter(function (c) { return !c.ok; }).length;
+		return failing ? h("span", { class: "chip fail", text: "not ready · " + failing + (failing === 1 ? " check" : " checks") }) : h("span", { class: "chip pass", text: "ready" });
+	}
+	function approvalChip(p) {
+		if (p.tooLarge) return null;
+		var a = p.approval || {};
+		if (a.state === "current") return h("span", { class: "chip pass", text: "approved " + (a.date || "") });
+		if (a.state === "stale") return h("span", { class: "chip warn", text: "changed since approved " + (a.date || ""), title: "approved as " + a.fingerprint + "; now " + p.fingerprint });
+		return h("span", { class: "chip", text: "not approved" });
+	}
+	function plansDoc() {
+		var plans = Array.from(state.plans.values()).sort(function (a, b) { return (b.mtime || 0) - (a.mtime || 0); });
+		return {
+			kind: "plans · " + plans.length + " in tasks/", title: "Plans", sig: [plans.map(function (p) { return [p.id, p.mtime, p.fingerprint, p.approval && p.approval.state, p.gate && p.gate.ok]; })],
+			build: function () {
+				if (!plans.length) return h("p", { class: "note", text: "No feature documents in tasks/." });
+				return h("div", null, plans.map(function (p) {
+					return clickable(h("div", { class: "list-row click" },
+						h("span", { class: "txt" }, p.title, h("div", { class: "sub", text: [p.id, p.fingerprint].filter(Boolean).join(" · ") })),
+						h("span", { class: "spacer" }),
+						h("span", { class: "chips" }, gateChip(p), approvalChip(p))),
+						function () { openView({ kind: "plan", id: p.id }); });
+				}));
+			},
+		};
+	}
+	/** Puts "[plan <path> · <anchor>] " in the composer, so the message names the plan and the line it is about. */
+	function askAbout(p, anchor) {
+		var box = $("input"), prefix = "[plan " + (p.display || p.path) + (anchor ? " · " + anchor : "") + "] ";
+		box.value = box.value.trim() ? box.value.replace(/\s*$/, "\n") + prefix : prefix;
+		box.focus();
+		box.setSelectionRange(box.value.length, box.value.length);
+	}
+	var ANCHOR = /^- ((?:S|T)\d+[a-z]?|FIX-\d+)(?=[\s:\[(])/;
+	/** The text after an anchor's id: a spec's qualifiers stay and its colon goes ("- S2 (assumption): x" reads "(assumption) x"); a ticket's text stays. */
+	function anchorText(rest) { return rest.replace(/^((?:\s*(?:\([^)]*\)|\[[^\]]*\]))*)\s*:\s*/, function (_, q) { return q.trim() ? q.trim() + " " : ""; }).trim(); }
+	var STATUS_TAIL = / \u2014 (pending|in_progress|done|blocked|dropped)\b/;
+	/** The plan as DOM: markdown, except that each spec and ticket line (with its indented continuation) is a row with a comment button. */
+	function planBody(p) {
+		var out = h("div", { class: "md plan" }), chunk = [], lines = String(p.text || "").replace(/\r\n/g, "\n").split("\n");
+		function flush() { if (chunk.length) { out.appendChild(markdown(chunk.join("\n"))); chunk = []; } }
+		for (var i = 0; i < lines.length; i++) {
+			var m = ANCHOR.exec(lines[i]);
+			if (!m) { chunk.push(lines[i]); continue; }
+			flush();
+			var body = [anchorText(lines[i].slice(m[0].length))];
+			while (i + 1 < lines.length && /^\s+\S/.test(lines[i + 1])) body.push(lines[++i].trim());
+			var status = STATUS_TAIL.exec(body[0]);
+			out.appendChild((function (id) {
+				return h("div", { class: "anchor" + (status ? " st-" + status[1] : ""), id: "a-" + id },
+					h("span", { class: "a-id", text: id }),
+					h("div", { class: "a-body" }, markdown(body.join("\n"))),
+					h("button", { class: "btn small ask", title: "Ask about or change " + id + ": starts a message below", onclick: function () { askAbout(p, id); } }, "Comment"));
+			})(m[1]));
+		}
+		flush();
+		return out;
+	}
+	function gateList(p) {
+		return h("div", null, (p.gate.checks || []).map(function (c) {
+			return h("div", { class: "list-row" }, h("span", { class: "mark " + (c.ok ? "ok" : "no"), text: c.ok ? "\u2713" : "\u2717" }),
+				h("span", { class: "txt" }, c.name, c.ok ? null : h("div", null, c.problems.map(function (x) { return h("div", { class: "sub", text: x }); }))));
+		}));
+	}
+	function approve(p) {
+		var ok = window.confirm("Approve " + p.id + " as " + p.fingerprint + "?\n\nThe runner may then run this exact version unattended. Any later change to the header, Specs, or Tasks needs a new approval.");
+		if (ok) act("plan:" + p.id, { action: "approve-plan", doc: p.id, fingerprint: p.fingerprint });
+	}
+	function buildHere(p) {
+		if (!window.confirm("Ask the agent to build " + p.id + " in this session now?")) return;
+		var body = { action: "prompt", text: "go: build the approved plan " + (p.display || p.path) + " in this session, ticket by ticket, against its specs." };
+		if (state.running) body.deliverAs = "followUp";
+		act(null, body);
+	}
+	function copyButton(text) {
+		var b = h("button", { class: "btn small", title: "Copy the command", onclick: function () {
+			if (!navigator.clipboard) return toast("Copy is not available here: select the command instead.");
+			navigator.clipboard.writeText(text).then(function () { b.textContent = "Copied"; setTimeout(function () { b.textContent = "Copy"; }, 1500); }, function () { toast("Could not copy: select the command instead."); });
+		} }, "Copy");
+		return b;
+	}
+	function planDoc() {
+		var p = state.plans.get(view.id);
+		if (!p) return null;
+		var ok = !p.tooLarge && p.gate && p.gate.ok, current = p.approval && p.approval.state === "current", busy = pending.has("plan:" + p.id);
+		var tab = view.tab || "plan";
+		var tabs = [
+			{ id: "plan", label: "Plan", tone: current ? "good" : ok ? "warn" : "" },
+			{ id: "gate", label: "Ready gate", tone: p.tooLarge ? "warn" : ok ? "good" : "stop" },
+		];
+		var run = "brigadev-runner start " + (p.display || p.path);
+		return {
+			kind: ["plan", p.id, p.fingerprint].filter(Boolean).join(" · "), title: p.title, tabs: tabs, tab: tab,
+			sig: [tab, p.mtime, p.fingerprint, p.approval, p.gate && p.gate.ok, busy],
+			build: function () {
+				var bar = h("div", { class: "plan-bar" }, gateChip(p), approvalChip(p), h("span", { class: "grow" }),
+					current ? null : h("button", { class: "btn good", disabled: !ok || busy, title: ok ? "Approve this exact version (" + p.fingerprint + ")" : "Fix the ready gate first", onclick: function () { approve(p); } }, busy ? "Approving\u2026" : "Approve"),
+					current ? h("button", { class: "btn", onclick: function () { buildHere(p); }, title: "Ask the agent to build it in this session" }, "Build here") : null,
+					current ? h("span", { class: "run-cmd", text: run, title: "Run it unattended from a linked worktree on its branch" }) : null,
+					current ? copyButton(run) : null,
+					h("div", { class: "hint", text: current
+						? "Approved: build it here, or run it unattended. Any change to the header, Specs, or Tasks needs a new approval."
+						: p.tooLarge ? "Over 512 KB: the view cannot show it, so it cannot be approved here. Review it in an editor and approve it with /brigadev:ready."
+						: ok ? "Comment on a spec or ticket, or write below: the agent edits the plan and logs why. Approve when it reads right."
+						: "Not ready: see the Ready gate tab. Ask the agent below to fix it." }));
+				if (tab === "gate") return h("div", { class: "md" }, bar, gateList(p), h("p", { class: "note", text: "Fingerprint " + p.fingerprint + ". The same checks run in /brigadev:ready and in brigadev-runner start." }));
+				if (p.tooLarge) return h("div", { class: "md" }, bar, h("p", { class: "note", text: "This document is too large to show here; open " + (p.display || p.path) + "." }));
+				return h("div", null, bar, planBody(p));
+			},
+		};
+	}
 	function guardDoc() {
 		return {
 			kind: "guard · " + state.guard.length + " decisions", title: "Guard log", sig: [state.guard.length, state.guard[0] && state.guard[0].id],
@@ -910,6 +1059,7 @@ body.open .drawer { transform: none; }
 	$("now").addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openView({ kind: "convo" }); } });
 	$("open-convo").addEventListener("click", function () { openView({ kind: "convo" }); });
 	$("open-tasks").addEventListener("click", function () { openView({ kind: "tasks" }); });
+	$("open-plans").addEventListener("click", function () { openView({ kind: "plans" }); });
 	$("open-guard").addEventListener("click", function () { openView({ kind: "guard" }); });
 
 	function sendText(mode) {
