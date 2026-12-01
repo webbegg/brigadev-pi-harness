@@ -254,7 +254,7 @@ const line = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
 const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } };
 const message = (extra) => ({ role: "assistant", content: [{ type: "text", text: "" }], provider: "p", model: "m", usage, ...extra });
 const task = String(process.argv.at(-1));
-const blockers = task.includes("BLOCKERS") ? [{ summary: "a", reproduction: "r" }, { summary: "b", reproduction: "r" }] : [];
+const blockers = task.includes("BLOCKERS") ? [{ summary: "a", reproduction: "r", spec: "S1" }, { summary: "b", reproduction: "r", spec: "none" }] : [];
 const payload = { verdicts: [{ spec: "S1", verdict: "met", evidence: "e" }], blockers, advisories: [], regressionTests: [], scratch: [], unverified: [] };
 const gate = /GATE:(\\S+)/.exec(task)?.[1];
 while (gate && !existsSync(gate)) await new Promise((resolve) => setTimeout(resolve, 50));

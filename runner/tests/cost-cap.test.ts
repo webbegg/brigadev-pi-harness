@@ -141,14 +141,15 @@ describe("the cap is checked at every boundary before new spend (a)", () => {
 		writeFileSync(ws.docPath, docText([T("T1", "auth.js")]));
 		const worker = makeWorker({ T1: commitFile("auth.js"), VERIFY: [verdict()] }, { price: PRICE });
 		const r = await open(worker);
-		// The ticket spends $2.00, a $2.25 cap lets verify start ($2.00 < $2.25); verify's one response ($0.50) takes it to $2.50, and CI failing then reaches the fix boundary.
+		// The ticket spends $2.00, a $2.75 cap lets verify start ($2.00 < $2.75) and review ($2.50 < $2.75); their one response each ($0.50) takes it to $3.00,
+		// and CI failing then reaches the fix boundary.
 		gh.checks = () => (gh.pushes().length >= 1 ? [FAIL] : [PENDING]);
-		const id = await r.start(ws.docPath, { pr: true, cap: 2.25 });
+		const id = await r.start(ws.docPath, { pr: true, cap: 2.75 });
 		const d = drivers(() => r, gh, clock, POLL_MS);
 		const stopped = await d.atStop(id);
-		assert.equal(stopped.reason, "cost cap reached: $2.50 of $2.25 spent");
-		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "VERIFY"], "verify ran ($2.00 < $2.25), the fix did not ($2.50 > $2.25)");
-		assert.deepEqual(gh.comments.map((c) => c.body.split("\n")[0]), ["Needs you: cost cap reached: $2.50 of $2.25 spent"]);
+		assert.equal(stopped.reason, "cost cap reached: $3.00 of $2.75 spent");
+		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "VERIFY", "REVIEW"], "verify and review ran (each under the cap when it started), the fix did not ($3.00 > $2.75)");
+		assert.deepEqual(gh.comments.map((c) => c.body.split("\n")[0]), ["Needs you: cost cap reached: $3.00 of $2.75 spent"]);
 		assert.match(gh.comments[0].body, new RegExp(`brigadev-runner resume ${escaped(ws.docPath)} --cap <dollars>`));
 	});
 });
@@ -358,8 +359,8 @@ describe("resume --cap (c)", () => {
 		const resumed = await resumeLoop(r, ws.docPath, undefined, { cap: 10 });
 		assert.deepEqual([resumed.code, resumed.result], [0, "delivered"], resumed.text);
 		await d.asleepAt(id, "wait-ci");
-		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "VERIFY"]);
-		assert.deepEqual((await r.status(id)).cost, { spent: 2.5, cap: 10 }, "the ticket's $2.00 and verify's one response");
+		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "VERIFY", "REVIEW"]);
+		assert.deepEqual((await r.status(id)).cost, { spent: 3, cap: 10 }, "the ticket's $2.00, and verify's and review's one response each");
 	});
 
 	it("the PR loop's cost stop before a fix continues with `resume --cap`: FIX-1 then runs", async () => {
@@ -374,8 +375,8 @@ describe("resume --cap (c)", () => {
 		await d.atStop(id);
 		assert.deepEqual((await resumeLoop(r, ws.docPath, undefined, { cap: 10 })).result, "delivered");
 		await d.atMerge(id);
-		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "FIX-1"]);
-		assert.deepEqual((await r.status(id)).cost, { spent: 4, cap: 10 });
+		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "FIX-1", "VERIFY", "REVIEW"]);
+		assert.deepEqual((await r.status(id)).cost, { spent: 5, cap: 10 });
 	});
 
 	it("the CLI: `resume <doc>` is refused with the hint (exit 2), `--cap N` at or below the spend is exit 2, above it exit 0, and `start` then finishes the loop", async () => {

@@ -1,9 +1,10 @@
 // `brigadev.pr-loop` (S2b, S3, S4): the last phase of the ticket loop, as a child task of it.
 //
-//   start → check (the full suite, evidence as the runner) → verify (T2 only: a read-only conversation) → push → open → wait-ci ⇄ poll
+//   start → check (the full suite, evidence as the runner) → verify → review (T1/T2: read-only conversations, plan-first S9) → push → open → wait-ci ⇄ poll
 //         → ready (one comment) → merge (parked on `brigadev.merge`) → done (merged)
+//   verify or review blockers → a revise round (fix) while `review.maxRounds` allows, else a stop; code keeps the ledger in `<repo docs>/reviews/`
 //   the base moved since the final check and the pushed commit does not contain it → sync (merge the base in) → check → … → ready (a new approval)
-//   a failure (suite, verify blockers, CI) → fix (a `brigadev.ticket` child with a synthetic ticket FIX-n) → verify | push
+//   a failure (suite, verify or review blockers, CI) → fix (a `brigadev.ticket` child with a synthetic ticket FIX-n) → verify | review | push
 //   any stop (3 fix attempts used, a refusal, an expiry) → stop (one PR comment, one Log line) → resume (parked on `brigadev.resume`) → the phase that stopped
 //
 // Every git and GitHub action is deterministic code here, through the injectable `PrDeps`, never a worker tool: the worker's guard keeps blocking push, PR and
@@ -16,12 +17,12 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { configure, defineTask, SubmissionSettled } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
-import type { ModelRef, RunningTask, TaskId, TaskRuntime, ToolRegistration } from "@earendil-works/pi-durable";
+import type { ModelRef, RunningTask, TaskId, TaskRuntime, ToolRegistration, Tx } from "@earendil-works/pi-durable";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { resolveCommand } from "../../lib/check.ts";
 import { readBranchFacts } from "../../lib/commit-branch.ts";
 import { lookupPr, summarizeChecks, type ChecksSummary, type PrExec } from "../../lib/pr-info.ts";
-import { branchRisk, riskMapFor } from "../../lib/risk-map.ts";
+import { branchRisk, reviewRounds, riskMapFor, type BranchRisk } from "../../lib/risk-map.ts";
 import { readSettings, type BrigadevSettings } from "../../lib/runtime.ts";
 import type { ExecFn } from "../../lib/worktree-snapshot.ts";
 import { worktreeTree } from "../../lib/worktree-tree.ts";
@@ -37,7 +38,26 @@ import { doneTimeoutMs } from "./shell.ts";
 import { ANSWER, answerCommand, CI_DEADLINE_MS, DECISION_DEADLINE_MS, decisionKey, MERGE, MERGE_DEADLINE_MS, mergeCommand, mergeKey, RESUME, resumeKey } from "./signals.ts";
 import { tailOf } from "./tail.ts";
 import type { OpenDecision, ShellContext, TicketInput, TicketResult, TicketTask } from "./tasks.ts";
-import { blockersSpec, createVerdictTool, loadVerifier, RoleDoc, VerdictDoc, verdictOf, VERIFY_ROLE, verifyInput, verifyInstructions, type Blocker, type Verifier } from "./verify.ts";
+import {
+	appendLines,
+	createReviewTool,
+	FindingsDoc,
+	findingsOf,
+	findingsSpec,
+	isBlocker,
+	ledgerLine,
+	lensesFor,
+	loadReviewer,
+	newLedger,
+	REVIEW_ROLE,
+	reviewInput,
+	reviewInstructions,
+	reviewSection,
+	writeLedger,
+	type Ledger,
+	type Reviewer,
+} from "./review.ts";
+import { blockerSpecs, blockersSpec, createVerdictTool, loadVerifier, RoleDoc, VerdictDoc, verdictOf, VERIFY_ROLE, verifyInput, verifyInstructions, type Blocker, type Verifier } from "./verify.ts";
 
 export const PR_TASK = "brigadev.pr-loop";
 /** How often CI is read (S2b, Q4): a constant tests override through the Harness clock. */
@@ -103,6 +123,10 @@ export interface PrOptions {
 	verifier?: Verifier;
 	/** The terminating verdict tool the verify conversation gets (default: a fresh one; the Harness registry must hold the same tool name). */
 	verdictTool?: ToolRegistration;
+	/** The review conversation's prompt (default: assets/agents/review-4r.md). */
+	reviewer?: Reviewer;
+	/** The terminating findings tool the review conversation gets (default: a fresh one; the registry must hold the same tool name). */
+	reviewTool?: ToolRegistration;
 	/** Reads the loop's spend for the cost cap (default: a fresh one). */
 	meter?: CostMeter;
 }
@@ -116,7 +140,7 @@ export type PrInput = { docPath: string; cwd: string; model: ModelRef; loop?: st
 /** The terminal result: the PR is merged (by the runner, or already by someone). */
 export type PrResult = { status: "merged"; number: number; url: string; sha: string };
 
-type Origin = "check" | "verify" | "ci";
+type Origin = "check" | "verify" | "review" | "ci";
 
 /** What every phase carries. Optional fields are left out, never `undefined`: a checkpoint is JSON. */
 export type PrCarry = {
@@ -131,6 +155,12 @@ export type PrCarry = {
 	/** Fix tickets created so far: the next is `FIX-<fixSeq + 1>`. */
 	fixSeq: number;
 	verifyRound: number;
+	/** Review conversations so far (absent in a loop from before plan-first S9: 0). */
+	reviewRound?: number;
+	/** Revise rounds used (a fix of verify or review blockers) since the start or the last `resume`; `review.maxRounds` bounds them. */
+	revisions?: number;
+	/** The verify and review rounds, as the ledger file and the PR body show them. */
+	ledger?: Ledger;
 	/** Merge approvals awaited so far: the key of the current one is `merge-<mergeRound>`. */
 	mergeRound: number;
 	/** CI waits started: each has its own 24 h deadline. */
@@ -145,17 +175,20 @@ export type PrCarry = {
 	warn?: string;
 };
 
-type PlainPhase = "check" | "verify" | "push" | "open" | "wait-ci" | "ready";
+type PlainPhase = "check" | "verify" | "review" | "push" | "open" | "wait-ci" | "ready";
 type Plain = { phase: PlainPhase } & PrCarry;
 type Sync = { phase: "sync"; target: string } & PrCarry;
 /** Where `resume` continues after a stop: a plain phase, or the sync with the base it was merging (a conflict is tried again, not run past). */
 type Next = Plain | Sync;
-type FixInfo = { origin: Origin; failure: string };
+/** A fix's origin and failure; for verify or review blockers also the spec items they name (the ticket's linked specs) and one line per blocker (the ledger's). */
+type FixInfo = { origin: Origin; failure: string; specs?: string[]; blockers?: string[] };
+const fixInfoOf = (state: FixInfo): FixInfo => ({ origin: state.origin, failure: state.failure, ...(state.specs ? { specs: state.specs } : {}), ...(state.blockers ? { blockers: state.blockers } : {}) });
 
 export type PrState =
 	| ({ phase: "start" } & PrCarry)
 	| Plain
 	| ({ phase: "verdict"; round: number; key: string; conversationId: string } & PrCarry)
+	| ({ phase: "reviewed"; round: number; key: string; conversationId: string } & PrCarry)
 	| ({ phase: "fix"; ticketId?: string; answered?: AnsweredDecision } & FixInfo & PrCarry)
 	| ({ phase: "fixed"; ticketId: string; childId: string } & FixInfo & PrCarry)
 	| ({ phase: "answer"; ticketId: string; decision: OpenDecision } & FixInfo & PrCarry)
@@ -166,7 +199,7 @@ export type PrState =
 	| ({ phase: "stop"; reason: string; next: Next; cost?: true } & PrCarry)
 	| ({ phase: "resume"; reason: string; key: string; next: Next; cost?: true } & PrCarry);
 
-const CARRY_KEYS = ["branch", "sha", "base", "pr", "budget", "fixSeq", "verifyRound", "mergeRound", "waits", "stops", "decision", "rounds", "answers", "warn"] as const;
+const CARRY_KEYS = ["branch", "sha", "base", "pr", "budget", "fixSeq", "verifyRound", "reviewRound", "revisions", "ledger", "mergeRound", "waits", "stops", "decision", "rounds", "answers", "warn"] as const;
 
 /** The carried fields of a state (and nothing else), with a patch applied. */
 function carryOf(state: PrCarry, patch: Partial<PrCarry> = {}): PrCarry {
@@ -179,9 +212,9 @@ const without = (carry: PrCarry, key: "decision" | "pr"): PrCarry => {
 };
 const at = (phase: PlainPhase, carry: PrCarry): Plain => ({ phase, ...carryOf(carry) });
 
-const initialCarry = (): PrCarry => ({ branch: "", sha: "", budget: 0, fixSeq: 0, verifyRound: 0, mergeRound: 0, waits: 0, stops: 0, rounds: {}, answers: {} });
+const initialCarry = (): PrCarry => ({ branch: "", sha: "", budget: 0, fixSeq: 0, verifyRound: 0, reviewRound: 0, revisions: 0, mergeRound: 0, waits: 0, stops: 0, rounds: {}, answers: {} });
 
-/** The phase `status` shows: final-check, verify, push, open, wait-ci, fix n, wait-merge, needs-you. */
+/** The phase `status` shows: final-check, verify, review, push, open, wait-ci, fix n, wait-merge, needs-you. */
 export function prPhaseLabel(state: PrState, carry: Pick<PrCarry, "fixSeq"> = state): string {
 	switch (state.phase) {
 		case "start":
@@ -190,6 +223,9 @@ export function prPhaseLabel(state: PrState, carry: Pick<PrCarry, "fixSeq"> = st
 		case "verify":
 		case "verdict":
 			return "verify";
+		case "review":
+		case "reviewed":
+			return "review";
 		case "fix":
 		case "fixed":
 		case "answer":
@@ -238,8 +274,8 @@ export function prTitle(branch: string, docText: string): string {
 	return `${type}: ${subject}`.slice(0, 100);
 }
 
-/** The PR body: objective, the tickets with their commits, the risk tier, and who opened it. */
-export function prBody(docText: string, risk: { tier: string; categories: string[] } | undefined): string {
+/** The PR body: objective, the tickets with their commits, the risk tier, the review (its verdict, rounds, risk levels, and ledger), and who opened it. */
+export function prBody(docText: string, risk: { tier: string; categories: string[] } | undefined, review?: { branch: string; ledger: Ledger; cwd: string }): string {
 	const tickets = parseTicketList(docText).tickets.map((ticket) => `- ${ticket.id}${ticket.title ? ` ${oneLine(ticket.title)}` : ""} — ${ticket.status ?? "pending"}${ticket.note ? ` ${oneLine(ticket.note)}` : ""}`);
 	return [
 		"## Objective",
@@ -250,6 +286,7 @@ export function prBody(docText: string, risk: { tier: string; categories: string
 		"",
 		`Risk tier: ${risk ? `${risk.tier}${risk.categories.length > 0 ? ` (${risk.categories.join(", ")})` : ""}` : "unknown"}`,
 		"",
+		...(review ? [...reviewSection(review.branch, review.ledger, review.cwd), ""] : []),
 		"Opened by brigadev-runner.",
 		"",
 	].join("\n");
@@ -258,7 +295,30 @@ export function prBody(docText: string, risk: { tier: string; categories: string
 const REPRODUCE = "Reproduce it with a failing test first (RED), then fix it, run the suite (GREEN), and commit. The ticket is done when the suite passes and the fix is committed.";
 
 function fixTitle(origin: Origin, state: PrCarry): string {
-	return origin === "ci" ? `fix the CI failure on ${short(state.sha)}` : origin === "verify" ? `fix the verify blockers (round ${state.verifyRound})` : "fix the failing final check";
+	return origin === "ci"
+		? `fix the CI failure on ${short(state.sha)}`
+		: origin === "verify" ? `fix the verify blockers (round ${state.verifyRound})`
+		: origin === "review" ? `fix the review blockers (round ${state.reviewRound ?? 0})`
+		: "fix the failing final check";
+}
+
+const fixedWhat = (origin: Origin): string => (origin === "ci" ? "CI" : origin === "verify" ? "verify blockers" : origin === "review" ? "review blockers" : "the final check");
+
+/** The r-th conversation (1-based) this task created with `role`, in creation order; undefined when there are fewer. */
+async function ownedWithRole(tx: Tx, taskId: string, role: string, round: number): Promise<string | undefined> {
+	let seen = 0;
+	let cursor: Parameters<Tx["scanConversations"]>[2];
+	// Every page: a loop with many stops and resumes owns many conversations, and a missed one would be created twice.
+	do {
+		const page = await tx.scanConversations({ ownerTaskId: taskId as never }, 100, cursor);
+		for (const conversation of page.items) {
+			if ((await tx.doc(RoleDoc, conversation.id)).role !== role) continue;
+			seen += 1;
+			if (seen === round) return conversation.id;
+		}
+		cursor = page.next;
+	} while (cursor !== undefined);
+	return undefined;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -457,7 +517,11 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 	const integrityExec = asExec(deps);
 	const verifier = options.verifier ?? loadVerifier();
 	const verdictTool = options.verdictTool ?? createVerdictTool();
+	const reviewer = options.reviewer ?? loadReviewer();
+	const reviewTool = options.reviewTool ?? createReviewTool();
 	const meter = options.meter ?? new CostMeter();
+	/** Revise rounds before the PR (`review.maxRounds`, pinned with the settings). */
+	const maxRounds = reviewRounds(settings).rounds;
 
 	const go = (runtime: Rt, context: Context, next: PrState) => runtime.commit(() => ({ status: "running", checkpoint: next }), context);
 	const finish = (runtime: Rt, context: Context, result: PrResult) => runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result } }), context);
@@ -494,9 +558,108 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 	};
 
 	/** A failure to fix: the next fix ticket, with the origin to continue at once it passes. */
-	const toFix = (runtime: Rt, context: Context, state: PrCarry, origin: Origin, failure: string) => go(runtime, context, { phase: "fix", origin, failure, ...carryOf(state) });
+	const toFix = (runtime: Rt, context: Context, state: PrCarry, info: FixInfo) => go(runtime, context, { phase: "fix", ...fixInfoOf(info), ...carryOf(state) });
 	/** Where a stop continues: the phase that found the failure. */
 	const retryPhase = (origin: Origin): PlainPhase => (origin === "ci" ? "wait-ci" : origin);
+
+	/** The ledger file, rewritten from the carried ledger; best effort. */
+	const saveLedger = (cwd: string, state: PrCarry) => {
+		if (state.ledger && state.branch) writeLedger(cwd, state.branch, state.ledger);
+	};
+
+	/**
+	 * Verify or review found blockers: one revise round (a fix ticket) while `review.maxRounds` allows, else a stop for a person with the blockers open
+	 * in the ledger; `resume` runs the phase again with the rounds counted from 0.
+	 */
+	const revise = async (runtime: Rt, context: Context, cwd: string, state: PrCarry, info: FixInfo & { origin: "verify" | "review" }, what: string) => {
+		const used = state.revisions ?? 0;
+		const ledger = state.ledger ?? newLedger("T2", lensesFor(undefined), maxRounds);
+		if (used >= maxRounds) {
+			const stopped = carryOf(state, { ledger: { ...ledger, open: appendLines([], ...(info.blockers ?? [])) } });
+			saveLedger(cwd, stopped);
+			const first = (info.blockers ?? [what])[0];
+			return stop(runtime, context, stopped, `${what} remain after ${used} of ${maxRounds} revise round${maxRounds === 1 ? "" : "s"}: ${trimmed(first)}`, at(info.origin, stopped));
+		}
+		// The ledger counts every round; `revisions` only those since the last resume.
+		const next = carryOf(state, { revisions: used + 1, ledger: { ...ledger, open: [], rounds: ledger.rounds + 1 } });
+		saveLedger(cwd, next);
+		await toFix(runtime, context, next, info);
+	};
+
+	/**
+	 * A read-only run (verify, review) must leave what it must not touch (config and hooks: before any git call that could run one) and the worktree's
+	 * content as they were. The reason to stop, or undefined.
+	 */
+	const readOnlyRunChanged = async (runtime: Rt, context: Context, live: Await, cwd: string, docPath: string, kind: "verify" | "review", round: number): Promise<string | undefined> => {
+		const integrityBefore = await runtime.memo<Integrity>(`${kind}.integrity.${round}`, context);
+		if (integrityBefore) {
+			const changes = compareIntegrity(integrityBefore, await live(takeIntegrity(cwd, integrityExec, { docPath, previous: integrityBefore })));
+			if (changes.length > 0) return integrityReason(kind === "verify" ? "verifier" : "reviewer", changes);
+		}
+		const before = await runtime.memo<string>(`${kind}.before.${round}`, context);
+		if (before !== undefined && before !== (await live(worktreeFingerprint(cwd)))) return `the ${kind} run changed the worktree (HEAD or files); it must be read-only`;
+		return undefined;
+	};
+
+	/**
+	 * Start the read-only conversation of `kind` for `round` (once: a rerun after a crash finds the one it created, the `round`-th with that role) and sleep
+	 * until it settles, at `then`.
+	 */
+	const launchReadOnly = async (
+		task: Task<Plain>,
+		runtime: Rt,
+		context: Context,
+		live: Await,
+		run: { kind: "verify" | "review"; round: number; tool: ToolRegistration; instructions: string; input: string },
+		then: (key: string, conversationId: string) => PrState,
+	) => {
+		const { cwd, docPath } = task.input;
+		const { kind, round } = run;
+		// What the loop has spent so far: the conversation's own cap and base (its tools are blocked once the spend reaches the cap).
+		const spend = task.input.loop ? await meter.read(runtime, task.input.loop, context) : undefined;
+		// The worktree as it is before the run (a read-only run must leave it so), and what the run must not touch (src/integrity.ts).
+		await runtime.memo(`${kind}.before.${round}`, await live(worktreeFingerprint(cwd)), context);
+		await runtime.memo(`${kind}.integrity.${round}`, await live(takeIntegrity(cwd, integrityExec, { docPath })), context);
+		const key = `${kind}-${round}`;
+		const role = kind === "verify" ? VERIFY_ROLE : REVIEW_ROLE;
+		let conversationId!: string;
+		await runtime.commit(async (tx) => {
+			const existing = await ownedWithRole(tx, task.id, role, round);
+			if (existing) {
+				conversationId = existing;
+				return undefined;
+			}
+			const created = await tx.createConversation({ ownership: { kind: "task", taskId: task.id } });
+			const tools = [...(CodingTools.tools ?? []).filter((tool) => tool.name === "read" || tool.name === "bash"), run.tool] as ToolRegistration[];
+			await configure(tx, created.id, { model: task.input.model, cwd, tools, instructions: run.instructions, maxTurns: maxTurnsOf(settings) });
+			(await tx.doc(RoleDoc, created.id)).role = role;
+			if (spend && task.input.loop) await track(tx, task.input.loop, created.id, { cap: spend.cap, base: spend.spent });
+			conversationId = created.id;
+			return undefined;
+		}, context);
+		const conversation = await runtime.conversation(conversationId as never, context);
+		if (!conversation) throw new Error(`${kind} conversation ${conversationId} is missing`);
+		await runtime.commit(async (tx) => {
+			await conversation.submit(tx, { type: "input", content: run.input, requestId: `${kind}:${task.id}:round:${round}`, notify: { taskId: task.id, key } });
+			return { status: "sleeping", signals: [SubmissionSettled.key(key)], checkpoint: then(key, conversationId) };
+		}, context);
+	};
+
+	/** The branch's risk; an unknown base means the committed changes were not seen: the safe reading is the high tier. */
+	const riskOf = async (live: Await, cwd: string): Promise<{ tier: string; risk: BranchRisk | undefined }> => {
+		const risk = await live(branchRisk(asExec(deps), cwd, riskMapFor(settings)));
+		return { tier: risk && !risk.baseUnknown ? risk.tier : "T2", risk };
+	};
+
+	/** The carried ledger; a loop from before plan-first S9 (a checkpoint without one) gets one for the branch as it is now. */
+	const ledgerFor = async (live: Await, cwd: string, state: PrCarry): Promise<Ledger> => {
+		if (state.ledger) return state.ledger;
+		const { tier, risk } = await riskOf(live, cwd);
+		return newLedger(tier, lensesFor(risk), maxRounds);
+	};
+
+	/** `<base short>..<HEAD short>`: what a verify or review result covers (the worktree did not move during the read-only run). */
+	const candidateOf = async (live: Await, cwd: string, state: PrCarry): Promise<string> => `${state.base ? `${short(state.base)}..` : ""}${short((await live(gitOut(deps, cwd, "rev-parse", "HEAD"))) ?? "")}`;
 
 	return defineTask<PrInput, PrState, PrResult>({
 		name: PR_TASK,
@@ -518,79 +681,124 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 				const suite = await live(deps.suite(task.input.cwd, runtime.signal, suiteRun));
 				if (suite.error) return stop(runtime, context, state, `the final check could not run: ${trimmed(suite.error)}`, at("check", state));
 				if (suite.exitCode === 0) return go(runtime, context, at("verify", state));
-				await toFix(runtime, context, state, "check", `The final check (the full suite) failed${suite.exitCode === null ? " (killed)" : ` with exit ${suite.exitCode}`}:\n${suite.tail}`);
+				await toFix(runtime, context, state, { origin: "check", failure: `The final check (the full suite) failed${suite.exitCode === null ? " (killed)" : ` with exit ${suite.exitCode}`}:\n${suite.tail}` });
 			}),
 
-			// 2. verify: T2 only. A read-only conversation that ends through the verdict tool; the verdict is read in `verdict`.
+			// 2. verify: T1 and T2 (plan-first S9: no person sees unattended work before the PR). A read-only conversation that ends through the verdict
+			// tool; the verdict is read in `verdict`. A T0 branch (tests or docs only) gets neither verify nor review.
 			verify: phase<Plain>(async (task, runtime, context, live) => {
-				const state = task.state.checkpoint;
 				const { cwd, docPath } = task.input;
-				const risk = await live(branchRisk(asExec(deps), cwd, riskMapFor(settings)));
-				// An unknown base means the committed changes were not seen: the safe reading is the high tier.
-				const tier = risk && !risk.baseUnknown ? risk.tier : "T2";
-				if (tier !== "T2") return go(runtime, context, at("push", state));
+				const { tier, risk } = await riskOf(live, cwd);
+				if (tier === "T0") return go(runtime, context, at("push", task.state.checkpoint));
+				// The ledger names the lenses as they are now (a fix can change what the branch touches); its rounds are kept.
+				const fresh = newLedger(tier, lensesFor(risk), maxRounds);
+				const state = carryOf(task.state.checkpoint, { ledger: task.state.checkpoint.ledger ? { ...task.state.checkpoint.ledger, tier, lenses: fresh.lenses, maxRounds } : fresh });
 				// The cost cap, before the verify conversation spends anything.
 				const capped = await capReached(runtime, context, task.input);
 				if (capped) return capStop(runtime, context, state, capped, at("verify", state));
 
 				const round = state.verifyRound + 1;
 				const base = (await live(readBranchFacts(asExec(deps), cwd))).defaultBranch ?? undefined;
-				// What the loop has spent so far: the conversation's own cap and base (its tools are blocked once the spend reaches the cap).
-				const spend = task.input.loop ? await meter.read(runtime, task.input.loop, context) : undefined;
-				// The worktree as it is before the run (a read-only run must leave it so), and what the verifier must not touch (src/integrity.ts).
-				await runtime.memo(`verify.before.${round}`, await live(worktreeFingerprint(cwd)), context);
-				await runtime.memo(`verify.integrity.${round}`, await live(takeIntegrity(cwd, integrityExec, { docPath })), context);
 				const brief = { docPath, branch: state.branch, ...(base ? { base } : {}), round };
-				const key = `verify-${round}`;
-				let conversationId!: string;
-				await runtime.commit(async (tx) => {
-					const owned = (await tx.scanConversations({ ownerTaskId: task.id }, 100)).items;
-					if (owned.length >= round) {
-						conversationId = owned[round - 1].id;
-						return undefined;
-					}
-					const created = await tx.createConversation({ ownership: { kind: "task", taskId: task.id } });
-					const tools = [...(CodingTools.tools ?? []).filter((tool) => tool.name === "read" || tool.name === "bash"), verdictTool] as ToolRegistration[];
-					await configure(tx, created.id, { model: task.input.model, cwd, tools, instructions: verifyInstructions(verifier, brief), maxTurns: maxTurnsOf(settings) });
-					(await tx.doc(RoleDoc, created.id)).role = VERIFY_ROLE;
-					if (spend && task.input.loop) await track(tx, task.input.loop, created.id, { cap: spend.cap, base: spend.spent });
-					conversationId = created.id;
-					return undefined;
-				}, context);
-				const conversation = await runtime.conversation(conversationId as never, context);
-				if (!conversation) throw new Error(`verify conversation ${conversationId} is missing`);
-				await runtime.commit(async (tx) => {
-					await conversation.submit(tx, { type: "input", content: verifyInput(brief), requestId: `verify:${task.id}:round:${round}`, notify: { taskId: task.id, key } });
-					return { status: "sleeping", signals: [SubmissionSettled.key(key)], checkpoint: { phase: "verdict", round, key, conversationId, ...carryOf(state, { verifyRound: round }) } };
-				}, context);
+				await launchReadOnly(task, runtime, context, live, { kind: "verify", round, tool: verdictTool, instructions: verifyInstructions(verifier, brief), input: verifyInput(brief) }, (key, conversationId) => ({
+					phase: "verdict",
+					round,
+					key,
+					conversationId,
+					...carryOf(state, { verifyRound: round }),
+				}));
 			}),
 
 			verdict: phase<Extract<PrState, { phase: "verdict" }>>(async (task, runtime, context, live) => {
 				const state = task.state.checkpoint;
 				const { round, key, conversationId } = state;
 				const { cwd, docPath } = task.input;
-				// First what it must not have touched (config and hooks: before any git call that could run one), then the worktree's content.
-				const integrityBefore = await runtime.memo<Integrity>(`verify.integrity.${round}`, context);
-				if (integrityBefore) {
-					const changes = compareIntegrity(integrityBefore, await live(takeIntegrity(cwd, integrityExec, { docPath, previous: integrityBefore })));
-					if (changes.length > 0) return stop(runtime, context, state, integrityReason("verifier", changes), at("verify", state));
-				}
-				const before = await runtime.memo<string>(`verify.before.${round}`, context);
-				if (before !== undefined && before !== (await live(worktreeFingerprint(cwd)))) {
-					return stop(runtime, context, state, "the verify run changed the worktree (HEAD or files); it must be read-only", at("verify", state));
-				}
+				const changed = await readOnlyRunChanged(runtime, context, live, cwd, docPath, "verify", round);
+				if (changed) return stop(runtime, context, state, changed, at("verify", state));
 				const verdict = verdictOf(await runtime.snapshot(VerdictDoc, conversationId as never, context));
 				if (!verdict) {
 					const settled = await runtime.readSignal(SubmissionSettled, key, context);
 					const why = settled && "value" in settled && settled.value.status === "unanswered" ? settled.value.reason : "it did not call the verdict tool";
 					return stop(runtime, context, state, `the verify run ended without a verdict (${why})`, at("verify", state));
 				}
-				if (verdict.blockers.length === 0) {
+				const ledger: Ledger = { ...(await ledgerFor(live, cwd, state)), candidate: await candidateOf(live, cwd, state) };
+				const advisories = verdict.advisories.map((advisory) => `verify: ${advisory.summary}`);
+				const blockers = verdict.blockers as Blocker[];
+				if (blockers.length === 0) {
 					logLine(docPath, dateOf(runtime), `verify round ${round}: clean (${verdict.advisories.length} advisories)`);
-					return go(runtime, context, at("push", state));
+					const next = carryOf(state, { ledger: { ...ledger, open: [], verify: appendLines(ledger.verify, `round ${round}: clean (${verdict.advisories.length} advisories)`), advisories: appendLines(ledger.advisories, ...advisories) } });
+					saveLedger(cwd, next);
+					return go(runtime, context, at("review", next));
 				}
-				logLine(docPath, dateOf(runtime), `verify round ${round}: ${verdict.blockers.length} blocker${verdict.blockers.length === 1 ? "" : "s"}`);
-				await toFix(runtime, context, state, "verify", blockersSpec(verdict.blockers as Blocker[]));
+				const specs = blockerSpecs(blockers);
+				const named = specs.length > 0 ? ` (${specs.join(", ")})` : "";
+				logLine(docPath, dateOf(runtime), `verify round ${round}: ${blockers.length} blocker${blockers.length === 1 ? "" : "s"}${named}`);
+				const counted = carryOf(state, {
+					ledger: { ...ledger, verify: appendLines(ledger.verify, `round ${round}: ${blockers.length} blocker${blockers.length === 1 ? "" : "s"}${named}`), advisories: appendLines(ledger.advisories, ...advisories) },
+				});
+				const lines = blockers.map((blocker) => ledgerLine(`verify round ${round}: ${blocker.summary}${blocker.spec ? ` (${blocker.spec})` : ""}`));
+				await revise(runtime, context, cwd, counted, { origin: "verify", failure: blockersSpec(blockers), specs, blockers: lines }, "verify blockers");
+			}),
+
+			// 2b. review: after a clean verify, T1 and T2. A read-only `review-4r` conversation with the branch's lenses, frozen at HEAD; read in `reviewed`.
+			review: phase<Plain>(async (task, runtime, context, live) => {
+				const { cwd, docPath } = task.input;
+				const { tier, risk } = await riskOf(live, cwd);
+				if (tier === "T0") return go(runtime, context, at("push", task.state.checkpoint));
+				const state = task.state.checkpoint;
+				const capped = await capReached(runtime, context, task.input);
+				if (capped) return capStop(runtime, context, state, capped, at("review", state));
+				const head = await live(gitOut(deps, cwd, "rev-parse", "HEAD"));
+				if (!head) return stop(runtime, context, state, "git cannot read HEAD", at("review", state));
+				const round = (state.reviewRound ?? 0) + 1;
+				const base = (await live(readBranchFacts(asExec(deps), cwd))).defaultBranch ?? undefined;
+				const brief = { docPath, branch: state.branch, ...(base ? { base } : {}), head, lenses: lensesFor(risk), round };
+				await launchReadOnly(task, runtime, context, live, { kind: "review", round, tool: reviewTool, instructions: reviewInstructions(reviewer, brief), input: reviewInput(brief) }, (key, conversationId) => ({
+					phase: "reviewed",
+					round,
+					key,
+					conversationId,
+					...carryOf(state, { reviewRound: round }),
+				}));
+			}),
+
+			reviewed: phase<Extract<PrState, { phase: "reviewed" }>>(async (task, runtime, context, live) => {
+				const state = task.state.checkpoint;
+				const { round, key, conversationId } = state;
+				const { cwd, docPath } = task.input;
+				const changed = await readOnlyRunChanged(runtime, context, live, cwd, docPath, "review", round);
+				if (changed) return stop(runtime, context, state, changed, at("review", state));
+				const result = findingsOf(await runtime.snapshot(FindingsDoc, conversationId as never, context));
+				// A failed run is never clean (skills/brigadev-review step 3).
+				if (!result) {
+					const settled = await runtime.readSignal(SubmissionSettled, key, context);
+					const why = settled && "value" in settled && settled.value.status === "unanswered" ? settled.value.reason : "it did not call the findings tool";
+					return stop(runtime, context, state, `the review run ended without findings (${why})`, at("review", state));
+				}
+				// The candidate is the commit this review covered (after a review fix, a later one than verify's).
+				const ledger: Ledger = { ...(await ledgerFor(live, cwd, state)), candidate: await candidateOf(live, cwd, state) };
+				const blockers = result.findings.filter(isBlocker);
+				const line = (finding: (typeof result.findings)[number]) => `${finding.id} ${finding.severity} ${finding.location}: ${finding.claim}`;
+				const followUps = result.findings.filter((finding) => finding.cause === "pre-existing" && finding.severity !== "SUGGESTION").map(line);
+				const advisories = result.findings.filter((finding) => finding.severity === "WARNING" && finding.cause !== "pre-existing").map(line);
+				const suggestions = result.findings.filter((finding) => finding.severity === "SUGGESTION").length;
+				const summary = blockers.length === 0 ? `clean (${advisories.length} warning${advisories.length === 1 ? "" : "s"})` : `${blockers.length} blocker${blockers.length === 1 ? "" : "s"}`;
+				logLine(docPath, dateOf(runtime), `review round ${round}: ${summary}`);
+				const updated: Ledger = {
+					...ledger,
+					review: appendLines(ledger.review, `round ${round}: ${summary}`),
+					followUps: appendLines(ledger.followUps, ...followUps),
+					advisories: appendLines(ledger.advisories, ...advisories),
+					suggestions: ledger.suggestions + suggestions,
+					...(result.risk ? { risk: result.risk } : {}),
+				};
+				if (blockers.length === 0) {
+					const next = carryOf(state, { ledger: { ...updated, open: [] } });
+					saveLedger(cwd, next);
+					return go(runtime, context, at("push", next));
+				}
+				const lines = blockers.map((finding) => ledgerLine(line(finding)));
+				await revise(runtime, context, cwd, carryOf(state, { ledger: updated }), { origin: "review", failure: findingsSpec(blockers), specs: [], blockers: lines }, "review blockers");
 			}),
 
 			// 6. fix: a `brigadev.ticket` child with a synthetic ticket; its decisions park like a normal ticket's.
@@ -616,7 +824,8 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 					ticketId,
 					title: fixTitle(state.origin, carry),
 					done: suite.command,
-					specs: [],
+					// Linked to the spec items the verify blockers name (plan-first S9).
+					specs: state.specs ?? [],
 					spec: `${state.failure}\n\n${REPRODUCE}`,
 					// One worker attempt per fix: the budget of 3 counts attempts.
 					maxAttempts: 1,
@@ -628,7 +837,7 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 					const childId = await tx.createTask(ticketTask, input, { ownership: { kind: "task", taskId: task.id } });
 					return {
 						status: "waiting",
-						checkpoint: { phase: "fixed", ticketId, childId, origin: state.origin, failure: state.failure, ...carry },
+						checkpoint: { phase: "fixed", ticketId, childId, ...fixInfoOf(state), ...carry },
 						on: [childId],
 						policy: "allSettled",
 					};
@@ -667,21 +876,27 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 							status: "sleeping",
 							signals: [ANSWER.key(key)],
 							until,
-							checkpoint: { phase: "answer", ticketId, decision: open, origin, failure: state.failure, ...carryOf(state, { decision: open, rounds: { ...state.rounds, [ticketId]: round } }) },
+							checkpoint: { phase: "answer", ticketId, decision: open, ...fixInfoOf(state), ...carryOf(state, { decision: open, rounds: { ...state.rounds, [ticketId]: round } }) },
 						}),
 						context,
 					);
 				}
 				if (outcome.status === "completed") {
-					logLine(docPath, dateOf(runtime), `${ticketId} done ${short("commit" in outcome.result ? outcome.result.commit : "")} (fix for ${origin === "ci" ? "CI" : origin === "verify" ? "verify blockers" : "the final check"})`);
-					const carry = without(carryOf(state), "decision");
-					// A fix for CI is pushed; the final check's and verify's go on to verify again (the fix's own done check was the suite).
-					return go(runtime, context, origin === "ci" ? at("push", carry) : at("verify", carry));
+					const specs = state.specs && state.specs.length > 0 ? ` ${state.specs.join(", ")}` : "";
+					logLine(docPath, dateOf(runtime), `${ticketId} done ${short("commit" in outcome.result ? outcome.result.commit : "")} (fix for ${fixedWhat(origin)}${specs})`);
+					let carry = without(carryOf(state), "decision");
+					if (state.blockers && carry.ledger) {
+						carry = carryOf(carry, { ledger: { ...carry.ledger, fixed: appendLines(carry.ledger.fixed, ...state.blockers.map((blocker) => `${blocker} (${ticketId})`)) } });
+						saveLedger(task.input.cwd, carry);
+					}
+					// A fix for CI is pushed; a review fix is reviewed again (the lenses re-check it); the final check's and verify's go on to verify again,
+					// then review (the fix's own done check was the suite).
+					return go(runtime, context, origin === "ci" ? at("push", carry) : origin === "review" ? at("review", carry) : at("verify", carry));
 				}
 				const reason = outcome.status === "failed" ? outcome.error.message : `fix run ${outcome.status}`;
 				const tail = outcome.status === "failed" ? ((outcome.error.detail as { outputTail?: string } | undefined)?.outputTail ?? "") : "";
 				const failure = `${state.failure}\n\nA previous fix attempt (${ticketId}) failed: ${reason}${tail ? `\n${tail}` : ""}`;
-				await toFix(runtime, context, without(carryOf(state), "decision"), origin, failure);
+				await toFix(runtime, context, without(carryOf(state), "decision"), { ...fixInfoOf(state), failure });
 			}),
 
 			// After a fix worker's question: the answer reruns the fix ticket with it; no answer in 24 h is a stop.
@@ -693,7 +908,7 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 				if (answer && "value" in answer) {
 					const answered: AnsweredDecision = { question: decision.question, options: decision.options, recommended: decision.recommended, command: decision.command, answer: answer.value.choice, approved: approves(decision, answer.value) };
 					logLine(task.input.docPath, dateOf(runtime), `${ticketId} answered: ${oneLine(answer.value.choice)}`);
-					return go(runtime, context, { phase: "fix", origin, failure: state.failure, ticketId, answered, ...carry });
+					return go(runtime, context, { phase: "fix", ...fixInfoOf(state), ticketId, answered, ...carry });
 				}
 				if (answer) return stop(runtime, context, carry, `no answer to ${ticketId}'s decision within 24 h`, at(retryPhase(origin), carry));
 				// Woken by neither: sleep on.
@@ -737,7 +952,9 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 					if ((await live(commitsAhead(deps, cwd, base))) === 0) return stop(runtime, context, state, `${state.branch} has no commits ahead of ${base}: there is nothing to open a PR for`, at("open", state));
 					const text = readFileSync(docPath, "utf8");
 					const risk = await live(branchRisk(asExec(deps), cwd, riskMapFor(settings)));
-					const body = prBody(text, risk ? { tier: risk.tier, categories: Object.keys(risk.categories) } : undefined);
+					// An unknown base is read as T2 everywhere (verify and review ran so): the risk line says so rather than the T0 of an unseen diff.
+					const tier = risk ? (risk.baseUnknown ? "T2 (base unknown)" : risk.tier) : undefined;
+					const body = prBody(text, risk && tier ? { tier, categories: Object.keys(risk.categories) } : undefined, state.ledger ? { branch: state.branch, ledger: state.ledger, cwd } : undefined);
 					const created = await live(
 						withTempFile(body, (file) => deps.exec("gh", ["pr", "create", "--base", base, "--head", state.branch, "--title", prTitle(state.branch, text), "--body-file", file], { cwd, timeout: GH_TIMEOUT })),
 					);
@@ -784,7 +1001,7 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 				if (view.state === "CLOSED") return stop(runtime, context, state, `PR #${pr.number} was closed`, at("wait-ci", state));
 				// A result for another head (an older push, or one that has not arrived yet) says nothing about this one.
 				if (view.head !== state.sha) return go(runtime, context, { phase: "nap", ...carryOf(state) });
-				if (view.checks.failing > 0) return toFix(runtime, context, state, "ci", await live(ciFailure(deps, cwd, state.sha, view.rollup)));
+				if (view.checks.failing > 0) return toFix(runtime, context, state, { origin: "ci", failure: await live(ciFailure(deps, cwd, state.sha, view.rollup)) });
 				if (view.checks.pending > 0) return go(runtime, context, { phase: "nap", ...carryOf(state) });
 				// Green, or no checks reported at all: nothing to wait for.
 				await go(runtime, context, at("ready", state));
@@ -922,10 +1139,10 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 				);
 			}),
 
-			// After `resume`: back to the phase that stopped, with a fresh fix budget.
+			// After `resume`: back to the phase that stopped, with a fresh fix budget and fresh revise rounds.
 			resume: phase<Extract<PrState, { phase: "resume" }>>(async (task, runtime, context) => {
 				const { next } = task.state.checkpoint;
-				await go(runtime, context, { ...next, budget: 0 });
+				await go(runtime, context, { ...next, budget: 0, revisions: 0 });
 			}),
 		},
 		abort: (_task, runtime, context) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),

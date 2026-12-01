@@ -33,7 +33,8 @@ import { containmentReason, readOnlyExtraReason } from "./containment-rules.ts";
 import { costBlock } from "./cost.ts";
 import { ASK_TOOL, commandApproved } from "./decision.ts";
 import { nodeExec } from "./exec.ts";
-import { RoleDoc, VERIFY_ROLE, VERIFY_TOOLS } from "./verify.ts";
+import { REVIEW_ROLE } from "./review.ts";
+import { READ_ONLY_ROLES, readOnlyToolsFor, RoleDoc, VERIFY_ROLE, VERIFY_TOOLS } from "./verify.ts";
 
 /** The agent name on evidence records the worker's `check` calls write. */
 export const RUNNER_AGENT = "runner-worker";
@@ -373,8 +374,9 @@ export function createGuard(options: GuardOptions) {
 /** The pi-durable extension: the guard as a `beforeTool` hook on every tool call of the conversations that select it. A throw would block too; a failure here blocks with its reason. */
 export function guardExtension(options: GuardOptions) {
 	const guard = createGuard(options);
-	// A conversation whose `RoleDoc` says verify is decided by the read-only rules instead.
-	const verifier = createGuard({ ...options, tools: undefined, readOnly: true });
+	// A conversation whose `RoleDoc` names a read-only role (verify, review) is decided by the read-only rules instead, each with its own result tool.
+	const verifier = createGuard({ ...options, tools: readOnlyToolsFor(VERIFY_ROLE), readOnly: true });
+	const reviewer = createGuard({ ...options, tools: readOnlyToolsFor(REVIEW_ROLE), readOnly: true });
 	return defineExtension({
 		name: "brigadev-guard",
 		hooks: [
@@ -386,8 +388,9 @@ export function guardExtension(options: GuardOptions) {
 					try {
 						// A role that cannot be read fails closed: the call must pass both rule sets.
 						const role = await (async () => (await api.snapshot(RoleDoc, api.conversationId, context))?.role ?? "")().catch(() => undefined);
-						const workerReason = role === VERIFY_ROLE ? undefined : await guard.decide(call, (command) => commandApproved(api, call, command, context));
-						const reason = workerReason ?? (role === VERIFY_ROLE || role === undefined ? await verifier.decide(call) : undefined);
+						const readOnly = role !== undefined && READ_ONLY_ROLES.includes(role);
+						const workerReason = readOnly ? undefined : await guard.decide(call, (command) => commandApproved(api, call, command, context));
+						const reason = workerReason ?? (role === REVIEW_ROLE ? await reviewer.decide(call) : readOnly || role === undefined ? await verifier.decide(call) : undefined);
 						return reason === undefined ? undefined : { block: reason };
 					} catch (error) {
 						return { block: `Blocked by brigadev guard: could not decide (${error instanceof Error ? error.message : String(error)})` };

@@ -12,6 +12,7 @@
 import { defineDoc, defineDocFamily, UsageDoc } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import type { ConversationId, DocumentReader, HookApi, ToolHookCall, Tx, UsageState } from "@earendil-works/pi-durable";
+import { REVIEW_TOOL } from "./review.ts";
 import { VERDICT_TOOL } from "./verify.ts";
 
 export { UsageDoc };
@@ -129,10 +130,11 @@ const warnToStderr = (message: string): void => console.error(message);
 
 /**
  * The `beforeTool` decision of the cap: a reason once the conversation's loop is at or over its cap, else undefined. Cheap (two committed reads of this conversation's own
- * documents) and fail safe: spend that cannot be read does not block on that ground, and is logged. The verdict tool, which is how a verify run ends, is let through.
+ * documents) and fail safe: spend that cannot be read does not block on that ground, and is logged. The result tools, which are how a verify or review run ends,
+ * are let through.
  */
 export async function costBlock(call: Pick<ToolHookCall, "name">, api: Pick<HookApi, "conversationId" | "snapshot">, context: Context, warn: (message: string) => void = warnToStderr): Promise<string | undefined> {
-	if (call.name === VERDICT_TOOL) return undefined;
+	if (call.name === VERDICT_TOOL || call.name === REVIEW_TOOL) return undefined;
 	try {
 		const guard = await api.snapshot(CostGuardDoc, api.conversationId, context);
 		if (!guard || !(guard.cap > 0)) return undefined;

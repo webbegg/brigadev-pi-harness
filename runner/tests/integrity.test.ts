@@ -233,7 +233,7 @@ describe("the PR loop stops for a person on the same findings (B2, R1-001)", () 
 		await drive.atMerge(id);
 		assert.equal(gh.pushes().length, 1, "the branch was pushed");
 		assert.ok(!existsSync(join(ws.root, "HOOKRAN")), "the pre-push hook did not run");
-		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "T1"]);
+		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "T1", "VERIFY", "REVIEW"]);
 	});
 
 	it("a fix worker that changes a ref stops the PR loop; resume starts again at the final check", async () => {

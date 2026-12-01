@@ -22,9 +22,13 @@
 			"type": "array",
 			"items": {
 				"type": "object",
-				"required": ["summary", "reproduction"],
+				"required": ["summary", "reproduction", "spec"],
 				"additionalProperties": false,
-				"properties": { "summary": { "type": "string", "minLength": 1 }, "reproduction": { "type": "string", "minLength": 1 }, "spec": { "type": "string" } }
+				"properties": {
+					"summary": { "type": "string", "minLength": 1 },
+					"reproduction": { "type": "string", "minLength": 1 },
+					"spec": { "type": "string", "minLength": 1, "pattern": "^(?:none|[SA][0-9]+(?:, ?[SA][0-9]+)*)$", "description": "The spec items the blocker breaks or leaves unmet: S1, or a list S1, S3 (A# for the task's numbered acceptance criteria); none for a defect outside every item. Its fix is linked to them." }
+				}
 			}
 		},
 		"advisories": {

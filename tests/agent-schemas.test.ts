@@ -117,10 +117,12 @@ describe("brigadev-verify agent", () => {
 	});
 });
 
+const SPEC_LIST = /^(?:none|[SA][0-9]+(?:, ?[SA][0-9]+)*)$/;
+
 describe("brigadev-verify schema", () => {
 	const report = {
 		verdicts: [{ spec: "S1", verdict: "met", evidence: "probe" }],
-		blockers: [{ summary: "s", reproduction: "r" }],
+		blockers: [{ summary: "s", reproduction: "r", spec: "S1" }],
 		advisories: [],
 		regressionTests: [{ path: "tests/a.test.ts", content: "test", covers: "S1" }],
 		scratch: ["/tmp/x"],
@@ -144,6 +146,16 @@ describe("brigadev-verify schema", () => {
 		const schema = schemaOf("brigadev-verify");
 		const compact = { ...report, regressionTests: [{ path: "tests/a.test.ts", covers: "A1", reproduction: "node --test tests/a.test.ts fails: expected 1, got 2" }] };
 		assert.deepEqual(validateAgainstSchema(schema, compact), []);
+	});
+
+	it("a blocker names the spec items it breaks or leaves unmet (S#, A#, a list), or none: a fix ticket is linked to them (plan-first S9)", () => {
+		const schema = schemaOf("brigadev-verify");
+		for (const spec of ["S1", "A2", "S1, S3", "S1,S12", "none"]) assert.deepEqual(validateAgainstSchema(schema, { ...report, blockers: [{ summary: "s", reproduction: "r", spec }] }), [], spec);
+		assert.equal(validateAgainstSchema(schema, { ...report, blockers: [{ summary: "s", reproduction: "r", spec: "" }] }).length, 1, "empty");
+		assert.equal(validateAgainstSchema(schema, { ...report, blockers: [{ summary: "s", reproduction: "r" }] }).length, 1, "required");
+		// The format is the schema's documented pattern (the model sees it; the runner's verdict tool enforces it in code, linear): the same one.
+		const pattern = ((schema.properties as any).blockers.items.properties.spec.pattern ?? "") as string;
+		assert.equal(pattern, SPEC_LIST.source);
 	});
 
 	it("allows only the documented verdicts", () => {

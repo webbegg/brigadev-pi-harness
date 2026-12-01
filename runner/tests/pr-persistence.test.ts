@@ -4,7 +4,7 @@
 // right after `gh pr merge`, and an approval that expired meanwhile), on JSONL and SQLite. Also A5: `duplicate` and `closed` results of the `merge` command.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
@@ -113,7 +113,7 @@ for (const [name, open] of backends) {
 			await finish(first);
 			assert.equal(calls, 2, "the interrupted suite ran again");
 			assert.equal(gh.pushes().length, 1);
-			assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1"], "no ticket ran again");
+			assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "VERIFY", "REVIEW"], "no ticket ran again; verify and review ran once, after the check");
 		});
 
 		it("killed right after `git push`: the remote already has the sha, so the push is not repeated", async () => {
@@ -153,6 +153,19 @@ for (const [name, open] of backends) {
 			assert.equal(gh.comments.length, 1, "one merge-ready comment");
 		});
 
+		it("killed while the review conversation runs (plan-first S9): it is found again by its role and round, not created twice, and verify does not run again", async () => {
+			const marker = join(ws.root, "REVIEWING");
+			worker = makeWorker({ T1: commitFile("app.js"), REVIEW: [{ tool: "bash", input: { command: `touch ${marker} && sleep 30` } }, { tool: "review_findings", input: { findings: [], reviewed: "read the diff" } }] });
+			const first = await startFirst();
+			await until(() => existsSync(marker) || undefined, "the review conversation to run");
+			await kill();
+			await finish(first);
+			assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "VERIFY", "REVIEW"], "one verify, one review conversation");
+			assert.ok(readDoc(ws).includes("review round 1: clean"));
+			assert.ok(!readDoc(ws).includes("review round 2"), "the same round");
+			assert.equal(gh.pushes().length, 1);
+		});
+
 		it("killed while a fix ticket's done check runs: the fix is not attempted again, and its commit is pushed once", async () => {
 			gh.checks = () => (gh.pushes().length >= 2 ? [PASS] : [FAIL]);
 			let runs = 0;
@@ -170,10 +183,10 @@ for (const [name, open] of backends) {
 			};
 			const first = await startFirst();
 			await at.driveTo(first, () => reached);
-			assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "FIX-1"]);
+			assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "VERIFY", "REVIEW", "FIX-1"]);
 			await kill();
 			await finish(first);
-			assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "FIX-1"], "FIX-1's worker did not run again, and there is no FIX-2");
+			assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "VERIFY", "REVIEW", "FIX-1"], "FIX-1's worker did not run again, and there is no FIX-2");
 			assert.equal(gh.pushes().length, 2, "one push per sha: T1's commit, FIX-1's commit");
 			assert.equal(git(ws.repo, "rev-list", "--count", "main..HEAD"), "2");
 			assert.equal(gh.remoteSha(FEATURE_BRANCH), git(ws.repo, "rev-parse", "HEAD"));

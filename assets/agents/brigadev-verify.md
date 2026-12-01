@@ -55,6 +55,6 @@ A **blocker** is a defect the change caused, or an in-scope spec item left unmet
 
 ## Return
 
-Return by calling `structured_output` once, last, and keep it small: a verdict per in-scope `S#` or `A#` with its evidence or scope reason; blockers and advisories each with its reproduction; for each regression test only its `path`, what it `covers`, and a short `reproduction` (the command and its failing line), never the file content unless the task asks for it; the exact scratch directories you created; and every unverified check. Its schema names every field.
+Return by calling `structured_output` once, last, and keep it small: a verdict per in-scope `S#` or `A#` with its evidence or scope reason; blockers and advisories each with its reproduction, and each blocker with the `spec` items it breaks or leaves unmet (`S2`, `S2, S5`, or `none` for a defect outside every item: its fix is linked to them); for each regression test only its `path`, what it `covers`, and a short `reproduction` (the command and its failing line), never the file content unless the task asks for it; the exact scratch directories you created; and every unverified check. Its schema names every field.
 
 Mark an item unverified only with the reason and the missing command; it counts as unmet.

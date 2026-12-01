@@ -6,7 +6,11 @@
  *
  * The validator covers the JSON Schema subset our agent schemas use: type
  * (string or list), properties, required, additionalProperties: false,
- * items, enum, minItems, minLength, minProperties. Other keywords are ignored.
+ * items, enum, minItems, minLength, minProperties. Other keywords are ignored,
+ * `pattern` included on purpose: a project schema's pattern is not ours to
+ * vet, and a backtracking one would hang the parent on a crafted output (no
+ * length cap prevents that). A format that matters is checked by the code
+ * that reads the result (e.g. runner/src/verify.ts SPEC_LIST).
  */
 
 import { readFileSync } from "node:fs";

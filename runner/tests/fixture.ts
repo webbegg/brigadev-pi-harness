@@ -270,18 +270,25 @@ function text(content: unknown): string {
  * A string is one `bash` command; a list is a sequence of steps (a step runs even when the guard blocked the one before);
  * a function gets the 1-based number of this worker run for the ticket (a rerun after a decision, or a retry) and returns the steps.
  */
+/** What an unscripted verify or review conversation returns: a clean verdict, no findings. */
+const READ_ONLY_DEFAULTS: Record<string, Step[]> = {
+	VERIFY: [{ tool: "verify_verdict", input: { verdicts: [{ spec: "S1", verdict: "met", evidence: "ran the probes" }], blockers: [], advisories: [], regressionTests: [], scratch: [], unverified: [] } }],
+	REVIEW: [{ tool: "review_findings", input: { findings: [], reviewed: "read the diff" } }],
+};
+
 export function makeWorker(scripts: Record<string, string | Step[] | ((run: number) => Step[])>, options: { price?: number } = {}): Worker {
 	const faux = fauxProvider({ models: [{ id: "worker" }] });
 	const worker: Worker = { faux, prompts: [], results: [], ...(options.price === undefined ? {} : { price: options.price }) };
 	const runs = new Map<string, number>();
 	const stepsOf = (ticketId: string): Step[] => {
-		const script = scripts[ticketId];
+		// The PR loop's read-only conversations return a clean result unless a test scripts them.
+		const script = scripts[ticketId] ?? READ_ONLY_DEFAULTS[ticketId];
 		return typeof script === "string" ? [bash(script)] : typeof script === "function" ? script(runs.get(ticketId) ?? 1) : (script ?? []);
 	};
 	const step = (ctx: { messages: Array<{ role: string; content?: unknown; isError?: boolean }> }) => {
 		const user = ctx.messages.filter((m) => m.role === "user").map((m) => text(m.content)).join("\n");
-		// A ticket (`T3`), a PR loop fix ticket (`FIX-1`), or the PR loop's verify conversation (`VERIFY`).
-		const ticketId = /Implement ticket ((?:T|FIX-)\d+[A-Za-z0-9.]*)/.exec(user)?.[1] ?? (/Verify the changes of branch/.test(user) ? "VERIFY" : "?");
+		// A ticket (`T3`), a PR loop fix ticket (`FIX-1`), or the PR loop's verify or review conversation (`VERIFY`, `REVIEW`).
+		const ticketId = /Implement ticket ((?:T|FIX-)\d+[A-Za-z0-9.]*)/.exec(user)?.[1] ?? (/Verify the changes of branch/.test(user) ? "VERIFY" : /Review the changes of branch/.test(user) ? "REVIEW" : "?");
 		const last = ctx.messages.at(-1);
 		if (last?.role === "toolResult") {
 			worker.results.push({ ticketId, text: text(last.content), isError: last.isError === true });

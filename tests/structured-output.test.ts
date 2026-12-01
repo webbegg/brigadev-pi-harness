@@ -59,6 +59,13 @@ describe("validateAgainstSchema", () => {
 		assert.deepEqual(validateAgainstSchema({ type: "string", minLength: 2 }, "a"), ["$: expected at least 2 characters"]);
 	});
 
+	it("never runs a schema's pattern: a project schema's backtracking pattern cannot hang the parent on a crafted output (PR 4 R1-001)", () => {
+		const started = Date.now();
+		assert.deepEqual(validateAgainstSchema({ type: "string", pattern: "^(a+)+$" }, `${"a".repeat(40)}!`), []);
+		assert.deepEqual(validateAgainstSchema({ type: "string", pattern: "(" }, "x"), [], "not even compiled");
+		assert.ok(Date.now() - started < 1000);
+	});
+
 	it("checks minProperties on objects", () => {
 		const object = { type: "object", minProperties: 1, properties: { a: { type: "string" } } };
 		assert.deepEqual(validateAgainstSchema(object, {}), ["$: expected at least 1 property"]);
