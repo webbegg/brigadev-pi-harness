@@ -162,6 +162,20 @@ describe("preparePlanReview", () => {
 		}
 	});
 
+	it("a tasks/ folder that is itself a symlink (docs kept elsewhere) still works", () => {
+		const path = planFile();
+		const linked = join(root, "..", `linked-tasks-${++n}`);
+		symlinkSync(root, linked);
+		try {
+			const prepared = preparePlanReview({ agent: PLAN_REVIEW_AGENT, task: "", reason: "r", featureDoc: path }, agent("package"), root, linked) as PreparedReview;
+			assert.equal(prepared.fingerprint, planFingerprint(PLAN), JSON.stringify(prepared));
+			const viaLink = preparePlanReview({ agent: PLAN_REVIEW_AGENT, task: "", reason: "r", featureDoc: path.slice(root.length + 1) }, agent("package"), root, linked) as PreparedReview;
+			assert.equal(viaLink.fingerprint, planFingerprint(PLAN), "a bare name resolves through the link");
+		} finally {
+			rmSync(linked, { force: true });
+		}
+	});
+
 	it("reviews only a plan in the repo docs tasks/ folder: code writes into it, so not any file with a ## Log (R1-001)", () => {
 		const outside = join(root, "..", `outside-${++n}.md`);
 		writeFileSync(outside, PLAN);

@@ -151,6 +151,11 @@ describe("the plan review receipt (S8)", () => {
 			assert.equal(reviewState(reviewed(smuggled)), "clean");
 			assert.equal(approvalState(approvePlan(smuggled, "2026-11-30")), "current");
 			assert.match(approvePlan(reviewed(smuggled), "2026-11-30"), new RegExp(line));
+			// CRLF: the same line counts, and well-formed receipts still do not.
+			const crlf = smuggled.replace(/\n/g, "\r\n");
+			assert.equal(planFingerprint(crlf), planFingerprint(smuggled));
+			assert.equal(approvalState(approvePlan(reviewed(crlf), "2026-11-30")), "current");
+			assert.equal(reviewState(approvePlan(reviewed(crlf), "2026-11-30")), "clean");
 		}
 	});
 

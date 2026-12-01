@@ -70,6 +70,13 @@ describe("writesPlanApproval", () => {
 		assert.match(PLAN_APPROVAL_BLOCK, /Reviewed:/);
 	});
 
+	it("an edit that cannot be replayed is blocked when it names a Reviewed: receipt, not for the word alone", () => {
+		const missing = { edits: [{ oldText: "NOT THERE", newText: "y" }] };
+		assert.equal(writesPlanApproval("edit", { edits: [{ oldText: "NOT THERE", newText: "Reviewed: sha256:0123456789abcdef (2026-11-30) P0 0, P1 0, P2 0, P3 0" }] }, DOC()), true);
+		assert.equal(writesPlanApproval("edit", missing, DOC("Reviewed: sha256:0123456789abcdef (2026-11-30) P0 0, P1 0, P2 1, P3 0")), true, "the file has one");
+		assert.equal(writesPlanApproval("edit", missing, "notes: a peer reviewed paper\n"), false, "the word alone");
+	});
+
 	it("is false for other tools and malformed input", () => {
 		assert.equal(writesPlanApproval("read", { content: DOC(RECEIPT) }, undefined), false);
 		assert.equal(writesPlanApproval("edit", { edits: "nope" }, DOC()), false);
