@@ -71,11 +71,11 @@ describe("/brigadev:ready (S3)", () => {
 		return { pi, asked, text: ctx.notifications.map((n) => n.message).join("\n"), types: ctx.notifications.map((n) => n.type) };
 	};
 
-	it("registers only the command", async () => {
+	it("registers the command and the approval card's two hooks, and no tool the agent could call", async () => {
 		put("a.md", READY);
 		const { pi } = await run("a", { confirm: false });
 		assert.equal(pi.tools.size, 0);
-		assert.equal(pi.handlers.size, 0);
+		assert.deepEqual([...pi.handlers.keys()].sort(), ["agent_settled", "session_start"]);
 		assert.deepEqual([...pi.commands.keys()], ["brigadev:ready"]);
 	});
 

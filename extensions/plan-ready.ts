@@ -2,15 +2,20 @@
  * brigadev ready: /brigadev:ready [feature-doc] runs the ready gate on a plan and, after one confirm, writes its approval
  * receipt (plan-first-workflow S3). The receipt is what lets `brigadev-runner start` run the plan unattended.
  *
- * A user command only: no tools, no hooks, no prompt text, so the agent can never approve its own plan. The write is
- * deterministic code, made only when the doc still reads as the user saw it in the confirm.
+ * The approval card (one-gesture-approval S3): when the agent settles and a plan's clean review was recorded in this session, code
+ * shows the user the plan and asks Approve / Request changes / Not now, once per version.
+ *
+ * No tools and no prompt text, so the agent can never approve its own plan: only the user's choice in a dialog does. The write is
+ * deterministic code, made only when the doc still reads as the user saw it.
  */
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { localDate } from "../lib/plan-docs.ts";
-import { approvalOf, approvalState, approvePlan, readyGate } from "../lib/plan-gate.ts";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { CARD_CHOICES, planCard } from "../lib/plan-card.ts";
+import { displayPath, listPlans, localDate } from "../lib/plan-docs.ts";
+import { readPlanText } from "../lib/plan-file.ts";
+import { approvalOf, approvalState, approvePlan, readyGate, reviewOf } from "../lib/plan-gate.ts";
 import { expandHome } from "../lib/paths.ts";
 import { repoDocsDir } from "../lib/repo-docs.ts";
 import { isChildSession } from "../lib/runtime.ts";
@@ -34,8 +39,93 @@ function branchOf(text: string): string | undefined {
 	return /Branch: `([^`]+)`/.exec(text.split("\n## ")[0])?.[1];
 }
 
+type Ctx = ExtensionContext;
+
+/** Write the receipt for `text`, the plan at `path` as the user saw it; nothing when the file changed since (the agent's or an editor's edit). */
+function approveAsShown(ctx: Pick<Ctx, "ui">, path: string, text: string, again: string): void {
+	let now: string;
+	try {
+		now = readFileSync(path, "utf8");
+	} catch (error) {
+		return ctx.ui.notify(`cannot read ${path}: ${(error as Error).message}; nothing written.`, "warning");
+	}
+	if (now !== text) return ctx.ui.notify(`${path} changed while you were reading it; nothing written. ${again}`, "warning");
+	const approved = approvePlan(text, localDate());
+	writeFileAtomic(path, approved);
+	const branch = branchOf(text);
+	const worktree = branch ? `git worktree add ../<repo>-runner ${branch}` : "git worktree add ../<repo>-runner -b <branch>";
+	ctx.ui.notify(
+		`Approved ${approvalOf(approved)!.fingerprint}.\nRun it unattended from a linked worktree on its branch (\`${worktree}\`, add -b for a new branch): brigadev-runner start ${path}\nOr ask the agent to build it in this session.`,
+		"info",
+	);
+}
+
+/** Each plan's review fingerprint (or undefined) in `tasksDir`, so a review recorded later in the session can be told apart. */
+function reviewSnapshot(tasksDir: string): Map<string, string | undefined> {
+	const out = new Map<string, string | undefined>();
+	for (const plan of listPlans(tasksDir)) {
+		try {
+			const text = readPlanText(plan.path);
+			out.set(plan.path, text === undefined ? undefined : reviewOf(text)?.fingerprint);
+		} catch {
+			out.set(plan.path, undefined);
+		}
+	}
+	return out;
+}
+
 export default function (pi: ExtensionAPI) {
 	if (isChildSession()) return;
+
+	let atStart: Map<string, string | undefined> | undefined;
+	/** `path` + fingerprint of each version whose card was shown: once per version per session. */
+	const shown = new Set<string>();
+
+	pi.on("session_start", async (_event, ctx) => {
+		atStart = reviewSnapshot(join(repoDocsDir(ctx.cwd), "tasks"));
+	});
+
+	pi.on("agent_settled", async (event, ctx) => {
+		const tasksDir = join(repoDocsDir(ctx.cwd), "tasks");
+		if (!atStart) {
+			atStart = reviewSnapshot(tasksDir);
+			return;
+		}
+		if (!ctx.hasUI || (event as { aborted?: boolean } | undefined)?.aborted) return;
+		for (const plan of listPlans(tasksDir)) {
+			let text: string | undefined;
+			try {
+				text = readPlanText(plan.path);
+			} catch {
+				continue;
+			}
+			const review = text === undefined ? undefined : reviewOf(text);
+			if (text === undefined || !review || atStart.get(plan.path) === review.fingerprint) continue;
+			if (approvalState(text) === "current") continue;
+			const gate = readyGate(text);
+			const key = `${plan.path}\n${gate.fingerprint}`;
+			if (!gate.ok || shown.has(key)) continue;
+			shown.add(key);
+			await showCard(ctx, plan.path, text);
+			return;
+		}
+	});
+
+	/** The card for a plan that passes the gate: Approve writes the receipt, Request changes sends the user's words to the agent. */
+	async function showCard(ctx: Ctx, path: string, text: string): Promise<void> {
+		const display = displayPath(path);
+		const title = text.replace(/\r\n/g, "\n").split("\n").find((line) => line.startsWith("# "))?.slice(2).trim() || display;
+		ctx.ui.notify(planCard(text, display), "info");
+		const choice = await ctx.ui.select(`Approve "${title}"?`, [...CARD_CHOICES]);
+		if (choice === "Approve") return approveAsShown(ctx, path, text, "Run /brigadev:ready again.");
+		if (choice === "Request changes") {
+			const words = (await ctx.ui.input("What should change in the plan?"))?.trim();
+			if (!words) return ctx.ui.notify("Nothing sent; the plan is not approved.", "info");
+			pi.sendUserMessage(`[plan ${display}] ${words}`, ctx.isIdle() ? undefined : { deliverAs: "followUp" });
+			return;
+		}
+		ctx.ui.notify(`Not approved. Approve it later with /brigadev:ready ${display} or in the /brigadev:web Plans panel.`, "info");
+	}
 
 	pi.registerCommand("brigadev:ready", {
 		description: "Run the ready gate on a feature document and approve this exact version for the unattended runner. Args: [feature-doc]",
@@ -77,23 +167,8 @@ export default function (pi: ExtensionAPI) {
 				`${shown.body}\n\nApproving lets \`brigadev-runner start ${path}\` run it unattended. Any later change to the header, Specs, or Tasks needs a new approval.`,
 			);
 			if (!approve) return ctx.ui.notify("Plan not approved; nothing written.", "info");
-
 			// The receipt is for what the user saw: an edit while the dialog was open (the agent's, an editor's) voids it.
-			let now: string;
-			try {
-				now = readFileSync(path, "utf8");
-			} catch (error) {
-				return ctx.ui.notify(`cannot read ${path}: ${(error as Error).message}; nothing written.`, "warning");
-			}
-			if (now !== text) return ctx.ui.notify(`${path} changed while you were reading it; nothing written. Run /brigadev:ready again.`, "warning");
-			const approved = approvePlan(text, localDate());
-			writeFileAtomic(path, approved);
-			const branch = branchOf(text);
-			const worktree = branch ? `git worktree add ../<repo>-runner ${branch}` : "git worktree add ../<repo>-runner -b <branch>";
-			return ctx.ui.notify(
-				`Approved ${approvalOf(approved)!.fingerprint}.\nRun it unattended from a linked worktree on its branch (\`${worktree}\`, add -b for a new branch): brigadev-runner start ${path}\nOr ask the agent to build it in this session.`,
-				"info",
-			);
+			return approveAsShown(ctx, path, text, "Run /brigadev:ready again.");
 		},
 	});
 }
