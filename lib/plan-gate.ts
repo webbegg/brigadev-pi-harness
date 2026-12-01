@@ -10,11 +10,15 @@
 // The plan review (S8) leaves a second receipt, `Reviewed: sha256:<16 hex> (<date>) P0 <n>, P1 <n>, P2 <n>, P3 <n>`, also outside
 // the fingerprint and written only by code (lib/plan-review.ts) from the reviewer's result. Ready needs one for the current
 // version with no open P0–P2: a correction changes the fingerprint, so it needs a new complete review.
+//
+// Decisions and acceptance tickets (S10): `## Decisions` holds `- D<n>: <decision>`, `- D<n> (open): <question>` (blocks ready), and
+// `- D<n> (allow): `<exact command>` <why>` (a command the runner's worker may run although the guard would ask). A ticket whose
+// title starts `acceptance:` commits failing tests (`done: `! <cmd>``) that every other ticket on its specs comes after.
 import { createHash } from "node:crypto";
-import { appendLogLine, expectFailInner, parseTicketList, sectionRange, specLines, ticketPlanText, validateForRun } from "./ticket-list.ts";
+import { appendLogLine, expectFailInner, parseTicketList, sectionRange, specLines, ticketPlanText, validateForRun, type Ticket } from "./ticket-list.ts";
 
 export interface GateCheck {
-	name: "runnable" | "specs" | "specs resolve" | "specs checked" | "specs covered" | "reviewed";
+	name: "runnable" | "specs" | "specs resolve" | "specs checked" | "specs covered" | "decisions" | "acceptance" | "reviewed";
 	ok: boolean;
 	problems: string[];
 }
@@ -90,9 +94,94 @@ export function readyGate(text: string): ReadyGate {
 		{ name: "specs resolve", problems: resolve },
 		{ name: "specs checked", problems: checked },
 		{ name: "specs covered", problems: covered },
+		{ name: "decisions", problems: decisionProblems(text) },
+		{ name: "acceptance", problems: acceptanceProblems(tickets) },
 		{ name: "reviewed", problems: reviewProblems(text) },
 	].map((check) => ({ ...check, ok: check.problems.length === 0 }) as GateCheck);
 	return { ok: checks.every((check) => check.ok), checks, fingerprint: planFingerprint(text) };
+}
+
+export interface Decision {
+	id: string;
+	/** `open` (a question), `allow` (an allowed command), or undefined (decided). Any other qualifier is kept as written. */
+	qualifier?: string;
+	text: string;
+	/** For `allow`: the first backticked command, trimmed. */
+	command?: string;
+}
+
+const DECISION_LINE = /^- (D\d+)(?:\s+\(([^)]*)\))?:\s*(.*)$/;
+
+/** The `## Decisions` lines, in order (none without the section). */
+export function planDecisions(text: string): Decision[] {
+	const lines = text.replace(/\r\n/g, "\n").split("\n");
+	const range = sectionRange(lines, "Decisions");
+	if (!range) return [];
+	const decisions: Decision[] = [];
+	for (let i = range.start; i < range.end; i += 1) {
+		const match = DECISION_LINE.exec(lines[i]);
+		if (!match) continue;
+		const qualifier = match[2]?.trim().toLowerCase();
+		const command = qualifier === "allow" ? /`([^`]*)`/.exec(match[3])?.[1].trim() : undefined;
+		decisions.push({ id: match[1], ...(qualifier ? { qualifier } : {}), text: match[3].trim(), ...(command ? { command } : {}) });
+	}
+	return decisions;
+}
+
+/** The exact commands `(allow)` decisions name: the runner's worker may run them although the guard would ask. */
+export function allowedCommands(text: string): string[] {
+	return [...new Set(planDecisions(text).flatMap((decision) => (decision.command ? [decision.command] : [])))];
+}
+
+/** The `D#` a spec line names in its qualifiers (`- S2 [D1, D3]:`). */
+export function specDecisionRefs(line: string): string[] {
+	const head = line.slice(0, line.indexOf(":") === -1 ? line.length : line.indexOf(":"));
+	return [...head.matchAll(/\[([^\]]*)\]/g)].flatMap((group) => group[1].match(/\bD\d+\b/g) ?? []);
+}
+
+function decisionProblems(text: string): string[] {
+	const decisions = planDecisions(text);
+	const ids = new Set(decisions.map((decision) => decision.id));
+	const problems = decisions.filter((decision) => decision.qualifier === "open").map((decision) => `${decision.id} is open: decide it in the plan (a decided D# line), then review again`);
+	for (const [spec, line] of specLines(text)) for (const ref of specDecisionRefs(line)) if (!ids.has(ref)) problems.push(`${spec} names ${ref}, which is not under ## Decisions`);
+	for (const decision of decisions) if (decision.qualifier === "allow" && !decision.command) problems.push(`${decision.id} (allow) names no \`command\``);
+	return problems;
+}
+
+/** Tickets whose title starts `acceptance:`: their commits are the locked acceptance tests (the runner locks what they changed). */
+export function acceptanceTickets(text: string): Ticket[] {
+	return parseTicketList(text).tickets.filter(isAcceptance);
+}
+
+export const isAcceptance = (ticket: Pick<Ticket, "title">): boolean => /^acceptance:/i.test(ticket.title);
+
+function acceptanceProblems(tickets: readonly Ticket[]): string[] {
+	const depsOf = new Map(tickets.map((ticket) => [ticket.id, ticket.deps]));
+	const after = (id: string, target: string): boolean => {
+		const seen = new Set<string>();
+		const stack = [...(depsOf.get(id) ?? [])];
+		while (stack.length > 0) {
+			const next = stack.pop()!;
+			if (next === target) return true;
+			if (seen.has(next)) continue;
+			seen.add(next);
+			stack.push(...(depsOf.get(next) ?? []));
+		}
+		return false;
+	};
+	const unfinished = (ticket: Ticket) => ticket.status !== "done" && ticket.status !== "dropped";
+	const problems: string[] = [];
+	for (const acceptance of tickets.filter((ticket) => isAcceptance(ticket) && unfinished(ticket))) {
+		if (!acceptance.expectFail) problems.push(`${acceptance.id} is an acceptance ticket: its done: must be \`! <test command>\` (the tests are committed failing)`);
+		const links = (ticket: Ticket) => ticket.specs.includes("all") || acceptance.specs.includes("all") || ticket.specs.some((spec) => acceptance.specs.includes(spec));
+		for (const ticket of tickets) {
+			if (ticket === acceptance || !unfinished(ticket) || !links(ticket) || after(ticket.id, acceptance.id)) continue;
+			// Two acceptance tickets on one spec need no order between them.
+			if (isAcceptance(ticket)) continue;
+			problems.push(`${ticket.id} links ${ticket.specs.find((spec) => acceptance.specs.includes(spec)) ?? "all"} but does not depend on acceptance ticket ${acceptance.id}`);
+		}
+	}
+	return problems;
 }
 
 /** Why the plan's review does not let it be ready; empty when this version has a review with no open P0–P2. */
