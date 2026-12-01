@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import readyExtension from "../extensions/plan-ready.ts";
-import { CARD_CHOICES, planCard } from "../lib/plan-card.ts";
+import { CARD_CHOICES, cleanText, planCard } from "../lib/plan-card.ts";
 import { approvalState, approvePlan, planFingerprint } from "../lib/plan-gate.ts";
 import { recordPlanReview, type PlanFinding } from "../lib/plan-review.ts";
 import { createFakeCtx, createFakePi } from "./helpers/fake-pi.ts";
@@ -77,6 +77,21 @@ describe("planCard: what the user approves (one-gesture S3)", () => {
 		const text = planCard(PLAN.replace("login form", "login \u001b[2J\u001b[31mform\u0007"), "p");
 		assert.doesNotMatch(text, /[\u0000-\u0008\u000b-\u001f\u007f]/);
 		assert.match(text, /T2 inline: login form/);
+	});
+
+	it("an unterminated escape (ESC ], ESC P) hides nothing after it: every later ticket and its command still shows (round 2, R1-001)", () => {
+		for (const esc of ["\u001b]0;x", "\u001bP", "\u009d0;x", "\u001b["]) {
+			const text = planCard(PLAN.replace("# Login page", `# Login ${esc}page`), "p");
+			assert.match(text, /T2 inline: login form \(after T1\) · runs `npm test`/, JSON.stringify(esc));
+			assert.match(text, /Specs show their first sentence/, JSON.stringify(esc));
+			assert.doesNotMatch(text, /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/, JSON.stringify(esc));
+		}
+	});
+
+	it("bidi controls are stripped, so a shown command cannot be visually reordered (round 2, R1-002)", () => {
+		const text = planCard(PLAN.replace("done: `npm test` — pending", "done: `npm ‮tset` — pending"), "p");
+		assert.doesNotMatch(text, /[‪-‮⁦-⁩‎‏؜]/);
+		assert.equal(cleanText("a\u001b]0;x\nb⁧c"), "a\nbc");
 	});
 
 	it("offers Approve, Request changes, Not now", () => {
@@ -212,6 +227,52 @@ describe("the approval card after the agent settles (one-gesture S3)", () => {
 		const s = await session({ choose: () => "Not now" });
 		const again = reviewedTwice();
 		writeFileSync(path, recordPlanReview(again, "2026-12-01", planFingerprint(again), []));
+		await s.settle();
+		assert.equal(s.asked.length, 1);
+	});
+
+	it("Not now holds for that version: another clean review of the unchanged plan does not ask again (S3, round 2 R3-001)", async () => {
+		const path = put("login.md", PLAN);
+		const s = await session({ choose: () => "Not now" });
+		writeFileSync(path, reviewedTwice());
+		await s.settle();
+		const again = reviewedTwice();
+		writeFileSync(path, recordPlanReview(again, "2026-12-01", planFingerprint(again), []));
+		await s.settle();
+		assert.equal(s.asked.length, 1);
+	});
+
+	it("the card's title is cleaned of escapes too (round 2, R1-002)", async () => {
+		const path = put("login.md", PLAN);
+		const s = await session({ choose: () => "Not now" });
+		const dirty = reviewedTwice().replace("# Login page", "# Login \u001b[2Jpage‮");
+		writeFileSync(path, recordPlanReview(dirty, "2026-12-01", planFingerprint(dirty), []));
+		await s.settle();
+		assert.equal(s.asked[0].title, 'Approve "Login page"?');
+	});
+
+	it("a plan that cannot be read on one settle is read again on the next (round 2, R4-001)", async () => {
+		if (process.getuid?.() === 0) return; // root reads a mode-000 file
+		const path = put("login.md", PLAN);
+		const s = await session({ choose: () => "Not now" });
+		writeFileSync(path, reviewedTwice());
+		chmodSync(path, 0o000);
+		try {
+			await s.settle();
+			assert.equal(s.asked.length, 0);
+		} finally {
+			chmodSync(path, 0o644);
+		}
+		await s.settle();
+		assert.equal(s.asked.length, 1, "same mtime, size, and inode: only the failed read made it unjudged");
+	});
+
+	it("an unchanged plan is judged once: a later settle does not ask again even after its card failed to open nothing (stamp skip)", async () => {
+		const path = put("login.md", PLAN);
+		const s = await session({ choose: () => "Not now" });
+		await s.settle();
+		writeFileSync(path, reviewedTwice());
+		await s.settle();
 		await s.settle();
 		assert.equal(s.asked.length, 1);
 	});

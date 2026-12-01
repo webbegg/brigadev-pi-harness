@@ -12,7 +12,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { CARD_CHOICES, planCard } from "../lib/plan-card.ts";
+import { CARD_CHOICES, cleanText, planCard } from "../lib/plan-card.ts";
 import { displayPath, listPlans, localDate } from "../lib/plan-docs.ts";
 import { readPlanText } from "../lib/plan-file.ts";
 import { approvalOf, approvalState, approvePlan, readyGate, reviewOf } from "../lib/plan-gate.ts";
@@ -81,7 +81,7 @@ export default function (pi: ExtensionAPI) {
 	if (isChildSession()) return;
 
 	let atStart: Map<string, number> | undefined;
-	/** `path` + fingerprint + review count of each card shown: once per version and review per session. */
+	/** `path` + fingerprint of each card shown: once per version per session (S3), so Not now holds for that version. */
 	const cardShown = new Set<string>();
 	/** Each plan's file stamp when a settle last judged it: an unchanged file is not read again (R4-001). */
 	const judged = new Map<string, string>();
@@ -100,18 +100,18 @@ export default function (pi: ExtensionAPI) {
 		for (const plan of listPlans(tasksDir)) {
 			const stamp = stampOf(plan);
 			if (judged.get(plan.path) === stamp) continue;
-			judged.set(plan.path, stamp);
 			let text: string | undefined;
 			try {
 				text = readPlanText(plan.path);
 			} catch {
-				continue;
+				continue; // not judged: read again next settle
 			}
+			judged.set(plan.path, stamp);
 			if (text === undefined || !reviewOf(text)) continue;
 			const reviews = reviewCount(text);
 			if (reviews <= (atStart.get(plan.path) ?? 0) || approvalState(text) === "current") continue;
 			const gate = readyGate(text);
-			const key = `${plan.path}\n${gate.fingerprint}\n${reviews}`;
+			const key = `${plan.path}\n${gate.fingerprint}`;
 			if (!gate.ok || cardShown.has(key)) continue;
 			cardShown.add(key);
 			try {
@@ -128,12 +128,12 @@ export default function (pi: ExtensionAPI) {
 
 	/** The card for a plan that passes the gate: Approve writes the receipt, Request changes sends the user's words to the agent. */
 	async function showCard(ctx: Ctx, path: string, text: string): Promise<void> {
-		const display = displayPath(path);
-		const title = text.replace(/\r\n/g, "\n").split("\n").find((line) => line.startsWith("# "))?.slice(2).trim() || display;
+		const display = cleanText(displayPath(path)).replace(/\n/g, " ");
+		const title = cleanText(text.replace(/\r\n/g, "\n").split("\n").find((line) => line.startsWith("# "))?.slice(2) ?? "").trim() || display;
 		const approval = approvalOf(text);
 		const stale = approval && approvalState(text) === "stale" ? `\n\nApproval: stale (approved ${approval.date} as ${approval.fingerprint}).` : "";
 		ctx.ui.notify(
-			`${planCard(text, display)}${stale}\n\nApproving lets \`brigadev-runner start ${path}\` run it unattended. Any later change to the header, Specs, Decisions, or Tasks needs a new approval.`,
+			`${planCard(text, display)}${stale}\n\nApproving lets \`brigadev-runner start ${cleanText(path)}\` run it unattended. Any later change to the header, Specs, Decisions, or Tasks needs a new approval.`,
 			"info",
 		);
 		const choice = await ctx.ui.select(`Approve "${title}"?`, [...CARD_CHOICES]);
