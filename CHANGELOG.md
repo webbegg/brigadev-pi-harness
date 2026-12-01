@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A session push grant covered a push over ssh whose ssh config runs a local program for the remote's host (`ProxyCommand`, `Match exec`, …), which the grant never read (#96). Such a push now asks every time, with no session answer. The guard reads `~/.ssh/config`, `/etc/ssh/ssh_config`, and their `Include`s without running ssh, and counts what it cannot read for sure; an ssh command of git's own (`core.sshCommand`, `GIT_SSH`, `GIT_SSH_COMMAND`), an askpass ssh would run, a push URL whose ssh host is not a plain name or address, and a scheme git hands to a `git-remote-<scheme>` helper also get no grant.
+
 ## [0.30.0] - 2026-12-01
 
 ### Added
