@@ -118,21 +118,22 @@ function textualDelivery(command: string, depth = 0): string | undefined {
 			const group = ghGroup(args);
 			if (group === "pr" || group === "release") return `gh ${group}`;
 		}
-		if ((SHELLS.has(name) || name === "eval") && depth < 4) {
+		if (SHELLS.has(name) || name === "eval") {
 			const flag = name === "eval" ? 0 : args.findIndex((arg) => /^-[a-z]*c[a-z]*$/.test(arg));
 			const script = name === "eval" ? args.join(" ") : flag >= 0 ? args[flag + 1] : undefined;
-			const nested = script === undefined ? undefined : textualDelivery(script, depth + 1);
+			const nested = script === undefined ? undefined : depth < 4 ? textualDelivery(script, depth + 1) : TOO_DEEP;
 			if (nested) return nested;
 		}
 	}
-	if (depth < 4) {
-		for (const inner of hiddenSubstitutions(blankHeredocs(command))) {
-			const nested = textualDelivery(inner, depth + 1);
-			if (nested) return nested;
-		}
+	for (const inner of hiddenSubstitutions(blankHeredocs(command))) {
+		const nested = depth < 4 ? textualDelivery(inner, depth + 1) : TOO_DEEP;
+		if (nested) return nested;
 	}
 	return undefined;
 }
+
+/** Past the depth cap a command cannot be read, so it may hold a delivery: the runner keeps it. */
+const TOO_DEEP = "a command nested too deep to inspect";
 
 /** Why the runner, not the worker, delivers this command (push, merge, publish, PR/release/issue writes), or undefined. */
 export function deliveryReason(command: string): string | undefined {
@@ -153,7 +154,11 @@ const COMMIT_COMPANIONS = new Set(["add", "commit", "status", "diff", "log", "sh
 export const COMMIT_ALONE_BLOCK =
 	"Blocked by brigadev runner: a commit runs in its own bash call (only `git add`, `git status`, `git diff`, and `git commit` may share it, with no output redirection). A write in the same call would land in the commit unseen and untested. Make the change, run `check`, then commit.";
 
-type FlatSegment = { argv: string[]; redirects: number; substitution?: boolean } | { opaque: string };
+/** `redirects`: how many; `sinksOnly`: each one only duplicates a descriptor or writes to /dev/null, stdout, or stderr. */
+type FlatSegment = { argv: string[]; redirects: number; sinksOnly: boolean; substitution?: boolean } | { opaque: string };
+
+const sink = (redirect: { op: string; target: string }): boolean =>
+	(redirect.op === ">&" && /^(\d+-?|-)$/.test(redirect.target)) || /^\/dev\/(null|stdout|stderr)$/.test(redirect.target);
 
 /**
  * Every segment of a command, with the scripts of `bash -c '…'` and `eval` expanded in place of their shell segment, and what a double-quoted
@@ -175,7 +180,7 @@ function flatSegments(command: string, depth = 0): FlatSegment[] {
 			if (segment.redirects.length > 0) out.push({ opaque: `${name} redirect` });
 			continue;
 		}
-		out.push({ argv, redirects: segment.redirects.length });
+		out.push({ argv, redirects: segment.redirects.length, sinksOnly: segment.redirects.every(sink) });
 	}
 	for (const inner of hiddenSubstitutions(blankHeredocs(command))) {
 		if (depth >= 4) out.push({ opaque: "a nested substitution" });
@@ -184,15 +189,19 @@ function flatSegments(command: string, depth = 0): FlatSegment[] {
 	return out;
 }
 
-/** Commands that only print: a commit message built in a quoted `$(…)` (`"$(cat <<'EOF' …)"`) writes nothing when it has no redirection. */
+/**
+ * Commands that only print: a commit message built in a quoted `$(…)` (`"$(cat <<'EOF' …)"`) writes nothing unless it redirects to a file. Matched
+ * by exact name, so `./cat` or `/tmp/x/echo` (any program) is not one.
+ */
 const PRINTERS = new Set(["cat", "echo", "printf"]);
 
 /** Why a bash call that commits must be split, or undefined (no commit, or only git companions without redirection). */
 export function commitAloneReason(command: string): string | undefined {
 	if (!classifyCommand(command).some((match) => match.commit)) return undefined;
 	const companion = (segment: FlatSegment): boolean => {
-		if ("opaque" in segment || segment.redirects > 0) return false;
-		if (segment.substitution && PRINTERS.has(basename(segment.argv[0]))) return true;
+		if ("opaque" in segment) return false;
+		if (segment.substitution && PRINTERS.has(segment.argv[0]) && segment.sinksOnly) return true;
+		if (segment.redirects > 0) return false;
 		// `cd` writes nothing; where it leads is the branch and gate rules' business (a commit elsewhere is refused there).
 		if (segment.argv[0] === "cd") return true;
 		if (basename(segment.argv[0]) !== "git") return false;

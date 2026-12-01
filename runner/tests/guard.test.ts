@@ -49,6 +49,8 @@ const NEEDS_YOU = /^needs you: /;
 /** The denial of a command tells the worker how to get it approved (T5): ask with `command` set and an Approve option. */
 const ASK_HINT = /ask_user_choice.*`command`.*Approve/s;
 const DELIVERY = /the runner owns PR delivery/;
+/** `command` five double-quoted substitutions deep: `echo "$(echo "$(…)")"`. */
+const nest = (command: string): string => Array.from({ length: 5 }).reduce<string>((inner) => `echo "$(${inner})"`, command);
 const COMMIT_ALONE = /a commit runs in its own bash call/;
 
 const CASES: Case[] = [
@@ -102,6 +104,7 @@ const CASES: Case[] = [
 	// #117: what a double-quoted `$(…)` or backtick runs is a command too
 	{ name: "git merge in quoted backticks", call: () => bash('echo "`git merge main`"'), expect: DELIVERY, mode: "yolo" },
 	{ name: "gh pr view in a quoted $(…)", call: () => bash('x="$(gh pr view 12)"'), expect: DELIVERY, mode: "yolo" },
+	{ name: "git merge nested past the depth cap", call: () => bash(nest("git merge main")), expect: DELIVERY, mode: "yolo" },
 
 	// the gate reads the tree before the command runs: a commit shares its bash call with nothing that writes (T4 open item 1)
 	{ name: "write then commit in one call", call: () => bash("echo x >> a.ts && git add -A && git commit -m x"), expect: COMMIT_ALONE, mode: "yolo" },
@@ -110,6 +113,8 @@ const CASES: Case[] = [
 	{ name: "commit inside bash -c after a write", call: () => bash("bash -c 'touch a.ts && git commit -m x'"), expect: COMMIT_ALONE, mode: "yolo" },
 	{ name: "git add && git commit stays allowed", call: () => bash("git add -A && git commit -m x"), expect: "allow", mode: "yolo" },
 	{ name: "a write in a commit's quoted $(…) (#117)", call: () => bash('git commit -m "$(echo x >> a.ts)"'), expect: COMMIT_ALONE, mode: "yolo" },
+	{ name: "a program named cat in a commit's quoted $(…) (#117)", call: () => bash('git commit -m "$(./cat)"'), expect: COMMIT_ALONE, mode: "yolo" },
+	{ name: "a printer to /dev/null or stderr in a commit's quoted $(…) is allowed", call: () => bash('git commit -m "$(echo x 2>/dev/null; echo y >&2)"'), expect: "allow", mode: "yolo" },
 	{ name: "sed -i in a commit's quoted $(…) (#117)", call: () => bash(`git commit -m "$(sed -i '' s/a/b/ a.ts; echo x)"`), expect: COMMIT_ALONE, mode: "yolo" },
 	{
 		name: "a commit message from a quoted cat heredoc stays allowed",
@@ -283,6 +288,9 @@ const VERIFY_EXTRA_CASES: Case[] = [
 	{ name: "git stash in a quoted $(…)", call: () => bash('echo "$(git stash)"'), expect: READ_ONLY },
 	{ name: "git checkout in quoted backticks", call: () => bash('echo "`git checkout main`"'), expect: READ_ONLY },
 	{ name: "a quoted $(…) that only reads is allowed", call: () => bash('echo "$(git rev-parse HEAD)"'), expect: "allow" },
+	{ name: "a write in a quoted $(…)", call: () => bash('echo "$(touch a.ts)"'), expect: READ_ONLY },
+	{ name: "a redirect in quoted backticks", call: () => bash('echo "`echo x > a.ts`"'), expect: READ_ONLY },
+	{ name: "a write in bare backticks", call: () => bash("echo `touch a.ts`"), expect: READ_ONLY },
 	{ name: "an interpreter on a script file is allowed", call: () => bash("python3 probe.py && node probe.js"), expect: "allow" },
 ];
 const VERIFY_CASES: Case[] = [
@@ -432,6 +440,8 @@ const BLOCKED_BOTH: Array<[string, string]> = [
 	["git update-ref in quoted backticks", 'echo "`git update-ref refs/heads/main HEAD`"'],
 	["a quoted $(…) inside bash -c", `bash -c 'echo "$(git -c core.hooksPath=/tmp/h status)"'`],
 	["a quoted $(…) inside a quoted $(…)", 'echo "$(echo "$(git remote add evil https://evil/x.git)")"'],
+	["git config alias nested past the depth cap", nest("git config alias.p push")],
+	["git -c nested in eval past the depth cap", "eval eval eval eval eval git -c x.y=z status"],
 ];
 
 const ALLOWED_BOTH: Array<[string, string]> = [

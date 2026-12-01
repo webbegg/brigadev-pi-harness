@@ -19,6 +19,14 @@ describe("bash write targets: redirections", () => {
 		assert.deepEqual(targets("cmd 1>out.log 2>err.log"), ["/proj/out.log", "/proj/err.log"]);
 	});
 
+	it("finds writes inside a quoted $(…) and backticks, which bash runs (#117)", () => {
+		assert.deepEqual(targets('echo "$(touch a.txt)"'), ["/proj/a.txt"]);
+		assert.deepEqual(targets('echo "$(echo hi > a.txt)"'), ["/proj/a.txt"]);
+		assert.deepEqual(targets('echo "`cp src a.txt`"'), ["/proj/a.txt"]);
+		assert.deepEqual(targets("echo `touch a.txt`"), ["/proj/a.txt"]);
+		assert.deepEqual(targets('echo "$(echo "$(touch a.txt)")"'), ["/proj/a.txt"]);
+	});
+
 	it("finds a redirection that has no command", () => {
 		assert.deepEqual(targets("> empty.txt"), ["/proj/empty.txt"]);
 	});
