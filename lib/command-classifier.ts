@@ -160,6 +160,8 @@ function heredocScan(command: string, comments: boolean): { text: string; commen
 		const wordStart = !inWord;
 		inWord = !WORD_END.has(ch);
 		if (ch === "\\") {
+			// A line continuation joins the lines, so it leaves the word as it was.
+			if (command[i + 1] === "\n") inWord = !wordStart;
 			i++;
 			continue;
 		}
@@ -190,7 +192,10 @@ function heredocScan(command: string, comments: boolean): { text: string; commen
 			i++;
 		} else if (ch === "(") frames.push("paren");
 		else if (ch === ")") {
-			if (frames.pop() === "dqsub") dquote = true;
+			const frame = frames.pop();
+			if (frame === "dqsub") dquote = true;
+			// A substitution is a piece of its word (`$(x)#y` is one word); a group's `)` ends one.
+			inWord = frame === "sub" || frame === "dqsub";
 			// A heredoc whose line never ended inside its group (`$((x<<y))`) has no body.
 			pending = pending.filter((heredoc) => heredoc.level <= frames.length);
 		} else if (ch === "<" && command[i + 1] === "<") {

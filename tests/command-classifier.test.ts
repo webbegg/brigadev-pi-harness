@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { blankHeredocs, classifyCommand, COMMAND_KIND, commitDirectory, segmentDirectories, tokenize } from "../lib/command-classifier.ts";
+import { blankHeredocs, classifyCommand, COMMAND_KIND, commitDirectory, segmentDirectories, shellComments, tokenize } from "../lib/command-classifier.ts";
 
 const kinds = (command: string) => classifyCommand(command).map((m) => m.kind);
 const hardDenied = (command: string) => classifyCommand(command).some((m) => m.hardDeny);
@@ -852,6 +852,9 @@ describe("heredocs: only what bash reads as a heredoc body is data (#113)", () =
 			// … nor end the quote early, so the lines after it are words of an open quote.
 			`echo "$(echo '"')"\nrm -rf ~`,
 			"echo \"`echo '\"'`\"\nrm -rf ~",
+			// A line continuation leaves the word as it was, so the `#` after it begins a comment (review round 3).
+			"echo a \\\n# <<X\nrm -rf ~\nX",
+			"true;\\\n# <<X\nrm -rf ~\nX",
 		]) {
 			assert.ok(hardDenied(command), JSON.stringify(command));
 		}
@@ -864,6 +867,12 @@ describe("heredocs: only what bash reads as a heredoc body is data (#113)", () =
 		assert.deepEqual(kinds("cat <<'EOF'\n$(rm -rf ~)\nEOF"), []);
 		assert.deepEqual(kinds("cat <<\\EOF\n`rm -rf ~`\nEOF"), []);
 		assert.deepEqual(kinds("cat <<EOF\n\\$(rm -rf ~) costs $((1 > 2)) in ${HOME}\nEOF"), []);
+	});
+
+	it("a `#` right after a substitution's `)` is part of the word, not a comment", () => {
+		assert.deepEqual(shellComments("echo $(echo a)#<<X"), []);
+		assert.deepEqual(shellComments('echo "$(echo a)"# why: x'), []);
+		assert.deepEqual(shellComments("(true)# why: x"), ["# why: x"]);
 	});
 
 	it("still treats real bodies as data", () => {
