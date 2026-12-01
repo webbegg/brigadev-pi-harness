@@ -8,7 +8,7 @@ import { lstatSync } from "node:fs";
 import { resolve } from "node:path";
 import type { AgentDefinition } from "./agents.ts";
 import type { LaunchRequest } from "./delegation.ts";
-import { readPlanText } from "./plan-docs.ts";
+import { readPlanText } from "./plan-file.ts";
 import { BLOCKING, planFingerprint, REVIEWED_PREFIX, reviewOf, SEVERITIES, type Severity, setHeaderLine } from "./plan-gate.ts";
 import { appendLogLine, sectionRange, writeFileAtomic } from "./ticket-list.ts";
 

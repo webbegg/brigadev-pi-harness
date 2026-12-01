@@ -5,18 +5,18 @@
 // receipt is written only when the plan still has that fingerprint and passes the gate (the same receipt `/brigadev:ready` writes).
 // Pi-free, so it can be tested without a session.
 
-import { closeSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
+import { lstatSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { isFingerprint, isPlanName } from "./bus.ts";
-import { type ApprovalState, approvalOf, approvalState, approvePlan, type GateCheck, readyGate } from "./plan-gate.ts";
+import { MAX_PLAN_BYTES, readPlanText } from "./plan-file.ts";
+import { type ApprovalState, approvalOf, approvalState, approvePlan, type GateCheck, readyGate, type ReviewState, reviewOf, reviewState, type Severity } from "./plan-gate.ts";
+import { type PlanFinding, reviewFindings } from "./plan-review.ts";
 import { writeFileAtomic } from "./ticket-list.ts";
 
 /** Newest plans kept in the view. */
 export const MAX_PLANS = 50;
-/** A larger document is listed without its text (its gate is still shown). */
-export const MAX_PLAN_BYTES = 512 * 1024;
-export { isFingerprint, isPlanName };
+export { isFingerprint, isPlanName, MAX_PLAN_BYTES };
 
 export interface PlanSnapshot {
 	/** The file name in `tasks/`. */
@@ -33,6 +33,9 @@ export interface PlanSnapshot {
 	gate: { ok: boolean; checks: GateCheck[] };
 	fingerprint: string;
 	approval: { state: ApprovalState; fingerprint?: string; date?: string };
+	/** The plan review receipt (S8) and, when it is of this version, its findings. */
+	review: { state: ReviewState; fingerprint?: string; date?: string; counts?: Record<Severity, number> };
+	findings: PlanFinding[];
 }
 
 /** The view's event for a plan that is gone from `tasks/`. */
@@ -50,6 +53,7 @@ export function planSnapshot(id: string, path: string, text: string, mtime: numb
 	if (Buffer.byteLength(text, "utf8") > MAX_PLAN_BYTES) return tooLargeSnapshot(id, path, mtime);
 	const gate = readyGate(text);
 	const approval = approvalOf(text);
+	const review = reviewOf(text);
 	const title = /^# (.+)$/m.exec(text)?.[1]?.trim() || id.replace(/\.md$/, "");
 	return {
 		id,
@@ -61,6 +65,8 @@ export function planSnapshot(id: string, path: string, text: string, mtime: numb
 		gate: { ok: gate.ok, checks: gate.checks },
 		fingerprint: gate.fingerprint,
 		approval: { state: approvalState(text), ...(approval ? { fingerprint: approval.fingerprint, date: approval.date } : {}) },
+		review: { state: reviewState(text), ...(review ?? {}) },
+		findings: reviewFindings(text),
 	};
 }
 
@@ -79,6 +85,8 @@ function tooLargeSnapshot(id: string, path: string, mtime: number): PlanSnapshot
 		gate: { ok: false, checks: [] },
 		fingerprint: "",
 		approval: { state: "missing" },
+		review: { state: "missing" },
+		findings: [],
 	};
 }
 
@@ -115,23 +123,6 @@ export function listPlans(tasksDir: string): PlanFile[] {
 		if (plan) plans.push(plan);
 	}
 	return plans.sort((a, b) => b.mtime - a.mtime || a.id.localeCompare(b.id)).slice(0, MAX_PLANS);
-}
-
-/** The file's text, or undefined when it is over MAX_PLAN_BYTES: never more than that is read, even if it grew since its stat. Throws when it cannot be read. */
-export function readPlanText(path: string): string | undefined {
-	const fd = openSync(path, "r");
-	try {
-		const buffer = Buffer.alloc(MAX_PLAN_BYTES + 1);
-		let length = 0;
-		while (length < buffer.length) {
-			const read = readSync(fd, buffer, length, buffer.length - length, null);
-			if (read === 0) break;
-			length += read;
-		}
-		return length > MAX_PLAN_BYTES ? undefined : buffer.toString("utf8", 0, length);
-	} finally {
-		closeSync(fd);
-	}
 }
 
 const stampOf = (plan: PlanFile) => `${plan.mtime}:${plan.size}:${plan.ino}`;

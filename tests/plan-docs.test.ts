@@ -6,6 +6,7 @@ import { after, describe, it } from "node:test";
 import { approvePlanFile, createPlanScanner, displayPath, isPlanName, listPlans, MAX_PLAN_BYTES, PlanRefused, planSnapshot } from "../lib/plan-docs.ts";
 import { approvalState, approvePlan, planFingerprint } from "../lib/plan-gate.ts";
 import { withReview } from "./helpers/plan.ts";
+import { recordPlanReview } from "../lib/plan-review.ts";
 
 const READY = withReview([
 	"# Ready feature",
@@ -53,6 +54,18 @@ describe("planSnapshot", () => {
 		const failing = planSnapshot("x.md", "/d/x.md", NOT_READY, 5);
 		assert.equal(failing.gate.ok, false);
 		assert.deepEqual(failing.gate.checks.find((c) => !c.ok)?.problems, ["S1 has no Check:"]);
+	});
+
+	it("carries the plan review's state and, for this version only, its findings (S8)", () => {
+		assert.deepEqual(planSnapshot("x.md", "/d/x.md", READY, 5).review, { state: "clean", fingerprint: planFingerprint(READY), date: "2026-11-30", counts: { P0: 0, P1: 0, P2: 0, P3: 0 } });
+		const finding = { id: "F1", severity: "P2" as const, location: "S1", problem: "two readings", impact: "wrong", correction: "pick one" };
+		const blocked = recordPlanReview(READY, "2026-12-01", planFingerprint(READY), [finding]);
+		const snap = planSnapshot("x.md", "/d/x.md", blocked, 5);
+		assert.equal(snap.review.state, "blocking");
+		assert.deepEqual(snap.findings, [finding]);
+		const edited = planSnapshot("x.md", "/d/x.md", blocked.replace("a thing", "a single thing"), 5);
+		assert.equal(edited.review.state, "stale");
+		assert.deepEqual(edited.findings, [], "an earlier version's findings are history, not open");
 	});
 
 	it("shows the path with the home folder as ~", () => {
