@@ -109,52 +109,258 @@ export function shellComments(command: string): string[] {
 	return scanComments(command).comments;
 }
 
+/**
+ * The heredoc scanner finds the comments: it follows quotes, `"$(…)"` nesting, and heredoc bodies as bash does, so a quote
+ * in a body (`it's`) or in a quoted substitution (`"$(echo '"')"`) hides no comment after it.
+ */
 function scanComments(command: string): { blanked: string; comments: string[] } {
-	const comments: string[] = [];
+	const ranges = heredocScan(command, true).comments;
 	let out = "";
+	let copied = 0;
+	for (const [start, stop] of ranges) {
+		out += command.slice(copied, start) + " ".repeat(stop - start);
+		copied = stop;
+	}
+	return { blanked: out + command.slice(copied), comments: ranges.map(([start, stop]) => command.slice(start, stop)) };
+}
+
+/**
+ * Blanks heredoc bodies (offsets kept), which are data, not commands (#113). Fail closed: a body is blanked only where bash
+ * surely reads it as one.
+ * - A `<<` counts only as an operator: not quoted, escaped, in `${…}`, a backtick, a here-string (`<<<`), or arithmetic
+ *   (`$((…))`, `((…))`, `$[…]`). A `#` is never taken for a comment here; `classifyCommand`'s comment-blanked reading
+ *   covers a `<<` in a comment.
+ * - An unquoted delimiter's body joins a backslash-newline, so one that holds a line ending in `\` is kept.
+ * - The body starts after the line's unquoted newline at the same nesting, and ends at the first line that is its delimiter
+ *   (leading tabs dropped for `<<-`). No such line, or a delimiter word holding an expansion: nothing is blanked.
+ * - In a `$(…)`, bash 3.2 (macOS /bin/bash) finds the `)` before it reads heredocs, so a body it would not read as balanced
+ *   text is kept.
+ * - An unquoted delimiter keeps the body's `$(…)` and backticks, which bash expands, so what they run is classified.
+ */
+export function blankHeredocs(command: string): string {
+	return heredocScan(command, false).text;
+}
+
+/**
+ * `comments`: a `#` that begins a word starts a comment to the end of its line, whose quotes and `<<` are text; each one's
+ * `[start, end)` is returned.
+ */
+function heredocScan(command: string, comments: boolean): { text: string; comments: Array<[number, number]> } {
+	const found: Array<[number, number]> = [];
+	// The last character read ends a word piece (a quote, an escape, a letter), so a `#` here is inside a word.
 	let inWord = false;
+	// Open `(`: a plain group, a `$(`, or a `$(` inside double quotes (closing it goes back into the quotes).
+	const frames: Array<"paren" | "sub" | "dqsub"> = [];
+	let pending: Array<{ word?: HeredocWord; strip: boolean; level: number }> = [];
+	let out = "";
+	let copied = 0;
+	let dquote = false;
 	for (let i = 0; i < command.length; i++) {
 		const ch = command[i];
-		const end = opaqueEnd(command, i);
-		if (end !== -1) {
-			out += command.slice(i, end);
-			inWord = true;
-			i = end - 1;
-			continue;
-		}
-		if (ch === "#" && !inWord) {
-			const end = command.indexOf("\n", i);
-			const stop = end === -1 ? command.length : end;
-			comments.push(command.slice(i, stop));
-			out += " ".repeat(stop - i);
-			i = stop - 1;
-			continue;
-		}
+		const wordStart = !inWord;
 		inWord = !WORD_END.has(ch);
-		out += ch;
+		if (ch === "\\") {
+			// A line continuation joins the lines, so it leaves the word as it was.
+			if (command[i + 1] === "\n") inWord = !wordStart;
+			i++;
+			continue;
+		}
+		if (dquote) {
+			inWord = true;
+			if (ch === '"') dquote = false;
+			else if (ch === "`" || (ch === "$" && command[i + 1] === "{")) i = opaqueEnd(command, i) - 1;
+			else if (ch === "$" && command[i + 1] === "(") {
+				frames.push("dqsub");
+				dquote = false;
+				inWord = false;
+				i++;
+			}
+			continue;
+		}
+		if (comments && ch === "#" && wordStart) {
+			const eol = command.indexOf("\n", i);
+			const stop = eol === -1 ? command.length : eol;
+			found.push([i, stop]);
+			inWord = false;
+			i = stop - 1;
+		} else if (ch === '"') dquote = true;
+		else if (ch === "'" || ch === "`" || (ch === "$" && (command[i + 1] === "'" || command[i + 1] === "{"))) i = opaqueEnd(command, i) - 1;
+		else if (ch === "$" && command[i + 1] === "[") i = bracketEnd(command, i + 2) - 1;
+		else if (ch === "$" && command[i + 1] === "(") {
+			frames.push("sub");
+			inWord = false;
+			i++;
+		} else if (ch === "(") frames.push("paren");
+		else if (ch === ")") {
+			const frame = frames.pop();
+			if (frame === "dqsub") dquote = true;
+			// A substitution is a piece of its word (`$(x)#y` is one word); a group's `)` ends one.
+			inWord = frame === "sub" || frame === "dqsub";
+			// A heredoc whose line never ended inside its group (`$((x<<y))`) has no body.
+			pending = pending.filter((heredoc) => heredoc.level <= frames.length);
+		} else if (ch === "<" && command[i + 1] === "<") {
+			if (command[i + 2] === "<") {
+				i += 2;
+				continue;
+			}
+			const strip = command[i + 2] === "-";
+			let from = i + (strip ? 3 : 2);
+			while (command[from] === " " || command[from] === "\t") from++;
+			const word = heredocWord(command, from);
+			pending.push({ word, strip, level: frames.length });
+			inWord = word !== undefined;
+			i = (word?.end ?? i + 2) - 1;
+		} else if (ch === "\n" && pending.some((heredoc) => heredoc.level === frames.length)) {
+			const here = pending.filter((heredoc) => heredoc.level === frames.length);
+			pending = pending.filter((heredoc) => heredoc.level !== frames.length);
+			const inSubstitution = frames.some((frame) => frame !== "paren");
+			let start = i + 1;
+			// Bodies follow one another in operator order; one that cannot be read ends the blanking for the line.
+			for (const { word, strip } of here) {
+				const line = word && heredocEnd(command, start, word, strip);
+				if (line === undefined || line === -1) break;
+				const body = command.slice(start, line);
+				if (inSubstitution && !balancedForSubstitution(body)) break;
+				const stop = command.indexOf("\n", line) === -1 ? command.length : command.indexOf("\n", line);
+				out += command.slice(copied, start) + (word.quoted ? " ".repeat(body.length) : blankExpandingBody(body)) + " ".repeat(stop - line);
+				copied = stop;
+				i = stop - 1;
+				start = stop + 1;
+			}
+		}
 	}
-	return { blanked: out, comments };
+	return { text: out + command.slice(copied), comments: found };
 }
 
-/** Literal heredoc bodies are data, not commands. */
-export function blankHeredocs(command: string): string {
-	return command.replace(/<<-?\s*(['"]?)([A-Za-z_]\w*)\1[^\n]*\n[\s\S]*?\n\2(?=\n|$)/g, (raw) => {
-		const header = raw.slice(0, raw.indexOf("\n") + 1);
-		return header + " ".repeat(raw.length - header.length);
-	});
+interface HeredocWord {
+	/** The delimiter, quotes removed. */
+	delim: string;
+	/** Any part was quoted or escaped: the body is not expanded. */
+	quoted: boolean;
+	end: number;
 }
 
-/** Index just past the `))` closing an arithmetic expression whose `((` ends at `from`, or -1. */
+/** The heredoc delimiter word at `from`; undefined when it is empty or holds an expansion (`$`, a backtick). */
+function heredocWord(text: string, from: number): HeredocWord | undefined {
+	let delim = "";
+	let quoted = false;
+	let j = from;
+	while (j < text.length && !WORD_END.has(text[j])) {
+		const ch = text[j];
+		if (ch === "$" || ch === "`") return undefined;
+		if (ch === "'") {
+			const close = text.indexOf("'", j + 1);
+			if (close === -1) return undefined;
+			delim += text.slice(j + 1, close);
+			j = close + 1;
+		} else if (ch === '"') {
+			let k = j + 1;
+			for (; k < text.length && text[k] !== '"'; k++) {
+				if (text[k] === "$" || text[k] === "`") return undefined;
+				if (text[k] === "\\" && "$`\"\\\n".includes(text[k + 1] ?? "")) k++;
+				delim += text[k];
+			}
+			if (k >= text.length) return undefined;
+			j = k + 1;
+		} else if (ch === "\\") {
+			if (j + 1 >= text.length) return undefined;
+			delim += text[j + 1];
+			j += 2;
+		} else {
+			delim += ch;
+			j++;
+			continue;
+		}
+		quoted = true;
+	}
+	return delim && !delim.includes("\n") ? { delim, quoted, end: j } : undefined;
+}
+
+/**
+ * Index of the first line at or after `from` that is the delimiter (leading tabs dropped with `strip`), or -1. Also -1 when an
+ * unquoted delimiter's body has a line ending in `\`: bash joins it with the next one, so the body may end elsewhere.
+ */
+function heredocEnd(text: string, from: number, word: HeredocWord, strip: boolean): number {
+	for (let start = from; start <= text.length; ) {
+		const eol = text.indexOf("\n", start);
+		const line = text.slice(start, eol === -1 ? text.length : eol);
+		if ((strip ? line.replace(/^\t+/, "") : line) === word.delim) return start;
+		if (eol === -1 || (!word.quoted && line.endsWith("\\"))) return -1;
+		start = eol + 1;
+	}
+	return -1;
+}
+
+/** Index just past the `]` closing a `$[` whose opening ends at `from` (nested `[` counted); the end if unclosed. */
+function bracketEnd(text: string, from: number): number {
+	let depth = 1;
+	for (let j = from; j < text.length; j++) {
+		if (text[j] === "[") depth++;
+		else if (text[j] === "]" && --depth === 0) return j + 1;
+	}
+	return text.length;
+}
+
+/**
+ * Whether bash 3.2, which matches a `$(…)`'s parentheses before it reads its heredocs, reads `body` as balanced text: quotes
+ * closed, no `)` past its start, as many `)` as `(`. Like bash 3.2, a `#` after a blank starts a comment; a `#` after another
+ * operator character, whose reading is unsure, fails when its line holds a quote or a parenthesis.
+ */
+function balancedForSubstitution(body: string): boolean {
+	let depth = 0;
+	for (let j = 0; j < body.length; j++) {
+		const ch = body[j];
+		if (ch === "\\") j++;
+		else if (ch === "'" || ch === '"' || ch === "`") {
+			let k = j + 1;
+			for (; k < body.length && body[k] !== ch; k++) if (ch !== "'" && body[k] === "\\") k++;
+			if (k >= body.length) return false;
+			j = k;
+		} else if (ch === "#" && (j === 0 || /[\s;&|()<>]/.test(body[j - 1]))) {
+			const eol = body.indexOf("\n", j);
+			const rest = body.slice(j, eol === -1 ? body.length : eol);
+			if (!/\s/.test(body[j - 1] ?? " ") && /['"`()\\]/.test(rest)) return false;
+			if (/\s/.test(body[j - 1] ?? " ")) j = eol === -1 ? body.length : eol;
+		} else if (ch === "(") depth++;
+		else if (ch === ")" && --depth < 0) return false;
+	}
+	return depth === 0;
+}
+
+/** An unquoted heredoc body as blanks, except its `$(…)`, backticks, and `${…}` holding one, which bash expands and runs. */
+function blankExpandingBody(body: string): string {
+	let out = "";
+	for (let j = 0; j < body.length; j++) {
+		const ch = body[j];
+		let end = -1;
+		if (ch === "\\") end = Math.min(j + 2, body.length);
+		else if (ch === "`" || (ch === "$" && body[j + 1] === "{")) end = opaqueEnd(body, j);
+		else if (ch === "$" && body[j + 1] === "(") {
+			const close = substitutionEnd(body, j + 2);
+			end = close === -1 ? body.length : close;
+		}
+		if (end === -1) {
+			out += " ";
+			continue;
+		}
+		const region = body.slice(j, end);
+		const arithmetic = region.startsWith("$((") && arithmeticEnd(body, j + 3) === end;
+		const runs = ch === "`" || (ch === "$" && /\$\(|`/.test(arithmetic || region[1] === "{" ? region.slice(2) : region));
+		out += runs ? region : " ".repeat(region.length);
+		j = end - 1;
+	}
+	return out;
+}
+
+/**
+ * Index just past the `))` closing an arithmetic expression whose `((` ends at `from`, or -1. Like bash, the `)` that closes the
+ * inner `(` must be followed by `)`: `$((a); (b))` is a substitution of two subshells, not arithmetic.
+ */
 function arithmeticEnd(text: string, from: number): number {
 	let depth = 2;
-	let loweredToOneAt = -1;
 	for (let j = from; j < text.length; j++) {
 		if (text[j] === "(") depth++;
-		else if (text[j] === ")") {
-			depth--;
-			if (depth === 1) loweredToOneAt = j;
-			else if (depth === 0) return loweredToOneAt === j - 1 ? j + 1 : -1;
-		}
+		else if (text[j] === ")" && --depth === 1) return text[j + 1] === ")" ? j + 2 : -1;
 	}
 	return -1;
 }
@@ -185,10 +391,101 @@ function substitutionEnd(text: string, from: number): number {
 			else if (ch === quote) quote = null;
 		} else if (ch === "'" || ch === '"') quote = ch;
 		else if (ch === "\\") j++;
+		// `$'…'` (with its escapes), `${…}`, and backticks may hold a `)` that does not close the substitution.
+		else if (ch === "`" || (ch === "$" && (text[j + 1] === "'" || text[j + 1] === "{"))) j = opaqueEnd(text, j) - 1;
 		else if (ch === "(") depth++;
 		else if (ch === ")" && --depth === 0) return j + 1;
 	}
 	return -1;
+}
+
+/**
+ * The commands bash runs from substitutions `tokenize` does not split out (#104): a backtick region, bare or in double quotes,
+ * and a `$(…)` in double quotes. An unquoted `$(…)` is left to `tokenize`, which splits at its parentheses; what it holds is
+ * still scanned, so a backtick or quoted substitution inside it is found. Single quotes, `$'…'`, escapes, and comments hide
+ * them. Inside backticks, `\` before `` ` ``, `$`, `\` (and `"` in double quotes) is the escaped character. Unclosed: to the end.
+ * Fail closed: a `#` is a comment only where it begins a word outside any `${…}`, `(…)`, `$(…)`, `((…))`, or `$[…]` (never
+ * right after a `)`), and a quoted `$(…)` whose end may be hidden by a comment, a `case` pattern, or `$'…'` is also read to
+ * the end of the text.
+ */
+function hiddenSubstitutions(text: string): string[] {
+	const found: string[] = [];
+	let dquote = false;
+	let inWord = false;
+	// Open `${`, `(`, and `$[` regions: bash has no comments in an expansion or an arithmetic expression.
+	let braces = 0;
+	let parens = 0;
+	let brackets = 0;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		if (ch === "\\") {
+			// A line continuation joins the lines, so it leaves the word as it was.
+			if (text[i + 1] !== "\n") inWord = true;
+			i++;
+			continue;
+		}
+		if (ch === "`") {
+			const escapable = dquote ? "`$\\\"" : "`$\\";
+			let inner = "";
+			let j = i + 1;
+			for (; j < text.length && text[j] !== "`"; j++) {
+				if (text[j] === "\\" && j + 1 < text.length && escapable.includes(text[j + 1])) j++;
+				else if (text[j] === "\\" && j + 1 < text.length) inner += text[j++];
+				inner += text[j];
+			}
+			found.push(inner);
+			i = j;
+			inWord = true;
+			continue;
+		}
+		if (dquote) {
+			if (ch === '"') dquote = false;
+			// arithmeticEnd does not skip quotes or backticks as bash does: arithmetic that holds them may be a substitution.
+			else if (ch === "$" && text[i + 1] === "(" && text[i + 2] === "(" && arithmeticEnd(text, i + 3) !== -1) {
+				if (/['"`\\]/.test(text.slice(i + 3, arithmeticEnd(text, i + 3) - 2))) found.push(text.slice(i + 3));
+			}
+			// `$((…) )` is not arithmetic: bash reads it as `$( (…) )`.
+			else if (ch === "$" && text[i + 1] === "(") {
+				const end = substitutionEnd(text, i + 2);
+				const stop = end === -1 ? text.length : end - 1;
+				const inner = text.slice(i + 2, stop);
+				found.push(inner);
+				// substitutionEnd does not know comments or `case` patterns, whose `)` does not close it.
+				if (/#|\bcase\b|\$'/.test(inner)) found.push(text.slice(i + 2));
+				i = stop;
+			}
+			continue;
+		}
+		if (ch === '"') {
+			dquote = true;
+			inWord = true;
+		} else if (ch === "'" || (ch === "$" && text[i + 1] === "'")) {
+			i = opaqueEnd(text, i) - 1;
+			inWord = true;
+		} else if (ch === "$" && text[i + 1] === "{") {
+			braces++;
+			i++;
+			inWord = true;
+		} else if (ch === "}" && braces > 0) {
+			braces--;
+			inWord = true;
+		} else if (ch === "$" && text[i + 1] === "[") {
+			brackets++;
+			i++;
+			inWord = true;
+		} else if (ch === "]" && brackets > 0) {
+			brackets--;
+			inWord = true;
+		} else if (ch === "#" && !inWord && braces + parens + brackets === 0) {
+			const eol = text.indexOf("\n", i);
+			i = eol === -1 ? text.length : eol - 1;
+		} else {
+			if (ch === "(") parens++;
+			else if (ch === ")" && parens > 0) parens--;
+			inWord = ch === ")" || !WORD_END.has(ch);
+		}
+	}
+	return found;
 }
 
 /** Blanks a conditional's text (newlines kept), leaving its `$( )` substitutions, which run as commands. */
@@ -259,6 +556,45 @@ export function blankConditionals(command: string): string {
 	return out;
 }
 
+const ANSI_C_SIMPLE: Readonly<Record<string, string>> = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
+
+/**
+ * The text of a `$'…'` body as bash passes it: `\n`-style escapes, octal `\nnn` (1-3 digits), `\xHH` (1-2), `\uHHHH` (1-4),
+ * `\UHHHHHHHH` (1-8), and `\cx` (a control character). An unknown escape keeps its backslash; a NUL ends the quoted text.
+ * `\u`/`\U` are bash 4.2+ (bash 3.2 keeps them as text); `\c?` and `\c\\` differ between versions, but every reading of them
+ * holds a control character or a backslash, so the word is never literal or scratch.
+ */
+function decodeAnsiC(body: string): string {
+	let out = "";
+	for (let i = 0; i < body.length; i++) {
+		if (body[i] !== "\\" || i + 1 >= body.length) {
+			out += body[i];
+			continue;
+		}
+		const next = body[++i];
+		let decoded: string | undefined = ANSI_C_SIMPLE[next];
+		const digits = (pattern: RegExp, from: number) => pattern.exec(body.slice(from))?.[0] ?? "";
+		if (decoded === undefined && /[0-7]/.test(next)) {
+			const octal = digits(/^[0-7]{1,3}/, i);
+			decoded = String.fromCharCode(Number.parseInt(octal, 8) & 0xff);
+			i += octal.length - 1;
+		} else if (decoded === undefined && (next === "x" || next === "u" || next === "U")) {
+			const hex = digits(next === "x" ? /^[0-9a-fA-F]{1,2}/ : next === "u" ? /^[0-9a-fA-F]{1,4}/ : /^[0-9a-fA-F]{1,8}/, i + 1);
+			const code = Number.parseInt(hex, 16);
+			// A `\u`/`\U` NUL stays text: bash 3.2 (macOS /bin/bash) has no `\u`, so it would not end the word there.
+			if (hex && code <= 0x10ffff && (code !== 0 || next === "x")) {
+				decoded = String.fromCodePoint(code);
+				i += hex.length;
+			}
+		} else if (decoded === undefined && next === "c" && i + 1 < body.length) {
+			decoded = String.fromCharCode(body.charCodeAt(++i) & 0x1f);
+		}
+		if (decoded === "\0") break;
+		out += decoded ?? `\\${next}`;
+	}
+	return out;
+}
+
 /**
  * Splits a command into segments of words. With `redirections`, unquoted
  * output operators (`>`, `>>`, `>|`, `>&`, `&>`, with an optional fd prefix)
@@ -301,7 +637,14 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 		if (quote) {
 			if (ch === quote) quote = null;
 			else if (ch === "\\" && quote === '"' && i + 1 < command.length) current += command[++i];
-			else current += ch;
+			else if (quote === '"' && (ch === "`" || (ch === "$" && command[i + 1] === "("))) {
+				// A `$(…)` or a backtick nests its own quotes: a `"` in it (`"$(echo '"')"`) does not close this one.
+				// `hiddenSubstitutions` classifies what it runs. Unclosed: to the end.
+				const end = ch === "`" ? opaqueEnd(command, i) : substitutionEnd(command, i + 2);
+				const stop = end === -1 ? command.length : end;
+				current += command.slice(i, stop);
+				i = stop - 1;
+			} else current += ch;
 			continue;
 		}
 		if (ch === "'" || ch === '"') {
@@ -309,12 +652,13 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 			inToken = true;
 			continue;
 		}
-		// `$'…'` (ANSI-C quoting): a backslash escapes the next character, so `\'` does not close it.
+		// `$'…'` (ANSI-C quoting): a backslash escapes the next character, so `\'` does not close it. Decoded as bash does (#105).
 		if (ch === "$" && command[i + 1] === "'") {
-			for (i += 2; i < command.length && command[i] !== "'"; i++) {
+			const start = i + 2;
+			for (i = start; i < command.length && command[i] !== "'"; i++) {
 				if (command[i] === "\\" && i + 1 < command.length) i++;
-				current += command[i];
 			}
+			current += decodeAnsiC(command.slice(start, i));
 			inToken = true;
 			continue;
 		}
@@ -661,9 +1005,23 @@ function plainPush(rest: string[]): { remote?: string; ref?: string } | undefine
 /** `gh pr|issue` actions that may stand next to a plain push: they write to a PR or issue, or only read. Never an alias, an extension, `repo`, or `config`. */
 const GH_BESIDE_PUSH = new Set(["create", "comment", "review", "edit", "close", "reopen", "view", "list", "status", "checks", "diff"]);
 
-/** A segment that may stand next to a plain push: a comment, a PR or issue `gh` call, or the literal `git push` itself (no wrapper, no pipe into it). */
-function allowsPlainPush(argv: readonly string[], before: string): boolean {
-	if (argv.length === 0 || argv[0].startsWith("#")) return true;
+/**
+ * The words before a comment. With `commentWords` (the raw reading, which keeps comments as words), a word that begins with `#`
+ * starts a trailing comment (`git push … # why: …`). A quoted `#` (`'#x'`) looks the same here but is a word bash passes on; the
+ * comment-blanked reading keeps it, so the two readings disagree and no grant covers the command. Without `commentWords` (the
+ * blanked reading, or a command with no comment) every word counts.
+ */
+function beforeComment(words: readonly string[], commentWords: boolean): string[] {
+	if (!commentWords) return [...words];
+	const end = words.findIndex((w) => w.startsWith("#"));
+	return end === -1 ? [...words] : words.slice(0, end);
+}
+
+/** A segment that may stand next to a plain push: a comment (raw reading only), a PR or issue `gh` call, or the literal `git push` itself (no wrapper, no pipe into it). */
+function allowsPlainPush(rawArgv: readonly string[], before: string, commentWords: boolean): boolean {
+	const argv = beforeComment(rawArgv, commentWords);
+	// Outside the raw reading a `#` word is not a comment: it is a command bash runs (`'#'/../x`), so only the raw reading empties it.
+	if (argv.length === 0) return true;
 	if (argv[0] === "gh") {
 		const { group, action = "" } = ghGroupAction(argv.slice(1));
 		return (group === "pr" || group === "issue") && GH_BESIDE_PUSH.has(action);
@@ -671,7 +1029,7 @@ function allowsPlainPush(argv: readonly string[], before: string): boolean {
 	return argv[0] === "git" && argv[1] === "push" && before !== "|" && plainPush(argv.slice(2)) !== undefined;
 }
 
-function classifyGit(args: string[]): CommandMatch | undefined {
+function classifyGit(args: string[], commentWords = false): CommandMatch | undefined {
 	const index = gitSubcommand(args);
 	if (index === -1) return undefined;
 	const sub = args[index];
@@ -723,10 +1081,12 @@ function classifyGit(args: string[]): CommandMatch | undefined {
 		case "worktree":
 			return rest[0] === "remove" && hasAny(rest, "-f", "--force") ? destructive("worktree force-remove") : undefined;
 		case "push": {
-			const forced = hasAny(rest, "--force", "--force-with-lease", "--mirror", "--delete", "--prune") || hasShortFlag(rest, "f") || hasShortFlag(rest, "d");
-			const forcedRefspec = rest.some((a) => !a.startsWith("-") && (a.startsWith("+") || a.startsWith(":")));
+			// A trailing comment's words (`# why: skip -f`) are not flags; the blanked reading still sees every real argument.
+			const words = beforeComment(rest, commentWords);
+			const forced = hasAny(words, "--force", "--force-with-lease", "--mirror", "--delete", "--prune") || hasShortFlag(words, "f") || hasShortFlag(words, "d");
+			const forcedRefspec = words.some((a) => !a.startsWith("-") && (a.startsWith("+") || a.startsWith(":")));
 			if (forced || forcedRefspec) return destructive("push rewrites or deletes remote refs");
-			const push = plainPush(rest);
+			const push = plainPush(words);
 			return { kind: COMMAND_KIND.DELIVERY, reason: "git push", alwaysConfirm: true, ...(push ? { push } : {}) };
 		}
 		case "subtree":
@@ -891,7 +1251,7 @@ const SQL_PATTERNS: Array<[RegExp, string]> = [
 	[/\bFLUSH(ALL|DB)\b/i, "Redis flush"],
 ];
 
-function classifySegment(rawArgv: string[], before: string, scratch: ScratchContext): CommandMatch[] {
+function classifySegment(rawArgv: string[], before: string, scratch: ScratchContext, commentWords = false): CommandMatch[] {
 	const { argv, privileged } = unwrap(rawArgv);
 	const matches: CommandMatch[] = [];
 	if (privileged) matches.push({ kind: COMMAND_KIND.PRIVILEGED, reason: "elevated privileges (sudo)" });
@@ -921,7 +1281,7 @@ function classifySegment(rawArgv: string[], before: string, scratch: ScratchCont
 			match = classifyRm(args, rawArgv.some((a) => basename(a) === "xargs"), scratch);
 			break;
 		case "git":
-			match = classifyGit(args);
+			match = classifyGit(args, commentWords);
 			if (match && (match.commit || match.push) && gitTargetsElsewhere(args, rawArgv)) markElsewhere(match);
 			break;
 		case "gh":
@@ -1020,30 +1380,38 @@ function classifySegment(rawArgv: string[], before: string, scratch: ScratchCont
  * command (`cd dir && git commit`) marks a later commit as `elsewhere`.
  */
 export function classifyCommand(command: string): CommandMatch[] {
-	const raw = classifyText(command);
 	const blanked = blankComments(command);
-	if (blanked === command) return raw;
+	if (blanked === command) return classifyText(command, false);
+	const raw = classifyText(command, true);
 	// Fail closed: the raw reading (comments as words) and the comment-blanked one are both judged, and their matches combined.
 	// A quote or `<<` inside a comment hides later lines from the raw reading; a wrong blank would hide them from the other one.
 	// A push's remote and ref are part of its key: a reading that shows another push keeps it, so the guard checks where each one lands.
 	const seen = new Set(raw.map(matchKey));
-	return [...raw, ...classifyText(blanked).filter((match) => !seen.has(matchKey(match)))];
+	return [...raw, ...classifyText(blanked, false).filter((match) => !seen.has(matchKey(match)))];
 }
 
 const matchKey = (match: CommandMatch) => `${match.kind}\u0000${match.reason}\u0000${match.commit ? 1 : 0}\u0000${match.elsewhere ? 1 : 0}\u0000${match.push ? `push:${match.push.remote ?? ""}:${match.push.ref ?? ""}` : ""}`;
 
-function classifyText(command: string): CommandMatch[] {
+/** `commentWords`: the text still holds its comments (the raw reading), so a plain push ends at a word that begins with `#`. */
+function classifyText(command: string, commentWords: boolean): CommandMatch[] {
 	const matches: CommandMatch[] = [];
 	let moved = false;
 	const text = blankHeredocs(command);
 	const scratch = scratchContext(text);
 	let pushOnly = true;
 	for (const segment of tokenize(text)) {
-		const found = classifySegment(segment.argv, segment.before, scratch);
+		const found = classifySegment(segment.argv, segment.before, scratch, commentWords);
 		if (moved) for (const match of found) markElsewhere(match);
 		matches.push(...found);
 		moved ||= changesCommitTarget(segment.argv);
-		pushOnly &&= allowsPlainPush(segment.argv, segment.before);
+		pushOnly &&= allowsPlainPush(segment.argv, segment.before, commentWords);
+	}
+	// What a backtick or a quoted `$(…)` runs is a command too (#104). Its order against a move is unknown, and a push in it or beside it is not plain.
+	for (const inner of hiddenSubstitutions(text)) {
+		pushOnly = false;
+		const found = classifyCommand(inner);
+		for (const match of found) markElsewhere(match);
+		matches.push(...found);
 	}
 	// Any other command beside it (a `git config`, an assignment, a wrapper, a nested shell) could change where a push lands.
 	if (!pushOnly) for (const match of matches) delete match.push;

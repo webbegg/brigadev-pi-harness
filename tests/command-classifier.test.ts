@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { blankHeredocs, classifyCommand, COMMAND_KIND, commitDirectory, segmentDirectories, tokenize } from "../lib/command-classifier.ts";
+import { blankHeredocs, classifyCommand, COMMAND_KIND, commitDirectory, segmentDirectories, shellComments, tokenize } from "../lib/command-classifier.ts";
 
 const kinds = (command: string) => classifyCommand(command).map((m) => m.kind);
 const hardDenied = (command: string) => classifyCommand(command).some((m) => m.hardDeny);
@@ -562,7 +562,8 @@ describe("git push: force and delete in combined short flags, and a plain push (
 			"git push https://evil.invalid/x.git HEAD",
 			"git push origin @:main",
 			"npm test && git push",
-			"git push origin feat/x # why: trailing",
+			// An operator in a trailing comment (`(`, `;`, `|`) splits the raw reading into another command.
+			"git push origin feat/x # why: (#96) done",
 			// A gh call that switches branch, repoints a remote, or runs an alias or extension.
 			"gh co 12 && git push",
 			"gh pr checkout 12 && git push",
@@ -663,10 +664,40 @@ describe("git push: force and delete in combined short flags, and a plain push (
 		assert.deepEqual(kinds("gh pr close 1 -c bye"), [COMMAND_KIND.DELIVERY]);
 	});
 
+	it("a trailing comment on the push line is not an argument: the push stays plain (#96)", () => {
+		const pushes = (command: string) => classifyCommand(command).filter((m) => m.reason === "git push").map((m) => m.push);
+		assert.deepEqual(pushes("git push # why: it's ready"), [{}]);
+		assert.deepEqual(pushes("git push -u origin feat/x # why: share the branch"), [{ remote: "origin", ref: "feat/x" }]);
+		assert.deepEqual(pushes("git push -u origin feat/x # why: #96, all 1856 pass\ngh pr create --fill"), [{ remote: "origin", ref: "feat/x" }]);
+		assert.deepEqual(pushes("git push -u origin feat/x\t# why: a tab before it"), [{ remote: "origin", ref: "feat/x" }]);
+		// The comment's words are not flags either: no force push read into `-f` or `+1`.
+		assert.deepEqual(kinds("git push origin feat/x # why: skip -f, +1"), [COMMAND_KIND.DELIVERY]);
+		assert.deepEqual(pushes("git push origin feat/x # why: skip -f, +1"), [{ remote: "origin", ref: "feat/x" }]);
+		assert.deepEqual(kinds("git push --force origin feat/x # why: x"), [COMMAND_KIND.DESTRUCTIVE]);
+	});
+
+	it("a quoted or escaped `#` in command position is a program bash runs, not a comment: no plain push beside it", () => {
+		const pushes = (command: string) => classifyCommand(command).filter((m) => m.reason === "git push").map((m) => m.push);
+		for (const command of [
+			"\\#/../../../../usr/bin/env GIT_SSH_COMMAND=evil git push origin feat/x",
+			"git push origin feat/x; '#'/../../../../usr/bin/python3 -c pwn",
+			"'#'x; git push origin feat/x",
+			"'#'x; git push origin feat/x # why: x",
+		]) {
+			assert.ok(pushes(command).includes(undefined), command);
+		}
+	});
+
 	it("a plain and a not-plain reading of the same push are both kept", () => {
-		// The raw reading takes the trailing comment's words as arguments; the comment-blanked one sees a plain push.
-		const matches = classifyCommand("git push # why: it's ready").filter((m) => m.reason === "git push");
-		assert.deepEqual(matches.map((m) => m.push), [undefined, {}]);
+		const pushes = (command: string) => classifyCommand(command).filter((m) => m.reason === "git push").map((m) => m.push);
+		// A quoted or escaped `#` is an argument git gets. Alone, it is the only reading, and not plain.
+		for (const word of ["'#y' --repo=evil", '"# y"', "\\#y"]) {
+			assert.deepEqual(pushes(`git push origin feat/x ${word}`), [undefined], word);
+			// With a real comment too: the raw reading stops at the quoted `#`, the comment-blanked one sees the word. Both are kept.
+			assert.deepEqual(pushes(`git push origin feat/x ${word} # why: x`), [{ remote: "origin", ref: "feat/x" }, undefined], word);
+		}
+		// What a comment holds is read as words by the raw reading: an operator there makes another command, so the push is not plain.
+		assert.deepEqual(pushes("git push origin feat/x # why: tests pass; ship"), [undefined, { remote: "origin", ref: "feat/x" }]);
 	});
 
 	it("two readings that show different remotes keep both pushes, so the guard checks both", () => {
@@ -675,5 +706,181 @@ describe("git push: force and delete in combined short flags, and a plain push (
 			matches.map((m) => m.push?.remote),
 			["origin", "fork"],
 		);
+	});
+});
+
+describe("`$'…'` words are read as bash decodes them (#105)", () => {
+	const pushes = (command: string) => classifyCommand(command).filter((m) => /push/.test(m.reason)).map((m) => m.push);
+
+	it("decodes escapes like bash, so a forced refspec built from them is a force push", () => {
+		for (const word of ["$'\\x2bHEAD\\x3amain'", "$'\\053HEAD:main'", "$'\\u002bHEAD:main'", "$'\\x3amain'", "x$'\\x2b'"]) {
+			const command = `git push origin ${word}`;
+			if (word.startsWith("x")) assert.deepEqual(pushes(command), [undefined], command);
+			else assert.deepEqual(kinds(command), [COMMAND_KIND.DESTRUCTIVE], command);
+		}
+		assert.deepEqual(kinds("git push $'-\\x66' origin feat/x"), [COMMAND_KIND.DESTRUCTIVE]);
+		assert.ok(hardDenied("rm -rf $'\\x2f'"));
+	});
+
+	it("a plain push stays plain only for what bash passes", () => {
+		assert.deepEqual(pushes("git push origin $'feat\\x2fx'"), [{ remote: "origin", ref: "feat/x" }]);
+		assert.deepEqual(pushes("git push origin $'ma\\x69n'"), [undefined]);
+		// Unknown escapes keep their backslash; a NUL ends the quoted part.
+		assert.deepEqual(pushes("git push origin $'feat\\q'"), [undefined]);
+		assert.deepEqual(pushes("git push origin feat$'\\0:main'"), [{ remote: "origin", ref: "feat" }]);
+	});
+
+	it("a `\\u` NUL does not end the word: bash 3.2 (macOS /bin/bash) keeps `\\u0000` as text", () => {
+		assert.deepEqual(kinds("rm -rf $'/tmp/x\\u0000/../../../Users/me'"), [COMMAND_KIND.DESTRUCTIVE]);
+		assert.deepEqual(kinds("rm -rf $'/tmp/x\\U00000000/../../../Users/me'"), [COMMAND_KIND.DESTRUCTIVE]);
+		assert.deepEqual(pushes("git push origin feat$'\\u0000:main'"), [undefined]);
+	});
+
+	it("tokenize decodes simple, octal, hex, unicode, and control escapes", () => {
+		const word = (text: string) => tokenize(`echo ${text}`)[0].argv[1];
+		assert.equal(word("$'a\\tb\\n'"), "a\tb\n");
+		assert.equal(word("$'\\0101'"), "\b1");
+		assert.equal(word("$'\\x414'"), "A4");
+		assert.equal(word("$'\\xZ\\8\\q'"), "\\xZ\\8\\q");
+		assert.equal(word("$'\\cA\\e'"), "\x01\x1b");
+		assert.equal(word("$'\\u00e9\\U0001F600'"), "é😀");
+		assert.equal(word("$'it\\'s'"), "it's");
+		assert.equal(word("a$'b\\0c'd"), "abd");
+		assert.equal(word("$'a\\u0000b'"), "a\\u0000b");
+	});
+});
+
+describe("command substitution: what a backtick or a double-quoted `$(…)` runs is classified (#104)", () => {
+	const pushes = (command: string) => classifyCommand(command).filter((m) => m.reason === "git push").map((m) => m.push);
+
+	it("classifies the command in backticks like `$(…)`, catastrophic deletes included", () => {
+		assert.ok(hardDenied("echo `rm -rf ~`"));
+		assert.ok(hardDenied("echo $(rm -rf ~)"));
+		assert.deepEqual(kinds("`git push --force origin main`"), [COMMAND_KIND.DESTRUCTIVE]);
+		assert.deepEqual(kinds("x=`git reset --hard`"), [COMMAND_KIND.DESTRUCTIVE]);
+		assert.deepEqual(kinds("ls `npm publish`"), [COMMAND_KIND.PUBLISH]);
+		assert.deepEqual(kinds("echo `echo \\`rm -rf build\\``"), [COMMAND_KIND.DESTRUCTIVE]);
+	});
+
+	it("classifies substitutions inside double quotes, which bash still runs", () => {
+		assert.ok(hardDenied('echo "$(rm -rf ~)"'));
+		assert.ok(hardDenied('echo "`rm -rf ~`"'));
+		assert.ok(hardDenied('echo "a $(echo "$(rm -rf ~)") b"'));
+		assert.deepEqual(kinds('git commit -m "$(git push --force)"'), [COMMAND_KIND.DELIVERY, COMMAND_KIND.DESTRUCTIVE]);
+	});
+
+	it("a push in a substitution, or beside one, is never plain", () => {
+		assert.deepEqual(pushes("`git push origin feat/x`"), [undefined]);
+		assert.deepEqual(pushes('echo "$(git push origin feat/x)"'), [undefined]);
+		assert.deepEqual(pushes("git push origin feat/x && echo `date`"), [undefined]);
+		assert.deepEqual(pushes('git push origin feat/x && echo "$(date)"'), [undefined]);
+	});
+
+	it("a `#` inside a word is not a comment, and a quoted `$(…)` that may end later is read to the end (review of #104)", () => {
+		for (const command of [
+			"echo a\\ #`rm -rf ~`",
+			"echo $(true)#`rm -rf ~`",
+			"echo ${x:- #`rm -rf ~`}",
+			'echo "${x:- #$(rm -rf ~)}"',
+			'echo "$((rm -rf ~) )"',
+			'echo "$(true # )\nrm -rf ~\n)"',
+			'echo "$(case x in x) rm -rf ~;; esac)"',
+			"echo a\\\n#`rm -rf ~`",
+			// Arithmetic has no comments; bash runs the substitution first.
+			"echo $((#`rm -rf ~`))",
+			"(( #`rm -rf ~` ))",
+			"echo $[ 1 #`rm -rf ~` ]",
+			// `$((…); (…))` is two subshells, not arithmetic.
+			'echo "$((echo a); (rm -rf ~))"',
+			// A `)` in `$\'…\'`, `${…}`, or backticks does not close the substitution.
+			"echo \"$(echo $'\\')' ; rm -rf ~ )\"",
+			'echo "$(echo ${x:-)}; rm -rf ~)"',
+			'echo "$(echo `echo )`; rm -rf ~)"',
+			// A quoted `))` does not make it arithmetic: bash skips quoted text when it matches parentheses.
+			"echo \"$((echo '))'; rm -rf ~) )\"",
+			'echo "$((echo "))"; rm -rf ~) )"',
+			'echo "$((echo `echo ))`; rm -rf ~))"',
+		]) {
+			assert.ok(hardDenied(command), command);
+		}
+	});
+
+	it("a quoted `$((…))` that holds quotes may be a substitution: what it runs is classified", () => {
+		assert.deepEqual(kinds('x="$((echo "))"; git push --force) )"'), [COMMAND_KIND.DESTRUCTIVE]);
+		assert.deepEqual(kinds('echo "$(( (1+2) * 3 ))" "$((a > b))"'), []);
+	});
+
+	it("leaves single-quoted, escaped, and commented backticks alone", () => {
+		for (const command of ["echo '`rm -rf ~`'", "echo '$(rm -rf ~)'", "echo \\`rm -rf ~\\`", 'echo "\\`rm -rf ~\\`"', "ls # `rm -rf ~`", "echo `date` \"`whoami`\""]) {
+			assert.deepEqual(kinds(command), [], command);
+		}
+		// Backticks in a `# why:` comment are prose: the push stays plain.
+		assert.deepEqual(pushes("git push -u origin feat/x # why: `npm test` passes"), [{ remote: "origin", ref: "feat/x" }]);
+	});
+});
+
+describe("heredocs: only what bash reads as a heredoc body is data (#113)", () => {
+	it("a quoted, escaped, here-string, or arithmetic `<<` starts no heredoc", () => {
+		for (const command of [
+			"echo '<<X'\nrm -rf ~\nX",
+			'echo "<<X"\nrm -rf ~\nX',
+			"echo \\<<X\nrm -rf ~\nX",
+			"cat <<<X\nrm -rf ~\nX",
+			"echo $[1<<y]\nrm -rf ~\ny",
+			"echo $((1<<y))\nrm -rf ~\ny",
+		]) {
+			assert.ok(hardDenied(command), JSON.stringify(command));
+		}
+	});
+
+	it("a body starts after the line's unquoted newline and ends where bash ends it", () => {
+		for (const command of [
+			'cat <<X "\n" ; rm -rf ~\nX',
+			"cat <<-X\n\tX\nrm -rf ~\nX",
+			'cat <<"E"OF\nEOF\nrm -rf ~\nE',
+			// bash 3.2 (macOS /bin/bash) reads a `$(…)` to its `)` before its heredocs, so a `)` in the body ends it.
+			"x=$(cat <<'EOF'\nitem 1) ; rm -rf ~\nEOF\n)",
+			'x="$(cat <<EOF\nhi\nEOF)"; rm -rf ~\nEOF',
+			"x=$(cat <<'EOF'\n# (\nx) ; rm -rf ~\nEOF\n)",
+			// An unquoted delimiter's body joins a backslash-newline, so `E\` and the empty line after it end it.
+			"cat <<E\nE\\\n\nrm -rf ~\nE",
+			// A quote in an earlier body must not hide the comment whose `<<X` would blank the line after it.
+			"cat <<'EOF'\nit's\nEOF\n# \"'\" <<X\nrm -rf ~\nX",
+			// A `"` inside a quoted `$(…)` must not hide the comment either (review round 2).
+			`echo "$(echo '"')" # <<X\nrm -rf ~\nX`,
+			`echo "$(printf %s '"')" # <<X\nrm -rf ~\nX`,
+			// … nor end the quote early, so the lines after it are words of an open quote.
+			`echo "$(echo '"')"\nrm -rf ~`,
+			"echo \"`echo '\"'`\"\nrm -rf ~",
+			// A line continuation leaves the word as it was, so the `#` after it begins a comment (review round 3).
+			"echo a \\\n# <<X\nrm -rf ~\nX",
+			"true;\\\n# <<X\nrm -rf ~\nX",
+		]) {
+			assert.ok(hardDenied(command), JSON.stringify(command));
+		}
+	});
+
+	it("what an unquoted body expands runs", () => {
+		assert.ok(hardDenied("cat <<EOF\n$(rm -rf ~)\nEOF"));
+		assert.ok(hardDenied("cat <<EOF > f\nhello `rm -rf ~`\nEOF"));
+		assert.ok(hardDenied("cat <<EOF\n${x:-$(rm -rf ~)}\nEOF"));
+		assert.deepEqual(kinds("cat <<'EOF'\n$(rm -rf ~)\nEOF"), []);
+		assert.deepEqual(kinds("cat <<\\EOF\n`rm -rf ~`\nEOF"), []);
+		assert.deepEqual(kinds("cat <<EOF\n\\$(rm -rf ~) costs $((1 > 2)) in ${HOME}\nEOF"), []);
+	});
+
+	it("a `#` right after a substitution's `)` is part of the word, not a comment", () => {
+		assert.deepEqual(shellComments("echo $(echo a)#<<X"), []);
+		assert.deepEqual(shellComments('echo "$(echo a)"# why: x'), []);
+		assert.deepEqual(shellComments("(true)# why: x"), ["# why: x"]);
+	});
+
+	it("still treats real bodies as data", () => {
+		assert.deepEqual(kinds("cat <<-'EOF' > notes.md\n\trun git reset --hard\n\tEOF"), []);
+		assert.deepEqual(kinds("cat <<A <<'B'\ngit reset --hard\nA\nrm -rf ~\nB\nls"), []);
+		assert.deepEqual(kinds("cat <<END-OF.TXT\nrm -rf ~\nEND-OF.TXT"), []);
+		assert.deepEqual(kinds("git commit -F - <<'EOF'\nfix(guard): it's \"done\"; rm -rf ~\nEOF"), [COMMAND_KIND.DELIVERY]);
+		assert.deepEqual(kinds("git commit -m \"$(cat <<'EOF'\nfix(guard): drop rm -rf ~ (#113)\nEOF\n)\""), [COMMAND_KIND.DELIVERY]);
+		assert.deepEqual(kinds("x=$(cat <<'EOF'\na #)\nrm -rf ~\nEOF\n)"), []);
 	});
 });
