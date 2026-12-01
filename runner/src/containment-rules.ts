@@ -8,7 +8,7 @@
 //   - credential stores by name (`security`, `.git-credentials`, `.netrc`, `.config/gh`, `hosts.yml`, `credential-osxkeychain`);
 //   - a shell that reads its program from stdin (a heredoc, a pipe): opaque, so blocked.
 // The verifier (read-only) also may not write through a flag (`--output`, `--ext-diff`, `--textconv`) or run an interpreter with inline code.
-import { basename, blankHeredocs, SHELLS, tokenize, unwrap } from "../../lib/command-classifier.ts";
+import { basename, blankHeredocs, hiddenSubstitutions, SHELLS, tokenize, unwrap } from "../../lib/command-classifier.ts";
 
 const BLOCK = (what: string, why = "the runner contains the agent's credentials"): string => `Blocked by brigadev guard: ${what} (${why}). Use plain git for local work and commit on the branch; the runner pushes and opens the PR.`;
 
@@ -37,7 +37,10 @@ interface Seg {
 	argv: string[];
 }
 
-/** Every command of a string, with the scripts of `bash -c '…'` and `eval` expanded in place of their shell, and `$(…)` and backticks as commands of their own. */
+/**
+ * Every command of a string, with the scripts of `bash -c '…'` and `eval` expanded in place of their shell, and `$(…)` and backticks as commands of their own,
+ * double-quoted ones included (#117: `"$(git config alias.p push)"` is one word to `tokenize`).
+ */
 function segmentsOf(command: string, depth = 0): Seg[] {
 	const out: Seg[] = [];
 	for (const segment of tokenize(blankHeredocs(command.replaceAll("`", ";")), { redirections: true })) {
@@ -53,6 +56,7 @@ function segmentsOf(command: string, depth = 0): Seg[] {
 			if (script !== undefined) out.push(...segmentsOf(script, depth + 1));
 		}
 	}
+	if (depth < 4) for (const inner of hiddenSubstitutions(blankHeredocs(command))) out.push(...segmentsOf(inner, depth + 1));
 	return out;
 }
 

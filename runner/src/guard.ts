@@ -20,7 +20,7 @@ import { join, relative, resolve } from "node:path";
 import { defineExtension, hook, ToolTask } from "@earendil-works/pi-durable";
 import type { ToolHookCall } from "@earendil-works/pi-durable";
 import { extractWriteTargets } from "../../lib/bash-writes.ts";
-import { basename, blankHeredocs, classifyCommand, COMMAND_KIND, SHELLS, tokenize, unwrap } from "../../lib/command-classifier.ts";
+import { basename, blankHeredocs, classifyCommand, COMMAND_KIND, hiddenSubstitutions, SHELLS, tokenize, unwrap } from "../../lib/command-classifier.ts";
 import { checkRefusal, resolveCommand } from "../../lib/check.ts";
 import { onFeatureBranch, readBranchFacts, type BranchFacts } from "../../lib/commit-branch.ts";
 import { bashWritesEvidence, CHECK_TOOL, decideBashCommand, decideFileAccess, EVIDENCE_BLOCK, isProtectedPath, sensitiveWords, shellCallOf } from "../../lib/guard-rules.ts";
@@ -100,7 +100,10 @@ function ghGroup(args: string[]): string | undefined {
 	return undefined;
 }
 
-/** `git merge` and any `gh pr` / `gh release` command, also inside `bash -c '…'` and `eval`. The classifier has no rule for these. */
+/**
+ * `git merge` and any `gh pr` / `gh release` command, also inside `bash -c '…'`, `eval`, and a double-quoted `$(…)` or backtick (#117). The classifier
+ * has no rule for these.
+ */
 function textualDelivery(command: string, depth = 0): string | undefined {
 	for (const segment of tokenize(blankHeredocs(command))) {
 		const { argv } = unwrap(segment.argv);
@@ -119,6 +122,12 @@ function textualDelivery(command: string, depth = 0): string | undefined {
 			const flag = name === "eval" ? 0 : args.findIndex((arg) => /^-[a-z]*c[a-z]*$/.test(arg));
 			const script = name === "eval" ? args.join(" ") : flag >= 0 ? args[flag + 1] : undefined;
 			const nested = script === undefined ? undefined : textualDelivery(script, depth + 1);
+			if (nested) return nested;
+		}
+	}
+	if (depth < 4) {
+		for (const inner of hiddenSubstitutions(blankHeredocs(command))) {
+			const nested = textualDelivery(inner, depth + 1);
 			if (nested) return nested;
 		}
 	}
@@ -144,12 +153,18 @@ const COMMIT_COMPANIONS = new Set(["add", "commit", "status", "diff", "log", "sh
 export const COMMIT_ALONE_BLOCK =
 	"Blocked by brigadev runner: a commit runs in its own bash call (only `git add`, `git status`, `git diff`, and `git commit` may share it, with no output redirection). A write in the same call would land in the commit unseen and untested. Make the change, run `check`, then commit.";
 
-/** Every segment of a command, with the scripts of `bash -c '…'` and `eval` expanded in place of their shell segment. */
-function flatSegments(command: string, depth = 0): Array<{ argv: string[]; redirects: number } | { opaque: string }> {
-	const out: Array<{ argv: string[]; redirects: number } | { opaque: string }> = [];
+type FlatSegment = { argv: string[]; redirects: number; substitution?: boolean } | { opaque: string };
+
+/**
+ * Every segment of a command, with the scripts of `bash -c '…'` and `eval` expanded in place of their shell segment, and what a double-quoted
+ * `$(…)` or backtick runs (#117) marked `substitution`.
+ */
+function flatSegments(command: string, depth = 0): FlatSegment[] {
+	const out: FlatSegment[] = [];
 	for (const segment of tokenize(blankHeredocs(command), { redirections: true })) {
 		const { argv } = unwrap(segment.argv);
-		if (argv.length === 0) continue;
+		// Only empty words (the `)"` left when a substitution is read to the end of the text): nothing runs.
+		if (argv.length === 0 || (argv.every((word) => word === "") && segment.redirects.length === 0)) continue;
 		const name = basename(argv[0]);
 		if (SHELLS.has(name) || name === "eval") {
 			const args = argv.slice(1);
@@ -162,14 +177,22 @@ function flatSegments(command: string, depth = 0): Array<{ argv: string[]; redir
 		}
 		out.push({ argv, redirects: segment.redirects.length });
 	}
+	for (const inner of hiddenSubstitutions(blankHeredocs(command))) {
+		if (depth >= 4) out.push({ opaque: "a nested substitution" });
+		else for (const segment of flatSegments(inner, depth + 1)) out.push("opaque" in segment ? segment : { ...segment, substitution: true });
+	}
 	return out;
 }
+
+/** Commands that only print: a commit message built in a quoted `$(…)` (`"$(cat <<'EOF' …)"`) writes nothing when it has no redirection. */
+const PRINTERS = new Set(["cat", "echo", "printf"]);
 
 /** Why a bash call that commits must be split, or undefined (no commit, or only git companions without redirection). */
 export function commitAloneReason(command: string): string | undefined {
 	if (!classifyCommand(command).some((match) => match.commit)) return undefined;
-	const companion = (segment: ReturnType<typeof flatSegments>[number]): boolean => {
+	const companion = (segment: FlatSegment): boolean => {
 		if ("opaque" in segment || segment.redirects > 0) return false;
+		if (segment.substitution && PRINTERS.has(basename(segment.argv[0]))) return true;
 		// `cd` writes nothing; where it leads is the branch and gate rules' business (a commit elsewhere is refused there).
 		if (segment.argv[0] === "cd") return true;
 		if (basename(segment.argv[0]) !== "git") return false;
