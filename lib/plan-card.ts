@@ -15,20 +15,22 @@ const LOG_ITEM = /^- L\d+ \(\d{4}-\d{2}-\d{2}\):\s*(.*)$/;
 const REVIEW_SUMMARY = /^plan review sha256:[0-9a-f]{16}: (P0 \d+, P1 \d+, P2 \d+, P3 \d+)/;
 const REVIEW_FINDING = /^plan review sha256:[0-9a-f]{16} \S+ P[0-3] /;
 const APPROVAL = /^approved plan sha256:/;
-/** Terminal escape sequences: CSI, OSC (its body ends at BEL, ESC, or the line: an unterminated one never eats later lines), and two-byte ones. */
-const ESCAPES = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|[@-Z\\-_])/g;
-/** C0 and C1 controls but tab, and the bidi controls that reorder what a terminal shows (a command could read as another). */
-const CONTROLS = /[\u0000-\u0008\u000a-\u001f\u007f-\u009f؜‎‏‪-‮⁦-⁩]/g;
+/**
+ * Characters a terminal acts on or that change what it shows: C0 and C1 controls but tab and newline (ESC starts every escape
+ * sequence), bidi controls (reorder a command), zero-width and BOM (hide text), line and paragraph separators, and lone surrogates.
+ */
+const UNSAFE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]|[\ud800-\udfff]/gu;
 
 /**
- * Text from a plan, safe to print to the user's terminal (the plan is agent-written, R1-001): each line is cleaned on its own, so an
- * escape cut short removes at most the rest of its own line.
+ * Text from a plan, safe to print to the user's terminal (the plan is agent-written, R1-001). Nothing is deleted: each unsafe character
+ * becomes a visible marker (`\x1b`, `\u{202e}`), so the terminal receives no escape and the card never shows less than the plan says,
+ * such as a shorter command than the one the runner will run.
  */
 export function cleanText(text: string): string {
-	return text
-		.split("\n")
-		.map((line) => line.replace(ESCAPES, "").replace(CONTROLS, ""))
-		.join("\n");
+	return text.replace(UNSAFE, (ch) => {
+		const code = ch.codePointAt(0)!;
+		return code <= 0xff ? `\\x${code.toString(16).padStart(2, "0")}` : `\\u{${code.toString(16)}}`;
+	});
 }
 
 /** The first sentence of `text` (a period, `!`, or `?` followed by a space or the end), at most MAX_SENTENCE chars. */
