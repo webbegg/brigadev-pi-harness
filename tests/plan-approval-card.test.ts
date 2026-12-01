@@ -65,6 +65,20 @@ describe("planCard: what the user approves (one-gesture S3)", () => {
 		assert.match(card, /~\/x\/tasks\/login\.md/);
 	});
 
+	it("shows each ticket's done: command (the runner runs it) and an (allow) decision's whole command (R1-001)", () => {
+		const withAllow = PLAN.replace("- D1: Email only, no username.", "- D1: Email only, no username.\n- D2 (allow): `npm run db:reset -- --force. && echo ok` resets the test db. It is local.");
+		const text = planCard(withAllow, "p");
+		assert.match(text, /T1 acceptance: login tests · runs `! npm test`/);
+		assert.match(text, /T2 inline: login form \(after T1\) · runs `npm test`/);
+		assert.match(text, /D2 \(allow\): `npm run db:reset -- --force\. && echo ok` resets the test db\. It is local\./);
+	});
+
+	it("strips terminal control sequences from the plan's text (R1-001)", () => {
+		const text = planCard(PLAN.replace("login form", "login \u001b[2J\u001b[31mform\u0007"), "p");
+		assert.doesNotMatch(text, /[\u0000-\u0008\u000b-\u001f\u007f]/);
+		assert.match(text, /T2 inline: login form/);
+	});
+
 	it("offers Approve, Request changes, Not now", () => {
 		assert.deepEqual(CARD_CHOICES, ["Approve", "Request changes", "Not now"]);
 	});
@@ -191,6 +205,32 @@ describe("the approval card after the agent settles (one-gesture S3)", () => {
 		const shown = await s.settle();
 		assert.match(shown, /changed while/);
 		assert.equal(readFileSync(path, "utf8"), edited);
+	});
+
+	it("a clean review recorded again in this session for an unchanged version gets the card (R3-001)", async () => {
+		const path = put("login.md", reviewedTwice());
+		const s = await session({ choose: () => "Not now" });
+		const again = reviewedTwice();
+		writeFileSync(path, recordPlanReview(again, "2026-12-01", planFingerprint(again), []));
+		await s.settle();
+		assert.equal(s.asked.length, 1);
+	});
+
+	it("a card that fails (the dialog throws) is offered again at the next settle (R4-001)", async () => {
+		const path = put("login.md", PLAN);
+		let calls = 0;
+		const s = await session({
+			choose: () => {
+				calls += 1;
+				if (calls === 1) throw new Error("dialog closed");
+				return "Not now";
+			},
+		});
+		writeFileSync(path, reviewedTwice());
+		const first = await s.settle();
+		assert.match(first, /approval card failed: dialog closed/);
+		await s.settle();
+		assert.equal(calls, 2);
 	});
 
 	it("no card for a review recorded before the session, a blocking review, an approved plan, or without a UI", async () => {

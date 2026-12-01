@@ -79,6 +79,11 @@ describe("planSnapshot", () => {
 		const unapprovedDone = READY.replace(" — pending", " — done abc123");
 		assert.equal(planSnapshot("x.md", "/d/x.md", unapprovedDone, now - day, now).active, true, "recent and not approved");
 		assert.equal(planSnapshot("x.md", "/d/x.md", unapprovedDone, now - 15 * day, now).active, false, "old, finished, never approved: history");
+		// B1: a ticket line with no status tail, or one the parser does not know, is not an open ticket (S5 names pending, in_progress, blocked).
+		for (const tail of ["", " — completed", " — credential lock"]) {
+			const old = READY.replace(" — pending", tail);
+			assert.equal(planSnapshot("x.md", "/d/x.md", old, now - 30 * day, now).active, false, JSON.stringify(tail));
+		}
 	});
 
 	it("carries the approval card's text when the gate passes, and none when it fails (one-gesture S5)", () => {

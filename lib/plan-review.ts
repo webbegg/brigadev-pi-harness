@@ -103,6 +103,13 @@ export function reviewFindings(text: string): PlanFinding[] {
 	return found;
 }
 
+/** How many reviews the plan's `## Log` records (any version): a new one means a review was recorded since. */
+export function reviewCount(text: string): number {
+	const lines = text.replace(/\r\n/g, "\n").split("\n");
+	const log = sectionRange(lines, "Log");
+	return log ? lines.slice(log.start, log.end).filter((line) => SUMMARY_LINE.test(line)).length : 0;
+}
+
 /** How many of the plan's last recorded reviews, in a row, had open P0–P2 findings (a review with none ends the count). */
 export function blockingStreak(text: string): number {
 	const lines = text.replace(/\r\n/g, "\n").split("\n");
@@ -121,7 +128,7 @@ export function blockingStreak(text: string): number {
  * decision or after MAX_BLOCKING_REVIEWS blocking reviews in a row, and never approves: on a clean review Pi shows the user the card.
  */
 export function nextStepAfterReview(blocking: number, streak: number): string {
-	if (blocking === 0) return "no blocking findings: end your turn; Pi shows the user the approval card (or they run /brigadev:ready). Never approve it yourself";
+	if (blocking === 0) return "no blocking findings: end your turn; in an interactive session Pi shows the user the approval card, otherwise tell them to run /brigadev:ready. Never approve it yourself";
 	if (streak >= MAX_BLOCKING_REVIEWS)
 		return `open P0–P2 findings block ready, after ${streak} blocking reviews in a row: stop correcting alone and ask the user how to proceed, showing each open finding`;
 	return "open P0–P2 findings block ready: correct each one in the plan now, without asking the user, and log why per finding; a finding that needs a product decision becomes `- Dn (open): <question>` and is the only thing you ask. Then run the plan review again";

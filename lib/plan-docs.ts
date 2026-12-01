@@ -49,7 +49,8 @@ const OPEN_STATUSES = new Set(["pending", "in_progress", "blocked"]);
 
 /** Whether the Plans panel lists the plan by default (one-gesture S5). */
 export function isActivePlan(text: string, mtime: number, now: number = Date.now()): boolean {
-	if (parseTicketList(text.replace(/\r\n/g, "\n")).tickets.some((t) => t.status === undefined || OPEN_STATUSES.has(t.status))) return true;
+	// Only a known open status: an old line with no status tail, or one the parser does not know, is not open work.
+	if (parseTicketList(text.replace(/\r\n/g, "\n")).tickets.some((t) => t.status !== undefined && OPEN_STATUSES.has(t.status))) return true;
 	return approvalState(text) !== "current" && now - mtime <= ACTIVE_DAYS * 24 * 3600 * 1000;
 }
 

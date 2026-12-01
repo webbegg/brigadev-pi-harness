@@ -16,6 +16,7 @@ import { CARD_CHOICES, planCard } from "../lib/plan-card.ts";
 import { displayPath, listPlans, localDate } from "../lib/plan-docs.ts";
 import { readPlanText } from "../lib/plan-file.ts";
 import { approvalOf, approvalState, approvePlan, readyGate, reviewOf } from "../lib/plan-gate.ts";
+import { reviewCount } from "../lib/plan-review.ts";
 import { expandHome } from "../lib/paths.ts";
 import { repoDocsDir } from "../lib/repo-docs.ts";
 import { isChildSession } from "../lib/runtime.ts";
@@ -60,26 +61,30 @@ function approveAsShown(ctx: Pick<Ctx, "ui">, path: string, text: string, again:
 	);
 }
 
-/** Each plan's review fingerprint (or undefined) in `tasksDir`, so a review recorded later in the session can be told apart. */
-function reviewSnapshot(tasksDir: string): Map<string, string | undefined> {
-	const out = new Map<string, string | undefined>();
+/** How many reviews each plan in `tasksDir` records, so a review recorded later in the session (of any version, R3-001) can be told apart. */
+function reviewSnapshot(tasksDir: string): Map<string, number> {
+	const out = new Map<string, number>();
 	for (const plan of listPlans(tasksDir)) {
 		try {
 			const text = readPlanText(plan.path);
-			out.set(plan.path, text === undefined ? undefined : reviewOf(text)?.fingerprint);
+			out.set(plan.path, text === undefined ? 0 : reviewCount(text));
 		} catch {
-			out.set(plan.path, undefined);
+			out.set(plan.path, 0);
 		}
 	}
 	return out;
 }
 
+const stampOf = (plan: { mtime: number; size: number; ino: number }) => `${plan.mtime}:${plan.size}:${plan.ino}`;
+
 export default function (pi: ExtensionAPI) {
 	if (isChildSession()) return;
 
-	let atStart: Map<string, string | undefined> | undefined;
-	/** `path` + fingerprint of each version whose card was shown: once per version per session. */
+	let atStart: Map<string, number> | undefined;
+	/** `path` + fingerprint + review count of each card shown: once per version and review per session. */
 	const cardShown = new Set<string>();
+	/** Each plan's file stamp when a settle last judged it: an unchanged file is not read again (R4-001). */
+	const judged = new Map<string, string>();
 
 	pi.on("session_start", async (_event, ctx) => {
 		atStart = reviewSnapshot(join(repoDocsDir(ctx.cwd), "tasks"));
@@ -93,20 +98,30 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (!ctx.hasUI || (event as { aborted?: boolean } | undefined)?.aborted) return;
 		for (const plan of listPlans(tasksDir)) {
+			const stamp = stampOf(plan);
+			if (judged.get(plan.path) === stamp) continue;
+			judged.set(plan.path, stamp);
 			let text: string | undefined;
 			try {
 				text = readPlanText(plan.path);
 			} catch {
 				continue;
 			}
-			const review = text === undefined ? undefined : reviewOf(text);
-			if (text === undefined || !review || atStart.get(plan.path) === review.fingerprint) continue;
-			if (approvalState(text) === "current") continue;
+			if (text === undefined || !reviewOf(text)) continue;
+			const reviews = reviewCount(text);
+			if (reviews <= (atStart.get(plan.path) ?? 0) || approvalState(text) === "current") continue;
 			const gate = readyGate(text);
-			const key = `${plan.path}\n${gate.fingerprint}`;
+			const key = `${plan.path}\n${gate.fingerprint}\n${reviews}`;
 			if (!gate.ok || cardShown.has(key)) continue;
 			cardShown.add(key);
-			await showCard(ctx, plan.path, text);
+			try {
+				await showCard(ctx, plan.path, text);
+			} catch (error) {
+				// Offered again at the next settle: a failed dialog or write is not the user's answer.
+				cardShown.delete(key);
+				judged.delete(plan.path);
+				ctx.ui.notify(`brigadev: the approval card failed: ${(error as Error).message}. Nothing was approved; it is offered again next time, or run /brigadev:ready.`, "warning");
+			}
 			return;
 		}
 	});

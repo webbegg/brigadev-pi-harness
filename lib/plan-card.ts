@@ -15,6 +15,9 @@ const LOG_ITEM = /^- L\d+ \(\d{4}-\d{2}-\d{2}\):\s*(.*)$/;
 const REVIEW_SUMMARY = /^plan review sha256:[0-9a-f]{16}: (P0 \d+, P1 \d+, P2 \d+, P3 \d+)/;
 const REVIEW_FINDING = /^plan review sha256:[0-9a-f]{16} \S+ P[0-3] /;
 const APPROVAL = /^approved plan sha256:/;
+/** Terminal escape sequences and control characters other than tab and newline: the card is printed to the user's terminal (R1-001). */
+const ESCAPES = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|[@-Z\\-_])/g;
+const CONTROLS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 
 /** The first sentence of `text` (a period, `!`, or `?` followed by a space or the end), at most MAX_SENTENCE chars. */
 function firstSentence(text: string): string {
@@ -62,15 +65,19 @@ export function planCard(text: string, display: string): string {
 	out.push("", `Specs (${specs.length}):`, ...specs);
 
 	const decisions = planDecisions(text);
-	if (decisions.length) out.push("", `Decisions (${decisions.length}):`, ...decisions.map((d) => `  ${d.id}${d.qualifier ? ` (${d.qualifier})` : ""}: ${firstSentence(d.text)}`));
+	// An (allow) decision is policy for the unattended runner: shown whole, like the commands the tickets run.
+	if (decisions.length)
+		out.push("", `Decisions (${decisions.length}):`, ...decisions.map((d) => `  ${d.id}${d.qualifier ? ` (${d.qualifier})` : ""}: ${d.qualifier === "allow" ? d.text : firstSentence(d.text)}`));
 
 	const tickets = parseTicketList(lines.join("\n")).tickets;
-	out.push("", `Tickets (${tickets.length}):`, ...tickets.map((t) => `  ${t.id} ${t.title.trim()}${t.deps.length ? ` (after ${t.deps.join(", ")})` : ""}`));
+	const runs = (t: (typeof tickets)[number]) => (t.done && t.doneIsCommand ? ` · runs \`${t.done}\`` : t.done ? ` · done: ${t.done}` : "");
+	out.push("", `Tickets (${tickets.length}):`, ...tickets.map((t) => `  ${t.id} ${t.title.trim()}${t.deps.length ? ` (after ${t.deps.join(", ")})` : ""}${runs(t)}`));
 
 	const history = reviewHistory(lines);
 	if (history.length) out.push("", "Review history:", ...history);
 
 	const left = reviewFindings(text);
 	if (left.length) out.push("", `Findings left (${left.length}, not blocking):`, ...left.map((f) => `  ${f.id} ${f.severity} ${f.location}: ${firstSentence(f.problem)}`));
-	return out.join("\n");
+	out.push("", "Specs show their first sentence; the whole plan is the file above.");
+	return out.join("\n").replace(ESCAPES, "").replace(CONTROLS, "");
 }

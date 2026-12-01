@@ -638,7 +638,7 @@ line({ type: "agent_settled", aborted: false });
 			assert.notEqual(result.isError, true, text(result));
 			const after = fs.readFileSync(file, "utf8");
 			assert.equal(gate.reviewState(after), "clean");
-			assert.match(text(result), /Plan review recorded in .*Reviewed: sha256:[0-9a-f]{16} \(\d{4}-\d{2}-\d{2}\) P0 0, P1 0, P2 0, P3 0\. no blocking findings: end your turn; Pi shows the user the approval card/);
+			assert.match(text(result), /Plan review recorded in .*Reviewed: sha256:[0-9a-f]{16} \(\d{4}-\d{2}-\d{2}\) P0 0, P1 0, P2 0, P3 0\. no blocking findings: end your turn; in an interactive session Pi shows the user the approval card/);
 			const task = fs.readFileSync(`${file}.task`, "utf8");
 			assert.doesNotMatch(task, /probably correct/, "the parent's words never reach the reviewer");
 			assert.match(task, new RegExp(gate.planFingerprint(PLAN())));
