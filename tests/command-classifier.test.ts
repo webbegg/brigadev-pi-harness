@@ -846,6 +846,12 @@ describe("heredocs: only what bash reads as a heredoc body is data (#113)", () =
 			"cat <<E\nE\\\n\nrm -rf ~\nE",
 			// A quote in an earlier body must not hide the comment whose `<<X` would blank the line after it.
 			"cat <<'EOF'\nit's\nEOF\n# \"'\" <<X\nrm -rf ~\nX",
+			// A `"` inside a quoted `$(…)` must not hide the comment either (review round 2).
+			`echo "$(echo '"')" # <<X\nrm -rf ~\nX`,
+			`echo "$(printf %s '"')" # <<X\nrm -rf ~\nX`,
+			// … nor end the quote early, so the lines after it are words of an open quote.
+			`echo "$(echo '"')"\nrm -rf ~`,
+			"echo \"`echo '\"'`\"\nrm -rf ~",
 		]) {
 			assert.ok(hardDenied(command), JSON.stringify(command));
 		}

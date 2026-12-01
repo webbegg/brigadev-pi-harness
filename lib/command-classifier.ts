@@ -109,33 +109,19 @@ export function shellComments(command: string): string[] {
 	return scanComments(command).comments;
 }
 
+/**
+ * The heredoc scanner finds the comments: it follows quotes, `"$(…)"` nesting, and heredoc bodies as bash does, so a quote
+ * in a body (`it's`) or in a quoted substitution (`"$(echo '"')"`) hides no comment after it.
+ */
 function scanComments(command: string): { blanked: string; comments: string[] } {
-	// Heredoc bodies are skipped, read as bash reads them with comments, so a quote in one (`it's`) hides no comment after it.
-	const text = heredocScan(command, true);
-	const comments: string[] = [];
+	const ranges = heredocScan(command, true).comments;
 	let out = "";
-	let inWord = false;
-	for (let i = 0; i < command.length; i++) {
-		const ch = text[i];
-		const end = opaqueEnd(text, i);
-		if (end !== -1) {
-			out += command.slice(i, end);
-			inWord = true;
-			i = end - 1;
-			continue;
-		}
-		if (ch === "#" && !inWord) {
-			const end = text.indexOf("\n", i);
-			const stop = end === -1 ? command.length : end;
-			comments.push(command.slice(i, stop));
-			out += " ".repeat(stop - i);
-			i = stop - 1;
-			continue;
-		}
-		inWord = !WORD_END.has(ch);
-		out += command[i];
+	let copied = 0;
+	for (const [start, stop] of ranges) {
+		out += command.slice(copied, start) + " ".repeat(stop - start);
+		copied = stop;
 	}
-	return { blanked: out, comments };
+	return { blanked: out + command.slice(copied), comments: ranges.map(([start, stop]) => command.slice(start, stop)) };
 }
 
 /**
@@ -152,11 +138,17 @@ function scanComments(command: string): { blanked: string; comments: string[] } 
  * - An unquoted delimiter keeps the body's `$(…)` and backticks, which bash expands, so what they run is classified.
  */
 export function blankHeredocs(command: string): string {
-	return heredocScan(command, false);
+	return heredocScan(command, false).text;
 }
 
-/** `comments`: a `#` that begins a word starts a comment to the end of its line, whose quotes and `<<` are text. */
-function heredocScan(command: string, comments: boolean): string {
+/**
+ * `comments`: a `#` that begins a word starts a comment to the end of its line, whose quotes and `<<` are text; each one's
+ * `[start, end)` is returned.
+ */
+function heredocScan(command: string, comments: boolean): { text: string; comments: Array<[number, number]> } {
+	const found: Array<[number, number]> = [];
+	// The last character read ends a word piece (a quote, an escape, a letter), so a `#` here is inside a word.
+	let inWord = false;
 	// Open `(`: a plain group, a `$(`, or a `$(` inside double quotes (closing it goes back into the quotes).
 	const frames: Array<"paren" | "sub" | "dqsub"> = [];
 	let pending: Array<{ word?: HeredocWord; strip: boolean; level: number }> = [];
@@ -165,28 +157,36 @@ function heredocScan(command: string, comments: boolean): string {
 	let dquote = false;
 	for (let i = 0; i < command.length; i++) {
 		const ch = command[i];
+		const wordStart = !inWord;
+		inWord = !WORD_END.has(ch);
 		if (ch === "\\") {
 			i++;
 			continue;
 		}
 		if (dquote) {
+			inWord = true;
 			if (ch === '"') dquote = false;
 			else if (ch === "`" || (ch === "$" && command[i + 1] === "{")) i = opaqueEnd(command, i) - 1;
 			else if (ch === "$" && command[i + 1] === "(") {
 				frames.push("dqsub");
 				dquote = false;
+				inWord = false;
 				i++;
 			}
 			continue;
 		}
-		if (comments && ch === "#" && (i === 0 || WORD_END.has(command[i - 1]))) {
+		if (comments && ch === "#" && wordStart) {
 			const eol = command.indexOf("\n", i);
-			i = (eol === -1 ? command.length : eol) - 1;
+			const stop = eol === -1 ? command.length : eol;
+			found.push([i, stop]);
+			inWord = false;
+			i = stop - 1;
 		} else if (ch === '"') dquote = true;
 		else if (ch === "'" || ch === "`" || (ch === "$" && (command[i + 1] === "'" || command[i + 1] === "{"))) i = opaqueEnd(command, i) - 1;
 		else if (ch === "$" && command[i + 1] === "[") i = bracketEnd(command, i + 2) - 1;
 		else if (ch === "$" && command[i + 1] === "(") {
 			frames.push("sub");
+			inWord = false;
 			i++;
 		} else if (ch === "(") frames.push("paren");
 		else if (ch === ")") {
@@ -203,6 +203,7 @@ function heredocScan(command: string, comments: boolean): string {
 			while (command[from] === " " || command[from] === "\t") from++;
 			const word = heredocWord(command, from);
 			pending.push({ word, strip, level: frames.length });
+			inWord = word !== undefined;
 			i = (word?.end ?? i + 2) - 1;
 		} else if (ch === "\n" && pending.some((heredoc) => heredoc.level === frames.length)) {
 			const here = pending.filter((heredoc) => heredoc.level === frames.length);
@@ -223,7 +224,7 @@ function heredocScan(command: string, comments: boolean): string {
 			}
 		}
 	}
-	return out + command.slice(copied);
+	return { text: out + command.slice(copied), comments: found };
 }
 
 interface HeredocWord {
@@ -631,7 +632,14 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 		if (quote) {
 			if (ch === quote) quote = null;
 			else if (ch === "\\" && quote === '"' && i + 1 < command.length) current += command[++i];
-			else current += ch;
+			else if (quote === '"' && (ch === "`" || (ch === "$" && command[i + 1] === "("))) {
+				// A `$(…)` or a backtick nests its own quotes: a `"` in it (`"$(echo '"')"`) does not close this one.
+				// `hiddenSubstitutions` classifies what it runs. Unclosed: to the end.
+				const end = ch === "`" ? opaqueEnd(command, i) : substitutionEnd(command, i + 2);
+				const stop = end === -1 ? command.length : end;
+				current += command.slice(i, stop);
+				i = stop - 1;
+			} else current += ch;
 			continue;
 		}
 		if (ch === "'" || ch === '"') {
