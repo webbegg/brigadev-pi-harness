@@ -832,6 +832,41 @@ describe("guard: yes, and don't ask again this session", () => {
 		await granted("back to the first setup");
 	});
 
+	it("a push over ssh is granted only when the ssh config runs no program for its host (#96)", async () => {
+		const { cwd } = repo(["README.md"]);
+		git(cwd, "remote", "add", "origin", "git@example.invalid:o/r.git");
+		const home = join(dir, `home${counter}`);
+		mkdirSync(join(home, ".ssh"), { recursive: true });
+		const config = join(home, ".ssh", "config");
+		const savedHome = process.env.HOME;
+		process.env.HOME = home;
+		try {
+			writeFileSync(config, "Host other.invalid\n  ProxyCommand ./x\n");
+			const s = await session(cwd, { answer: "session" });
+			await s.bash("git push");
+			assert.deepEqual(s.dialogs.at(-1)!.options, OFFER, "a ProxyCommand for another host");
+			assert.equal(await s.bash("git push"), undefined);
+			const noGrant = async (what: string) => {
+				const before = s.dialogs.length;
+				await s.bash("git push");
+				assert.equal(s.dialogs.length, before + 1, what);
+				assert.deepEqual(s.dialogs.at(-1)!.options, ASK, what);
+			};
+			for (const text of ["Host example.invalid\n  ProxyCommand nc %h %p\n", "Host *\n  LocalCommand ./x\n  PermitLocalCommand yes\n", "Match exec \"./x\"\n", "Include extra\n"]) {
+				writeFileSync(config, text);
+				writeFileSync(join(home, ".ssh", "extra"), "ProxyJump bastion\n");
+				await noGrant(text);
+			}
+			writeFileSync(config, "");
+			git(cwd, "config", "core.sshCommand", "ssh -F ./other");
+			await noGrant("core.sshCommand may read another config");
+			git(cwd, "config", "--unset", "core.sshCommand");
+			assert.equal(await s.bash("git push"), undefined, "back to a config that runs nothing");
+		} finally {
+			process.env.HOME = savedHome;
+		}
+	});
+
 	it("a push grant is not offered when the push may reach a place nobody granted: submodules, or a remote on this machine", async () => {
 		const { cwd } = repo(["README.md"]);
 		git(cwd, "remote", "add", "origin", "https://example.invalid/r.git");

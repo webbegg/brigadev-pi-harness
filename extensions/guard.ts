@@ -27,6 +27,7 @@ import { decideCommand, isPermissionMode, isSensitivePath, MODE_PROMPT, PERMISSI
 import { canonicalPath, expandHome, isInside } from "../lib/paths.ts";
 import { decidePrGate, opensPrCreate, PR_FACTS_ERROR_REASON, prCreateDirectory, prGateBlockMessage, prGateDialogText, riskMapFor, UNRESOLVED_DIRECTORY_REASON, type PrGateDecision } from "../lib/pr-gate.ts";
 import { brigadevHome, repoDocsDir } from "../lib/repo-docs.ts";
+import { nodeSshConfigFs, sshHost, sshProgramReason } from "../lib/ssh-config.ts";
 import { redact } from "../lib/redact.ts";
 import { branchRisk, type RiskCategory } from "../lib/risk-map.ts";
 import { agentDir, CHILD_ENV, childAllowedSurfaces, isChildSession, PACKAGE_ROOT, readSettings, writeSettings } from "../lib/runtime.ts";
@@ -169,6 +170,15 @@ export default function (pi: ExtensionAPI) {
 			// A remote on this machine (a path, `file://`) runs its own hooks and config during the push, which `pushCode` does not read; a
 			// `<helper>::<address>` URL (`ext::`, `hg::`) runs a transport program.
 			if (remoteUrls.some((url) => /^file:/i.test(url) || /^[A-Za-z0-9+.-]+::/.test(url) || !(/^[a-z][a-z0-9+.-]*:\/\//i.test(url) || /^[^/:]+:/.test(url)))) return undefined;
+			// Over ssh, the client config may run a program on the push (`ProxyCommand`, `Match exec`; #96); `pushCode` does not read it. An
+			// ssh command of git's own (`GIT_SSH*`, `core.sshCommand`) may read another config, or none.
+			for (const url of remoteUrls) {
+				const host = sshHost(url);
+				if (host === null) continue;
+				if (host === undefined || process.env.GIT_SSH || process.env.GIT_SSH_COMMAND) return undefined;
+				if ((await setting("--get", "core.sshCommand")) !== "") return undefined;
+				if (sshProgramReason(host, nodeSshConfigFs(homedir())) !== undefined) return undefined;
+			}
 			const code = await pushCode(cwd, remote);
 			if (code === undefined) return undefined;
 			urls.push(...remoteUrls.map((url) => `${url}\0${code}`));

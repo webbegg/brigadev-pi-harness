@@ -31,10 +31,9 @@ Some questions offer a third answer, "Yes, and don't ask again this session" (`s
 
 A push grant asks again when the code the push runs changes: the `pre-push` and `reference-transaction` hook files, hooks in the config (`hook.*`), and git settings that run a program or change how git reaches the remote. It is not offered for pushes that recurse into submodules, go to a remote on this machine, or use a `<helper>::` URL.
 
-What a push grant does not cover:
+What a push grant does not cover: **what the hooks call.** The hook files are fingerprinted, not the scripts they run. A `pre-push` hook that runs `npm test` or a husky script runs whatever that script is now.
 
-- **What the hooks call.** The hook files are fingerprinted, not the scripts they run. A `pre-push` hook that runs `npm test` or a husky script runs whatever that script is now.
-- **`~/.ssh/config`.** A `ProxyCommand` or `Match exec` for the remote's host runs a local program on a granted push. Only git's own settings (`core.sshCommand`, …) end the grant.
+A push over ssh gets no grant, and asks every time, when the ssh config may run a local program for the remote's host: a `ProxyCommand`, `LocalCommand`, `KnownHostsCommand`, `ProxyJump`, `PKCS11Provider`, or `SecurityKeyProvider` in a block for that host (or under a `Match`), any `Match exec`, or `CanonicalizeHostname`. The guard reads `~/.ssh/config`, `/etc/ssh/ssh_config`, and the files they `Include`, without running ssh; what it cannot read for sure counts. The same goes for an ssh command of git's own (`core.sshCommand`, `GIT_SSH`, `GIT_SSH_COMMAND`), which may read another config.
 
 A `# why:` may sit on its own line or after the push (`git push -u origin feat/x # why: share it`). The guard reads a command twice, with its comments as words and without them, and grants only when both readings agree. A trailing comment that holds `;`, `&`, `|`, `(`, or `)` may make the first reading see another command, and then that push asks every time; put such a why on its own line.
 
