@@ -154,11 +154,14 @@ const COMMIT_COMPANIONS = new Set(["add", "commit", "status", "diff", "log", "sh
 export const COMMIT_ALONE_BLOCK =
 	"Blocked by brigadev runner: a commit runs in its own bash call (only `git add`, `git status`, `git diff`, and `git commit` may share it, with no output redirection). A write in the same call would land in the commit unseen and untested. Make the change, run `check`, then commit.";
 
-/** `redirects`: how many; `sinksOnly`: each one only duplicates a descriptor or writes to /dev/null, stdout, or stderr. */
-type FlatSegment = { argv: string[]; redirects: number; sinksOnly: boolean; substitution?: boolean } | { opaque: string };
+/**
+ * `redirects`: how many; `sinksOnly`: each one only duplicates a descriptor or writes to /dev/null, stdout, or stderr; `bare`: no assignment or wrapper
+ * before the command (`PATH=. cat` runs any program).
+ */
+type FlatSegment = { argv: string[]; redirects: number; sinksOnly: boolean; bare: boolean; substitution?: boolean } | { opaque: string };
 
 const sink = (redirect: { op: string; target: string }): boolean =>
-	(redirect.op === ">&" && /^(\d+-?|-)$/.test(redirect.target)) || /^\/dev\/(null|stdout|stderr)$/.test(redirect.target);
+	(redirect.op === ">&" && /^(\d+-?|-)$/.test(redirect.target)) || /^\/dev\/(null|stdout|stderr|fd\/[12])$/.test(redirect.target);
 
 /**
  * Every segment of a command, with the scripts of `bash -c '…'` and `eval` expanded in place of their shell segment, and what a double-quoted
@@ -168,8 +171,14 @@ function flatSegments(command: string, depth = 0): FlatSegment[] {
 	const out: FlatSegment[] = [];
 	for (const segment of tokenize(blankHeredocs(command), { redirections: true })) {
 		const { argv } = unwrap(segment.argv);
-		// Only empty words (the `)"` left when a substitution is read to the end of the text): nothing runs.
-		if (argv.length === 0 || (argv.every((word) => word === "") && segment.redirects.length === 0)) continue;
+		const redirects = segment.redirects.length;
+		// No words, or only empty ones (the `)"` left when a substitution is read to the end of the text), and no redirect: nothing runs.
+		if (argv.every((word) => word === "") && redirects === 0) continue;
+		// A bare redirect (`>a.ts`) truncates or creates its file.
+		if (argv.length === 0) {
+			out.push({ argv: [""], redirects, sinksOnly: segment.redirects.every(sink), bare: true });
+			continue;
+		}
 		const name = basename(argv[0]);
 		if (SHELLS.has(name) || name === "eval") {
 			const args = argv.slice(1);
@@ -180,7 +189,7 @@ function flatSegments(command: string, depth = 0): FlatSegment[] {
 			if (segment.redirects.length > 0) out.push({ opaque: `${name} redirect` });
 			continue;
 		}
-		out.push({ argv, redirects: segment.redirects.length, sinksOnly: segment.redirects.every(sink) });
+		out.push({ argv, redirects, sinksOnly: segment.redirects.every(sink), bare: segment.argv[0] === argv[0] });
 	}
 	for (const inner of hiddenSubstitutions(blankHeredocs(command))) {
 		if (depth >= 4) out.push({ opaque: "a nested substitution" });
@@ -200,7 +209,7 @@ export function commitAloneReason(command: string): string | undefined {
 	if (!classifyCommand(command).some((match) => match.commit)) return undefined;
 	const companion = (segment: FlatSegment): boolean => {
 		if ("opaque" in segment) return false;
-		if (segment.substitution && PRINTERS.has(segment.argv[0]) && segment.sinksOnly) return true;
+		if (segment.substitution && segment.bare && PRINTERS.has(segment.argv[0]) && segment.sinksOnly) return true;
 		if (segment.redirects > 0) return false;
 		// `cd` writes nothing; where it leads is the branch and gate rules' business (a commit elsewhere is refused there).
 		if (segment.argv[0] === "cd") return true;

@@ -114,7 +114,11 @@ const CASES: Case[] = [
 	{ name: "git add && git commit stays allowed", call: () => bash("git add -A && git commit -m x"), expect: "allow", mode: "yolo" },
 	{ name: "a write in a commit's quoted $(…) (#117)", call: () => bash('git commit -m "$(echo x >> a.ts)"'), expect: COMMIT_ALONE, mode: "yolo" },
 	{ name: "a program named cat in a commit's quoted $(…) (#117)", call: () => bash('git commit -m "$(./cat)"'), expect: COMMIT_ALONE, mode: "yolo" },
-	{ name: "a printer to /dev/null or stderr in a commit's quoted $(…) is allowed", call: () => bash('git commit -m "$(echo x 2>/dev/null; echo y >&2)"'), expect: "allow", mode: "yolo" },
+	{ name: "a printer to /dev/null or stderr in a commit's quoted $(…) is allowed", call: () => bash('git commit -m "$(echo x 2>/dev/null; echo y >&2; echo z >/dev/fd/2)"'), expect: "allow", mode: "yolo" },
+	{ name: "a printer behind an assignment in a commit's quoted $(…)", call: () => bash('git commit -am "$(PATH=. cat m)"'), expect: COMMIT_ALONE, mode: "yolo" },
+	{ name: "a printer behind env in a commit's quoted $(…)", call: () => bash('git commit -am "$(env PATH=/tmp/x cat m)"'), expect: COMMIT_ALONE, mode: "yolo" },
+	{ name: "a bare redirect before a commit", call: () => bash(">a.ts; git commit -am m"), expect: COMMIT_ALONE, mode: "yolo" },
+	{ name: "a bare redirect in a commit's quoted $(…)", call: () => bash('git commit -am "$(echo a; 2>a.ts)"'), expect: COMMIT_ALONE, mode: "yolo" },
 	{ name: "sed -i in a commit's quoted $(…) (#117)", call: () => bash(`git commit -m "$(sed -i '' s/a/b/ a.ts; echo x)"`), expect: COMMIT_ALONE, mode: "yolo" },
 	{
 		name: "a commit message from a quoted cat heredoc stays allowed",
