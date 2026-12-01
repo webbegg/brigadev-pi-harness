@@ -110,12 +110,14 @@ export function shellComments(command: string): string[] {
 }
 
 function scanComments(command: string): { blanked: string; comments: string[] } {
+	// Heredoc bodies are skipped, read as bash reads them with comments, so a quote in one (`it's`) hides no comment after it.
+	const text = heredocScan(command, true);
 	const comments: string[] = [];
 	let out = "";
 	let inWord = false;
 	for (let i = 0; i < command.length; i++) {
-		const ch = command[i];
-		const end = opaqueEnd(command, i);
+		const ch = text[i];
+		const end = opaqueEnd(text, i);
 		if (end !== -1) {
 			out += command.slice(i, end);
 			inWord = true;
@@ -123,7 +125,7 @@ function scanComments(command: string): { blanked: string; comments: string[] } 
 			continue;
 		}
 		if (ch === "#" && !inWord) {
-			const end = command.indexOf("\n", i);
+			const end = text.indexOf("\n", i);
 			const stop = end === -1 ? command.length : end;
 			comments.push(command.slice(i, stop));
 			out += " ".repeat(stop - i);
@@ -131,7 +133,7 @@ function scanComments(command: string): { blanked: string; comments: string[] } 
 			continue;
 		}
 		inWord = !WORD_END.has(ch);
-		out += ch;
+		out += command[i];
 	}
 	return { blanked: out, comments };
 }
@@ -142,6 +144,7 @@ function scanComments(command: string): { blanked: string; comments: string[] } 
  * - A `<<` counts only as an operator: not quoted, escaped, in `${…}`, a backtick, a here-string (`<<<`), or arithmetic
  *   (`$((…))`, `((…))`, `$[…]`). A `#` is never taken for a comment here; `classifyCommand`'s comment-blanked reading
  *   covers a `<<` in a comment.
+ * - An unquoted delimiter's body joins a backslash-newline, so one that holds a line ending in `\` is kept.
  * - The body starts after the line's unquoted newline at the same nesting, and ends at the first line that is its delimiter
  *   (leading tabs dropped for `<<-`). No such line, or a delimiter word holding an expansion: nothing is blanked.
  * - In a `$(…)`, bash 3.2 (macOS /bin/bash) finds the `)` before it reads heredocs, so a body it would not read as balanced
@@ -149,6 +152,11 @@ function scanComments(command: string): { blanked: string; comments: string[] } 
  * - An unquoted delimiter keeps the body's `$(…)` and backticks, which bash expands, so what they run is classified.
  */
 export function blankHeredocs(command: string): string {
+	return heredocScan(command, false);
+}
+
+/** `comments`: a `#` that begins a word starts a comment to the end of its line, whose quotes and `<<` are text. */
+function heredocScan(command: string, comments: boolean): string {
 	// Open `(`: a plain group, a `$(`, or a `$(` inside double quotes (closing it goes back into the quotes).
 	const frames: Array<"paren" | "sub" | "dqsub"> = [];
 	let pending: Array<{ word?: HeredocWord; strip: boolean; level: number }> = [];
@@ -171,7 +179,10 @@ export function blankHeredocs(command: string): string {
 			}
 			continue;
 		}
-		if (ch === '"') dquote = true;
+		if (comments && ch === "#" && (i === 0 || WORD_END.has(command[i - 1]))) {
+			const eol = command.indexOf("\n", i);
+			i = (eol === -1 ? command.length : eol) - 1;
+		} else if (ch === '"') dquote = true;
 		else if (ch === "'" || ch === "`" || (ch === "$" && (command[i + 1] === "'" || command[i + 1] === "{"))) i = opaqueEnd(command, i) - 1;
 		else if (ch === "$" && command[i + 1] === "[") i = bracketEnd(command, i + 2) - 1;
 		else if (ch === "$" && command[i + 1] === "(") {
@@ -200,7 +211,7 @@ export function blankHeredocs(command: string): string {
 			let start = i + 1;
 			// Bodies follow one another in operator order; one that cannot be read ends the blanking for the line.
 			for (const { word, strip } of here) {
-				const line = word && heredocEnd(command, start, word.delim, strip);
+				const line = word && heredocEnd(command, start, word, strip);
 				if (line === undefined || line === -1) break;
 				const body = command.slice(start, line);
 				if (inSubstitution && !balancedForSubstitution(body)) break;
@@ -259,13 +270,16 @@ function heredocWord(text: string, from: number): HeredocWord | undefined {
 	return delim && !delim.includes("\n") ? { delim, quoted, end: j } : undefined;
 }
 
-/** Index of the first line at or after `from` that is `delim` (leading tabs dropped with `strip`), or -1. */
-function heredocEnd(text: string, from: number, delim: string, strip: boolean): number {
+/**
+ * Index of the first line at or after `from` that is the delimiter (leading tabs dropped with `strip`), or -1. Also -1 when an
+ * unquoted delimiter's body has a line ending in `\`: bash joins it with the next one, so the body may end elsewhere.
+ */
+function heredocEnd(text: string, from: number, word: HeredocWord, strip: boolean): number {
 	for (let start = from; start <= text.length; ) {
 		const eol = text.indexOf("\n", start);
 		const line = text.slice(start, eol === -1 ? text.length : eol);
-		if ((strip ? line.replace(/^\t+/, "") : line) === delim) return start;
-		if (eol === -1) return -1;
+		if ((strip ? line.replace(/^\t+/, "") : line) === word.delim) return start;
+		if (eol === -1 || (!word.quoted && line.endsWith("\\"))) return -1;
 		start = eol + 1;
 	}
 	return -1;

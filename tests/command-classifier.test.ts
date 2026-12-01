@@ -842,6 +842,10 @@ describe("heredocs: only what bash reads as a heredoc body is data (#113)", () =
 			"x=$(cat <<'EOF'\nitem 1) ; rm -rf ~\nEOF\n)",
 			'x="$(cat <<EOF\nhi\nEOF)"; rm -rf ~\nEOF',
 			"x=$(cat <<'EOF'\n# (\nx) ; rm -rf ~\nEOF\n)",
+			// An unquoted delimiter's body joins a backslash-newline, so `E\` and the empty line after it end it.
+			"cat <<E\nE\\\n\nrm -rf ~\nE",
+			// A quote in an earlier body must not hide the comment whose `<<X` would blank the line after it.
+			"cat <<'EOF'\nit's\nEOF\n# \"'\" <<X\nrm -rf ~\nX",
 		]) {
 			assert.ok(hardDenied(command), JSON.stringify(command));
 		}
