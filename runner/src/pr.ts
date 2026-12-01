@@ -306,13 +306,18 @@ const fixedWhat = (origin: Origin): string => (origin === "ci" ? "CI" : origin =
 
 /** The r-th conversation (1-based) this task created with `role`, in creation order; undefined when there are fewer. */
 async function ownedWithRole(tx: Tx, taskId: string, role: string, round: number): Promise<string | undefined> {
-	const owned = (await tx.scanConversations({ ownerTaskId: taskId as never }, 100)).items;
 	let seen = 0;
-	for (const conversation of owned) {
-		if ((await tx.doc(RoleDoc, conversation.id as never)).role !== role) continue;
-		seen += 1;
-		if (seen === round) return conversation.id;
-	}
+	let cursor: Parameters<Tx["scanConversations"]>[2];
+	// Every page: a loop with many stops and resumes owns many conversations, and a missed one would be created twice.
+	do {
+		const page = await tx.scanConversations({ ownerTaskId: taskId as never }, 100, cursor);
+		for (const conversation of page.items) {
+			if ((await tx.doc(RoleDoc, conversation.id)).role !== role) continue;
+			seen += 1;
+			if (seen === round) return conversation.id;
+		}
+		cursor = page.next;
+	} while (cursor !== undefined);
 	return undefined;
 }
 
@@ -568,14 +573,15 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 	 */
 	const revise = async (runtime: Rt, context: Context, cwd: string, state: PrCarry, info: FixInfo & { origin: "verify" | "review" }, what: string) => {
 		const used = state.revisions ?? 0;
-		const ledger = state.ledger!;
+		const ledger = state.ledger ?? newLedger("T2", lensesFor(undefined), maxRounds);
 		if (used >= maxRounds) {
 			const stopped = carryOf(state, { ledger: { ...ledger, open: appendLines([], ...(info.blockers ?? [])) } });
 			saveLedger(cwd, stopped);
 			const first = (info.blockers ?? [what])[0];
 			return stop(runtime, context, stopped, `${what} remain after ${used} of ${maxRounds} revise round${maxRounds === 1 ? "" : "s"}: ${trimmed(first)}`, at(info.origin, stopped));
 		}
-		const next = carryOf(state, { revisions: used + 1, ledger: { ...ledger, open: [], rounds: used + 1 } });
+		// The ledger counts every round; `revisions` only those since the last resume.
+		const next = carryOf(state, { revisions: used + 1, ledger: { ...ledger, open: [], rounds: ledger.rounds + 1 } });
 		saveLedger(cwd, next);
 		await toFix(runtime, context, next, info);
 	};
@@ -645,6 +651,16 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 		return { tier: risk && !risk.baseUnknown ? risk.tier : "T2", risk };
 	};
 
+	/** The carried ledger; a loop from before plan-first S9 (a checkpoint without one) gets one for the branch as it is now. */
+	const ledgerFor = async (live: Await, cwd: string, state: PrCarry): Promise<Ledger> => {
+		if (state.ledger) return state.ledger;
+		const { tier, risk } = await riskOf(live, cwd);
+		return newLedger(tier, lensesFor(risk), maxRounds);
+	};
+
+	/** `<base short>..<HEAD short>`: what a verify or review result covers (the worktree did not move during the read-only run). */
+	const candidateOf = async (live: Await, cwd: string, state: PrCarry): Promise<string> => `${state.base ? `${short(state.base)}..` : ""}${short((await live(gitOut(deps, cwd, "rev-parse", "HEAD"))) ?? "")}`;
+
 	return defineTask<PrInput, PrState, PrResult>({
 		name: PR_TASK,
 		version: 1,
@@ -705,9 +721,7 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 					const why = settled && "value" in settled && settled.value.status === "unanswered" ? settled.value.reason : "it did not call the verdict tool";
 					return stop(runtime, context, state, `the verify run ended without a verdict (${why})`, at("verify", state));
 				}
-				const head = (await live(gitOut(deps, cwd, "rev-parse", "HEAD"))) ?? "";
-				const base = state.base ? `${short(state.base)}..` : "";
-				const ledger: Ledger = { ...(state.ledger ?? newLedger("T2", lensesFor(undefined), maxRounds)), candidate: `${base}${short(head)}` };
+				const ledger: Ledger = { ...(await ledgerFor(live, cwd, state)), candidate: await candidateOf(live, cwd, state) };
 				const advisories = verdict.advisories.map((advisory) => `verify: ${advisory.summary}`);
 				const blockers = verdict.blockers as Blocker[];
 				if (blockers.length === 0) {
@@ -761,7 +775,8 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 					const why = settled && "value" in settled && settled.value.status === "unanswered" ? settled.value.reason : "it did not call the findings tool";
 					return stop(runtime, context, state, `the review run ended without findings (${why})`, at("review", state));
 				}
-				const ledger = state.ledger ?? newLedger("T2", lensesFor(undefined), maxRounds);
+				// The candidate is the commit this review covered (after a review fix, a later one than verify's).
+				const ledger: Ledger = { ...(await ledgerFor(live, cwd, state)), candidate: await candidateOf(live, cwd, state) };
 				const blockers = result.findings.filter(isBlocker);
 				const line = (finding: (typeof result.findings)[number]) => `${finding.id} ${finding.severity} ${finding.location}: ${finding.claim}`;
 				const followUps = result.findings.filter((finding) => finding.cause === "pre-existing" && finding.severity !== "SUGGESTION").map(line);
@@ -937,7 +952,9 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 					if ((await live(commitsAhead(deps, cwd, base))) === 0) return stop(runtime, context, state, `${state.branch} has no commits ahead of ${base}: there is nothing to open a PR for`, at("open", state));
 					const text = readFileSync(docPath, "utf8");
 					const risk = await live(branchRisk(asExec(deps), cwd, riskMapFor(settings)));
-					const body = prBody(text, risk ? { tier: risk.tier, categories: Object.keys(risk.categories) } : undefined, state.ledger ? { branch: state.branch, ledger: state.ledger, cwd } : undefined);
+					// An unknown base is read as T2 everywhere (verify and review ran so): the risk line says so rather than the T0 of an unseen diff.
+					const tier = risk ? (risk.baseUnknown ? "T2 (base unknown)" : risk.tier) : undefined;
+					const body = prBody(text, risk && tier ? { tier, categories: Object.keys(risk.categories) } : undefined, state.ledger ? { branch: state.branch, ledger: state.ledger, cwd } : undefined);
 					const created = await live(
 						withTempFile(body, (file) => deps.exec("gh", ["pr", "create", "--base", base, "--head", state.branch, "--title", prTitle(state.branch, text), "--body-file", file], { cwd, timeout: GH_TIMEOUT })),
 					);

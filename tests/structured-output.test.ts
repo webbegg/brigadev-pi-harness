@@ -65,6 +65,11 @@ describe("validateAgainstSchema", () => {
 		assert.deepEqual(validateAgainstSchema(spec, "S1 and S2"), ["$: does not match ^(?:none|[SA]\\d+(?:, ?[SA]\\d+)*)$"]);
 		assert.deepEqual(validateAgainstSchema({ type: "string", pattern: "(" }, "x"), ["$: the schema's pattern does not compile"]);
 		assert.deepEqual(validateAgainstSchema({ pattern: "^a$" }, 1), [], "a pattern applies to strings only");
+		assert.deepEqual(validateAgainstSchema({ type: "string", pattern: "^\\-a$" }, "-a"), [], "a pattern that compiles only without the u flag still applies");
+		// A project schema's catastrophic pattern runs on bounded input only: a value past the bound is a violation, never a hang.
+		const started = Date.now();
+		assert.deepEqual(validateAgainstSchema({ type: "string", pattern: "^(a+)+$" }, `${"a".repeat(20_000)}!`), ["$: too long to check against its pattern (over 10000 characters)"]);
+		assert.ok(Date.now() - started < 1000);
 	});
 
 	it("checks minProperties on objects", () => {

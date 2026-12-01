@@ -133,7 +133,12 @@ export interface LensPick {
 	reason: string;
 }
 
-const pathsOf = (paths: readonly string[] | undefined) => (paths ?? []).slice(0, 3).join(", ") + ((paths?.length ?? 0) > 3 ? ` +${paths!.length - 3}` : "");
+/** A changed file's name as the prompt and the ledger quote it: one line, no backticks, cut. A committed file name is the agent's text. */
+const safePath = (path: string) => {
+	const flat = path.replace(/[\u0000-\u001f\u007f`]/g, "?");
+	return flat.length > 80 ? `${flat.slice(0, 79)}…` : flat;
+};
+const pathsOf = (paths: readonly string[] | undefined) => (paths ?? []).slice(0, 3).map(safePath).join(", ") + ((paths?.length ?? 0) > 3 ? ` +${paths!.length - 3}` : "");
 
 /** The lenses for the branch, each with its reason (the risk map's, as the interactive `check` line names them). Unknown changes get R1, R3, R4. */
 export function lensesFor(risk: Pick<BranchRisk, "lenses" | "categories" | "baseUnknown"> | undefined): LensPick[] {
@@ -241,8 +246,8 @@ export const newLedger = (tier: string, lenses: readonly LensPick[], maxRounds: 
 
 export const ledgerVerdict = (ledger: Ledger): string => (ledger.open.length > 0 ? "needs your decision" : ledger.review.length === 0 ? "in progress" : ledger.fixed.length > 0 ? "blockers fixed" : "clean");
 
-/** `<repo docs>/reviews/<branch with / as ->.md`, as the interactive review names it. */
-export const ledgerPath = (cwd: string, branch: string): string => join(repoDocsDir(cwd), "reviews", `${branch.replace(/[\\/]/g, "-").replace(/[^A-Za-z0-9._-]/g, "_")}.md`);
+/** `<repo docs>/reviews/<branch with / as ->.md`, as the interactive review names it. git refuses `..` and a leading `.` in a branch, so no name leaves `reviews/`. */
+export const ledgerPath = (cwd: string, branch: string): string => join(repoDocsDir(cwd), "reviews", `${branch.replace(/[\\/]/g, "-")}.md`);
 
 export function ledgerText(branch: string, ledger: Ledger): string {
 	const list = (lines: readonly string[]) => (lines.length > 0 ? lines.join("; ") : "none");
@@ -256,7 +261,7 @@ export function ledgerText(branch: string, ledger: Ledger): string {
 		`Follow-ups: ${list(ledger.followUps)}`,
 		`Advisories: ${list(ledger.advisories.slice(0, 5))}${ledger.advisories.length > 5 ? ` (+${ledger.advisories.length - 5} more)` : ""}; SUGGESTION count: ${ledger.suggestions}`,
 		...(ledger.risk ? [`Risk: ${[level("side effects", ledger.risk.sideEffect), level("performance", ledger.risk.performance), level("backward compatibility", ledger.risk.backcompat)].join("; ")}`] : []),
-		`Rounds: ${ledger.rounds} of ${ledger.maxRounds}`,
+		`Rounds: ${roundsText(ledger)}`,
 		`Verdict: ${ledgerVerdict(ledger)}`,
 		"",
 		"Written by brigadev-runner.",
@@ -276,12 +281,22 @@ export function writeLedger(cwd: string, branch: string, ledger: Ledger): string
 	}
 }
 
+/** `n of N`, or `n (at most N between resumes)` once a `resume` allowed more rounds than `review.maxRounds`. */
+const roundsText = (ledger: Ledger) => (ledger.rounds > ledger.maxRounds ? `${ledger.rounds} (at most ${ledger.maxRounds} between resumes)` : `${ledger.rounds} of ${ledger.maxRounds}`);
+
+/** The PR body is published: the agent's text in it (claims, reasons) mentions nobody. */
+const noMentions = (line: string) => line.replace(/@(?=[A-Za-z0-9])/g, "@​");
+
 /** The PR body's `## Review` section. */
 export function reviewSection(branch: string, ledger: Ledger, cwd: string): string[] {
+	return reviewLines(branch, ledger, cwd).map(noMentions);
+}
+
+function reviewLines(branch: string, ledger: Ledger, cwd: string): string[] {
 	const risk = ledger.risk;
 	return [
 		"## Review",
-		`Verdict: ${ledgerVerdict(ledger)} after ${ledger.rounds} of ${ledger.maxRounds} revise rounds (${ledger.tier}; verify and review-4r by brigadev-runner)`,
+		`Verdict: ${ledgerVerdict(ledger)} after ${roundsText(ledger)} revise rounds (${ledger.tier}; verify and review-4r by brigadev-runner)`,
 		`- Verify: ${ledger.verify.at(-1) ?? "not run"}`,
 		`- Review: ${ledger.review.at(-1) ?? "not run"} (${ledger.lenses.map((lens) => lens.split(" — ")[0]).join(", ") || "no lenses"})`,
 		...(ledger.fixed.length > 0 ? [`- Fixed: ${ledger.fixed.join("; ")}`] : []),
