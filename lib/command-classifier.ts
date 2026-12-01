@@ -264,6 +264,8 @@ const ANSI_C_SIMPLE: Readonly<Record<string, string>> = { a: "\x07", b: "\b", e:
 /**
  * The text of a `$'…'` body as bash passes it: `\n`-style escapes, octal `\nnn` (1-3 digits), `\xHH` (1-2), `\uHHHH` (1-4),
  * `\UHHHHHHHH` (1-8), and `\cx` (a control character). An unknown escape keeps its backslash; a NUL ends the quoted text.
+ * `\u`/`\U` are bash 4.2+ (bash 3.2 keeps them as text); `\c?` and `\c\\` differ between versions, but every reading of them
+ * holds a control character or a backslash, so the word is never literal or scratch.
  */
 function decodeAnsiC(body: string): string {
 	let out = "";
@@ -282,7 +284,8 @@ function decodeAnsiC(body: string): string {
 		} else if (decoded === undefined && (next === "x" || next === "u" || next === "U")) {
 			const hex = digits(next === "x" ? /^[0-9a-fA-F]{1,2}/ : next === "u" ? /^[0-9a-fA-F]{1,4}/ : /^[0-9a-fA-F]{1,8}/, i + 1);
 			const code = Number.parseInt(hex, 16);
-			if (hex && code <= 0x10ffff) {
+			// A `\u`/`\U` NUL stays text: bash 3.2 (macOS /bin/bash) has no `\u`, so it would not end the word there.
+			if (hex && code <= 0x10ffff && (code !== 0 || next === "x")) {
 				decoded = String.fromCodePoint(code);
 				i += hex.length;
 			}

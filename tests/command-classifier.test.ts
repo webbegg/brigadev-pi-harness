@@ -730,6 +730,12 @@ describe("`$'…'` words are read as bash decodes them (#105)", () => {
 		assert.deepEqual(pushes("git push origin feat$'\\0:main'"), [{ remote: "origin", ref: "feat" }]);
 	});
 
+	it("a `\\u` NUL does not end the word: bash 3.2 (macOS /bin/bash) keeps `\\u0000` as text", () => {
+		assert.deepEqual(kinds("rm -rf $'/tmp/x\\u0000/../../../Users/me'"), [COMMAND_KIND.DESTRUCTIVE]);
+		assert.deepEqual(kinds("rm -rf $'/tmp/x\\U00000000/../../../Users/me'"), [COMMAND_KIND.DESTRUCTIVE]);
+		assert.deepEqual(pushes("git push origin feat$'\\u0000:main'"), [undefined]);
+	});
+
 	it("tokenize decodes simple, octal, hex, unicode, and control escapes", () => {
 		const word = (text: string) => tokenize(`echo ${text}`)[0].argv[1];
 		assert.equal(word("$'a\\tb\\n'"), "a\tb\n");
@@ -740,5 +746,6 @@ describe("`$'…'` words are read as bash decodes them (#105)", () => {
 		assert.equal(word("$'\\u00e9\\U0001F600'"), "é😀");
 		assert.equal(word("$'it\\'s'"), "it's");
 		assert.equal(word("a$'b\\0c'd"), "abd");
+		assert.equal(word("$'a\\u0000b'"), "a\\u0000b");
 	});
 });
