@@ -408,7 +408,7 @@ function substitutionEnd(text: string, from: number): number {
  * right after a `)`), and a quoted `$(…)` whose end may be hidden by a comment, a `case` pattern, or `$'…'` is also read to
  * the end of the text.
  */
-function hiddenSubstitutions(text: string): string[] {
+export function hiddenSubstitutions(text: string): string[] {
 	const found: string[] = [];
 	let dquote = false;
 	let inWord = false;
