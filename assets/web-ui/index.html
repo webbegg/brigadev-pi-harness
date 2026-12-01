@@ -186,6 +186,12 @@ body.open .drawer { transform: none; }
 .anchor:hover .ask, .anchor .ask:focus-visible { opacity: 1; }
 .anchor.st-done .a-body { color: var(--muted); } .anchor.st-dropped .a-body { color: var(--faint); text-decoration: line-through; }
 .anchor.st-in_progress .a-id { color: var(--changes); } .anchor.st-blocked .a-id { color: var(--human); }
+.findings { display: grid; gap: 6px; margin: 6px 0 10px; }
+.finding { border: 1px solid var(--line); border-left: 3px solid var(--changes); border-radius: 6px; padding: 6px 10px; background: var(--bg); font-size: 12.5px; text-decoration: none; color: var(--text); }
+.finding.sev-P0, .finding.sev-P1, .finding.sev-P2 { border-left-color: var(--human); }
+.finding .f-head { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; }
+.finding .f-head .grow { flex: 1; }
+.finding .ask { opacity: 1; }
 
 /* Conversation */
 #timeline { display: flex; flex-direction: column; gap: 8px; }
@@ -886,17 +892,30 @@ body.open .drawer { transform: none; }
 		if (a.state === "stale") return h("span", { class: "chip warn", text: "changed since approved " + (a.date || ""), title: "approved as " + a.fingerprint + "; now " + p.fingerprint });
 		return h("span", { class: "chip", text: "not approved" });
 	}
+	var BLOCKING = ["P0", "P1", "P2"];
+	/** The plan review's state (S8): written by code from a brigadev-plan-review run, for one exact version; open P0–P2 block ready. */
+	function reviewChip(p) {
+		var r = p.review || {};
+		if (p.tooLarge) return null;
+		if (r.state === "clean") return h("span", { class: "chip pass", text: "reviewed" + (r.counts && r.counts.P3 ? " · " + r.counts.P3 + " P3" : ""), title: "reviewed " + (r.date || "") + ": no open P0–P2" });
+		if (r.state === "blocking") {
+			var open = BLOCKING.filter(function (s) { return r.counts && r.counts[s]; }).map(function (s) { return s + " " + r.counts[s]; });
+			return h("span", { class: "chip fail", text: "review: " + open.join(", "), title: "open findings block ready: correct the plan, then review it again" });
+		}
+		if (r.state === "stale") return h("span", { class: "chip warn", text: "reviewed an earlier version", title: "reviewed as " + r.fingerprint + "; now " + p.fingerprint });
+		return h("span", { class: "chip", text: "not reviewed" });
+	}
 	function plansDoc() {
 		var plans = Array.from(state.plans.values()).sort(function (a, b) { return (b.mtime || 0) - (a.mtime || 0); });
 		return {
-			kind: "plans · " + plans.length + " in tasks/", title: "Plans", sig: [plans.map(function (p) { return [p.id, p.mtime, p.fingerprint, p.approval && p.approval.state, p.gate && p.gate.ok]; })],
+			kind: "plans · " + plans.length + " in tasks/", title: "Plans", sig: [plans.map(function (p) { return [p.id, p.mtime, p.fingerprint, p.approval && p.approval.state, p.review && p.review.state, p.gate && p.gate.ok]; })],
 			build: function () {
 				if (!plans.length) return h("p", { class: "note", text: "No feature documents in tasks/." });
 				return h("div", null, plans.map(function (p) {
 					return clickable(h("div", { class: "list-row click" },
 						h("span", { class: "txt" }, p.title, h("div", { class: "sub", text: [p.id, p.fingerprint].filter(Boolean).join(" · ") })),
 						h("span", { class: "spacer" }),
-						h("span", { class: "chips" }, gateChip(p), approvalChip(p))),
+						h("span", { class: "chips" }, gateChip(p), reviewChip(p), approvalChip(p))),
 						function () { openView({ kind: "plan", id: p.id }); });
 				}));
 			},
@@ -913,9 +932,26 @@ body.open .drawer { transform: none; }
 	/** The text after an anchor's id: a spec's qualifiers stay and its colon goes ("- S2 (assumption): x" reads "(assumption) x"); a ticket's text stays. */
 	function anchorText(rest) { return rest.replace(/^((?:\s*(?:\([^)]*\)|\[[^\]]*\]))*)\s*:\s*/, function (_, q) { return q.trim() ? q.trim() + " " : ""; }).trim(); }
 	var STATUS_TAIL = / \u2014 (pending|in_progress|done|blocked|dropped)\b/;
-	/** The plan as DOM: markdown, except that each spec and ticket line (with its indented continuation) is a row with a comment button. */
+	/** One finding of the current review: severity, id, what is wrong, why it matters, what to change, and a Comment that names it. */
+	function findingCard(p, f) {
+		return h("div", { class: "finding sev-" + f.severity },
+			h("div", { class: "f-head" }, h("span", { class: "chip " + (BLOCKING.indexOf(f.severity) >= 0 ? "fail" : "warn"), text: f.severity }), h("span", { class: "mono", text: " " + f.id + " · " + f.location }), h("span", { class: "grow" }),
+				h("button", { class: "btn small ask", title: "Answer or act on " + f.id + ": starts a message below", onclick: function () { askAbout(p, f.id + " " + f.location); } }, "Comment")),
+			h("div", { text: f.problem }),
+			h("div", { class: "sub", text: "Impact: " + f.impact }),
+			h("div", { class: "sub", text: "Fix: " + f.correction }));
+	}
+	/** The findings that sit at `id` (a location may name several, comma-separated). */
+	function findingsAt(p, id) { return (p.findings || []).filter(function (f) { return String(f.location).split(",").indexOf(id) >= 0; }); }
+	/** The plan as DOM: markdown, except that each spec and ticket line (with its indented continuation) is a row with a comment button and its review findings. */
 	function planBody(p) {
-		var out = h("div", { class: "md plan" }), chunk = [], lines = String(p.text || "").replace(/\r\n/g, "\n").split("\n");
+		var out = h("div", { class: "md plan" }), chunk = [], lines = String(p.text || "").replace(/\r\n/g, "\n").split("\n"), placed = Object.create(null);
+		var anchors = lines.map(function (l) { var m = ANCHOR.exec(l); return m && m[1]; }).filter(Boolean);
+		var loose = (p.findings || []).filter(function (f) { return !String(f.location).split(",").some(function (id) { return anchors.indexOf(id) >= 0; }); });
+		// The receipt's counts are code's; the findings are read back from ## Log, which can be edited: say so when they disagree.
+		var counted = p.review && p.review.state !== "stale" && p.review.counts ? ["P0", "P1", "P2", "P3"].reduce(function (n, s) { return n + (p.review.counts[s] || 0); }, 0) : null;
+		if (counted !== null && counted !== (p.findings || []).length) out.appendChild(h("p", { class: "note", text: "The review receipt counts " + counted + " findings, but ## Log shows " + (p.findings || []).length + ": its lines were edited. The receipt's counts decide the gate." }));
+		if (loose.length) out.appendChild(h("div", { class: "findings" }, h("div", { class: "sub", text: "Review findings on the plan as a whole" }), loose.map(function (f) { return findingCard(p, f); })));
 		function flush() { if (chunk.length) { out.appendChild(markdown(chunk.join("\n"))); chunk = []; } }
 		for (var i = 0; i < lines.length; i++) {
 			var m = ANCHOR.exec(lines[i]);
@@ -925,9 +961,11 @@ body.open .drawer { transform: none; }
 			while (i + 1 < lines.length && /^\s+\S/.test(lines[i + 1])) body.push(lines[++i].trim());
 			var status = STATUS_TAIL.exec(body[0]);
 			out.appendChild((function (id) {
+				// A finding naming several anchors shows at the first one only.
+				var here = findingsAt(p, id).filter(function (f) { if (placed[f.id]) return false; placed[f.id] = true; return true; });
 				return h("div", { class: "anchor" + (status ? " st-" + status[1] : ""), id: "a-" + id },
 					h("span", { class: "a-id", text: id }),
-					h("div", { class: "a-body" }, markdown(body.join("\n"))),
+					h("div", { class: "a-body" }, markdown(body.join("\n")), here.length ? h("div", { class: "findings" }, here.map(function (f) { return findingCard(p, f); })) : null),
 					h("button", { class: "btn small ask", title: "Ask about or change " + id + ": starts a message below", onclick: function () { askAbout(p, id); } }, "Comment"));
 			})(m[1]));
 		}
@@ -943,6 +981,13 @@ body.open .drawer { transform: none; }
 	function approve(p) {
 		var ok = window.confirm("Approve " + p.id + " as " + p.fingerprint + "?\n\nThe runner may then run this exact version unattended. Any later change to the header, Specs, or Tasks needs a new approval.");
 		if (ok) act("plan:" + p.id, { action: "approve-plan", doc: p.id, fingerprint: p.fingerprint });
+	}
+	/** Asks the agent for a plan review of the version on disk (only a brigadev-plan-review run records one; the agent cannot write it). */
+	function reviewPlan(p) {
+		var body = { action: "prompt", text: "Run the plan review: subagent brigadev-plan-review with featureDoc " + p.path + ". Then tell me what it found." };
+		if (state.running) body.deliverAs = "followUp";
+		act(null, body);
+		toast("Asked the agent for a plan review.");
 	}
 	function buildHere(p) {
 		if (!window.confirm("Ask the agent to build " + p.id + " in this session now?")) return;
@@ -969,9 +1014,11 @@ body.open .drawer { transform: none; }
 		var run = "brigadev-runner start " + (p.display || p.path);
 		return {
 			kind: ["plan", p.id, p.fingerprint].filter(Boolean).join(" · "), title: p.title, tabs: tabs, tab: tab,
-			sig: [tab, p.mtime, p.fingerprint, p.approval, p.gate && p.gate.ok, busy],
+			sig: [tab, p.mtime, p.fingerprint, p.approval, p.review && p.review.state, p.gate && p.gate.ok, busy],
 			build: function () {
-				var bar = h("div", { class: "plan-bar" }, gateChip(p), approvalChip(p), h("span", { class: "grow" }),
+				var reviewed = p.review && p.review.state === "clean";
+				var bar = h("div", { class: "plan-bar" }, gateChip(p), reviewChip(p), approvalChip(p), h("span", { class: "grow" }),
+					current || reviewed || p.tooLarge ? null : h("button", { class: "btn", onclick: function () { reviewPlan(p); }, title: "Ask the agent to run brigadev-plan-review on this version" }, p.review && p.review.state !== "missing" ? "Review again" : "Review"),
 					current ? null : h("button", { class: "btn good", disabled: !ok || busy, title: ok ? "Approve this exact version (" + p.fingerprint + ")" : "Fix the ready gate first", onclick: function () { approve(p); } }, busy ? "Approving\u2026" : "Approve"),
 					current ? h("button", { class: "btn", onclick: function () { buildHere(p); }, title: "Ask the agent to build it in this session" }, "Build here") : null,
 					current ? h("span", { class: "run-cmd", text: run, title: "Run it unattended from a linked worktree on its branch" }) : null,
@@ -980,6 +1027,8 @@ body.open .drawer { transform: none; }
 						? "Approved: build it here, or run it unattended. Any change to the header, Specs, or Tasks needs a new approval."
 						: p.tooLarge ? "Over 512 KB: the view cannot show it, so it cannot be approved here. Review it in an editor and approve it with /brigadev:ready."
 						: ok ? "Comment on a spec or ticket, or write below: the agent edits the plan and logs why. Approve when it reads right."
+						: p.review && p.review.state === "blocking" ? "The review found open P0–P2 findings (shown at their spec or ticket): ask the agent to correct the plan, then review it again."
+						: !reviewed && (p.gate.checks || []).every(function (c) { return c.ok || c.name === "reviewed"; }) ? "Ready but for its review: Review asks the agent to run the plan review on this version. Each change needs a new review."
 						: "Not ready: see the Ready gate tab. Ask the agent below to fix it." }));
 				if (tab === "gate") return h("div", { class: "md" }, bar, gateList(p), h("p", { class: "note", text: "Fingerprint " + p.fingerprint + ". The same checks run in /brigadev:ready and in brigadev-runner start." }));
 				if (p.tooLarge) return h("div", { class: "md" }, bar, h("p", { class: "note", text: "This document is too large to show here; open " + (p.display || p.path) + "." }));

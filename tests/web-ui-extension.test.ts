@@ -7,6 +7,7 @@ import { test } from "node:test";
 import webUi from "../extensions/web-ui.ts";
 import { BUS, CHANNELS, createBus, type Bus } from "../lib/bus.ts";
 import { approvalState, planFingerprint } from "../lib/plan-gate.ts";
+import { withReview } from "./helpers/plan.ts";
 import { repoDocsDir } from "../lib/repo-docs.ts";
 import { createFakeCtx, createFakePi } from "./helpers/fake-pi.ts";
 
@@ -594,7 +595,7 @@ test("web-ui: session_shutdown removes every bus listener, so a reload on the sa
 
 // ---- the plan view (plan-first-workflow S7) ----
 
-const PLAN = [
+const PLAN = withReview([
 	"# Web plan",
 	"Objective: x. Branch: `feat/x`. Delivery: single PR. Tests: `npm test`.",
 	"",
@@ -607,7 +608,7 @@ const PLAN = [
 	"## Log",
 	'- L1 (2026-11-30): "build x"',
 	"",
-].join("\n");
+].join("\n"));
 
 /** A harness whose repo docs live in a temp BRIGADEV_HOME, with `plan.md` in its tasks folder. */
 function planSetup(): { h: Harness; dir: string; cleanup: () => void } {

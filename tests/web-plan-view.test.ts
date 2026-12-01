@@ -49,6 +49,25 @@ test("plan view: the runner's board hides it (the runner approves nothing) and c
 	assert.match(page, /case "plan":\n\t\t\t\tif \(typeof d\.id !== "string"\) break;\n\t\t\t\tif \(d\.removed\) state\.plans\.delete\(d\.id\);/);
 });
 
+test("plan view: review findings sit at the anchors their location names (the first one when several), the rest at the top (S8)", () => {
+	const findingsAt = new Function(`${source(/function findingsAt\(p, id\) \{.*\}/)}\nreturn findingsAt;`)() as (p: object, id: string) => Array<{ id: string }>;
+	const p = { findings: [{ id: "F1", location: "S1" }, { id: "F2", location: "S1,T2" }, { id: "F3", location: "header" }] };
+	assert.deepEqual(findingsAt(p, "S1").map((f) => f.id), ["F1", "F2"]);
+	assert.deepEqual(findingsAt(p, "T2").map((f) => f.id), ["F2"]);
+	assert.deepEqual(findingsAt(p, "S10").map((f) => f.id), [], "S1 is not S10");
+	assert.match(page, /if \(placed\[f\.id\]\) return false;/);
+	assert.match(page, /placed = Object\.create\(null\);/, "an id like `constructor` is not already placed (R1-003)");
+	assert.match(page, /The review receipt counts " \+ counted \+ " findings, but ## Log shows/);
+	assert.match(page, /"Review findings on the plan as a whole"/);
+});
+
+test("plan view: Review asks the agent for a brigadev-plan-review run; the page never writes a review (S8)", () => {
+	// The absolute path: the launch takes ~/ too, but the agent gets the exact file (B1).
+	assert.match(page, /text: "Run the plan review: subagent brigadev-plan-review with featureDoc " \+ p\.path \+/);
+	assert.doesNotMatch(page, /action: "review-plan"|Reviewed: sha256/, "no page action records a review");
+	assert.match(page, /current \|\| reviewed \|\| p\.tooLarge \? null : h\("button", \{ class: "btn", onclick: function \(\) \{ reviewPlan\(p\); \}/);
+});
+
 test("the page's script parses", () => {
 	const scripts = [...page.matchAll(/<script>\n([\s\S]*?)<\/script>/g)].map((m) => m[1]);
 	assert.ok(scripts.length >= 1);

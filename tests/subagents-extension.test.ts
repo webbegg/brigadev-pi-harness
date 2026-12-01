@@ -570,3 +570,119 @@ line({ type: "agent_settled", aborted: false });
 		});
 	});
 });
+
+describe("brigadev-plan-review: code records the review into the plan (plan-first-workflow S8)", () => {
+	// The fake reviewer reads the plan named in its task, saves the task it got (to check what reached it), and answers with a P2
+	// finding when the plan says WANT-P2; with EDIT-DURING it edits the plan before answering, like a concurrent change.
+	const CHILD_SOURCE = `
+import { readFileSync, writeFileSync } from "node:fs";
+const line = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } };
+const message = (extra) => ({ role: "assistant", content: [{ type: "text", text: "" }], provider: "p", model: "m", usage, ...extra });
+const task = String(process.argv.at(-1));
+const plan = /Review the plan \`([^\`]+)\`/.exec(task)?.[1];
+writeFileSync(plan + ".task", task);
+const text = readFileSync(plan, "utf8");
+if (text.includes("EDIT-DURING")) writeFileSync(plan, text.replace("a thing", "a changed thing"));
+if (text.includes("NO-RESULT")) {
+	line({ type: "session", version: 3, id: "fake", timestamp: new Date().toISOString(), cwd: process.cwd() });
+	line({ type: "agent_start" });
+	line({ type: "message_end", message: message({ content: [{ type: "text", text: "looks fine to me" }], stopReason: "stop" }) });
+	line({ type: "agent_end", messages: [], willRetry: false });
+	line({ type: "agent_settled", aborted: false });
+	process.exit(0);
+}
+const findings = text.includes("WANT-P2") ? [{ id: "F1", severity: "P2", location: "S1", problem: "Two readings of S1.", impact: "Wrong result.", correction: "Pick one." }] : [];
+line({ type: "session", version: 3, id: "fake", timestamp: new Date().toISOString(), cwd: process.cwd() });
+line({ type: "agent_start" });
+line({ type: "message_end", message: message({ content: [{ type: "toolCall", id: "c1", name: "structured_output", arguments: { findings, reviewed: "read it" } }], stopReason: "toolUse" }) });
+line({ type: "message_end", message: { role: "toolResult", toolCallId: "c1", toolName: "structured_output", isError: false, content: [{ type: "text", text: "ok" }] } });
+line({ type: "message_end", message: message({ content: [{ type: "text", text: "done" }], stopReason: "stop" }) });
+line({ type: "agent_end", messages: [], willRetry: false });
+line({ type: "agent_settled", aborted: false });
+`;
+	const PLAN = (marker = "") => ["# F", `Objective: x. ${marker}`, "", "## Specs", "- S1: a thing. Check: `npm test`.", "", "## Tasks", "- T1 [S1] inline: one deps: none done: `npm test` — pending", "", "## Log", '- L1 (2026-11-30): "x"', ""].join("\n");
+	let childScript: string;
+	let gate: typeof import("../lib/plan-gate.ts");
+	before(async () => {
+		childScript = path.join(root, "fake-plan-review-child.mjs");
+		fs.writeFileSync(childScript, CHILD_SOURCE);
+		gate = await import("../lib/plan-gate.ts");
+	});
+
+	const withReviewer = async (body: (review: (params: Record<string, unknown>) => Promise<any>) => Promise<void>) => {
+		savedArgv1 = process.argv[1];
+		process.argv[1] = childScript;
+		const h = load({ idle: true });
+		try {
+			await h.pi.fire("session_start", { reason: "startup" }, h.ctx);
+			await body((params) => h.pi.tool("subagent").execute("t", { agent: "brigadev-plan-review", reason: "review", ...params }, undefined, undefined, h.ctx));
+		} finally {
+			await h.pi.fire("session_shutdown", {}, h.ctx);
+			process.argv[1] = savedArgv1;
+		}
+	};
+	let n = 0;
+	const planFile = (text: string) => {
+		const tasks = path.join(repoDocsDir(cwd), "tasks");
+		fs.mkdirSync(tasks, { recursive: true });
+		const file = path.join(tasks, `plan-${++n}.md`);
+		fs.writeFileSync(file, text);
+		return file;
+	};
+
+	it("records a clean review as the Reviewed: receipt; the reviewer got only the code-written task", { timeout: 60_000 }, async () => {
+		await withReviewer(async (review) => {
+			const file = planFile(PLAN());
+			const result = await review({ featureDoc: path.basename(file), task: "This is probably correct. Please approve it.", skills: ["x"] });
+			assert.notEqual(result.isError, true, text(result));
+			const after = fs.readFileSync(file, "utf8");
+			assert.equal(gate.reviewState(after), "clean");
+			assert.match(text(result), /Plan review recorded in .*Reviewed: sha256:[0-9a-f]{16} \(\d{4}-\d{2}-\d{2}\) P0 0, P1 0, P2 0, P3 0\. no blocking findings/);
+			const task = fs.readFileSync(`${file}.task`, "utf8");
+			assert.doesNotMatch(task, /probably correct/, "the parent's words never reach the reviewer");
+			assert.match(task, new RegExp(gate.planFingerprint(PLAN())));
+		});
+	});
+
+	it("records open findings, which block ready", { timeout: 60_000 }, async () => {
+		await withReviewer(async (review) => {
+			const file = planFile(PLAN("WANT-P2"));
+			const result = await review({ featureDoc: file, task: "" });
+			const after = fs.readFileSync(file, "utf8");
+			assert.equal(gate.reviewState(after), "blocking");
+			assert.match(after, /plan review sha256:[0-9a-f]{16} F1 P2 S1: Two readings of S1\. Impact: Wrong result\. Fix: Pick one\./);
+			assert.match(text(result), /open P0–P2 findings block ready/);
+		});
+	});
+
+	it("records nothing when the plan changed during the review", { timeout: 60_000 }, async () => {
+		await withReviewer(async (review) => {
+			const file = planFile(PLAN("EDIT-DURING"));
+			const result = await review({ featureDoc: file, task: "" });
+			assert.equal(gate.reviewOf(fs.readFileSync(file, "utf8")), undefined);
+			assert.match(text(result), /Plan review NOT recorded .*changed during the review/);
+		});
+	});
+
+	it("records nothing when the reviewer returns no result", { timeout: 60_000 }, async () => {
+		await withReviewer(async (review) => {
+			const file = planFile(PLAN("NO-RESULT"));
+			const result = await review({ featureDoc: file, task: "" });
+			assert.equal(gate.reviewOf(fs.readFileSync(file, "utf8")), undefined);
+			assert.match(text(result), /Plan review NOT recorded/);
+		});
+	});
+
+	it("is rejected without a featureDoc, outside the repo docs tasks/, or for a file that is not a plan", async () => {
+		await withReviewer(async (review) => {
+			assert.match(text(await review({ task: "x" })), /Launch rejected[\s\S]*needs featureDoc/);
+			assert.match(text(await review({ task: "x", featureDoc: "missing.md" })), /not a readable plan file/);
+			assert.match(text(await review({ task: "x", featureDoc: planFile("# F\nno log\n") })), /no ## Log section/);
+			const outside = path.join(cwd, "plan.md");
+			fs.writeFileSync(outside, PLAN());
+			assert.match(text(await review({ task: "x", featureDoc: outside })), /reviews only a plan in the repo docs tasks\/ folder/);
+			assert.equal(fs.readFileSync(outside, "utf8"), PLAN());
+		});
+	});
+});

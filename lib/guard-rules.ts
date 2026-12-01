@@ -10,7 +10,7 @@ import { type BranchFacts, decideWithBranchRule } from "./commit-branch.ts";
 import { isWithinSurfaces } from "./edit-surfaces.ts";
 import { canonicalPath, expandHome, isInside } from "./paths.ts";
 import { type Decision, isSensitivePath, type PermissionMode } from "./permission-policy.ts";
-import { approvalOf } from "./plan-gate.ts";
+import { approvalOf, reviewOf } from "./plan-gate.ts";
 import { isRepoDocsPath } from "./repo-docs.ts";
 import type { BrigadevSettings } from "./runtime.ts";
 
@@ -50,12 +50,12 @@ export const EVIDENCE_BLOCK =
 	"Blocked by brigadev guard: the evidence log is written only by the recorder, so a recorded test result cannot be forged. Read it if you need it; run the tests to add to it.";
 
 export const PLAN_APPROVAL_BLOCK =
-	"Blocked by brigadev guard: only the user approves a plan, with /brigadev:ready, which writes the Approved: line. Leave that line as it is and ask the user to run /brigadev:ready.";
+	"Blocked by brigadev guard: a plan's receipts are written only by code. Only the user approves a plan, with /brigadev:ready (the Approved: line), and only a brigadev-plan-review run records its Reviewed: line. Leave those lines as they are: ask the user to run /brigadev:ready, or run the plan review.";
 export const PLAN_DOCS_BASH_BLOCK =
-	"Blocked by brigadev guard: feature documents are changed with edit or write, not through bash (a plan's Approved: line is written only by /brigadev:ready).";
+	"Blocked by brigadev guard: feature documents are changed with edit or write, not through bash (a plan's Approved: and Reviewed: lines are written only by code).";
 
-/** A receipt in a bash command: `Approved:` and a fingerprint. The word alone (`grep Approved: notes.md > out`) is not one. */
-const RECEIPT_TEXT = /Approved:\s*sha256/i;
+/** A receipt in a bash command: `Approved:` or `Reviewed:` and a fingerprint. The word alone (`grep Approved: notes.md > out`) is not one. */
+const RECEIPT_TEXT = /(?:Approved|Reviewed):\s*sha256/i;
 
 /** LF line endings, as pi's edit tool matches (`normalizeToLF`). */
 const toLF = (text: string) => text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
@@ -120,16 +120,19 @@ function replayEdits(current: string, edits: Edit[]): string | undefined {
 	);
 }
 
-/** True when `after` carries a header receipt that `before` did not have as it is (new, or another fingerprint or date). */
+/** True when `after` carries a header receipt (`Approved:` or `Reviewed:`) that `before` did not have as it is (new, or another fingerprint, date, or count). */
 function receiptChanged(before: string | undefined, after: string): boolean {
-	const next = approvalOf(after);
-	if (!next) return false;
-	const prev = before === undefined ? undefined : approvalOf(before);
-	return !prev || prev.fingerprint !== next.fingerprint || prev.date !== next.date;
+	for (const read of [approvalOf, reviewOf] as Array<(text: string) => object | undefined>) {
+		const next = read(after);
+		if (!next) continue;
+		const prev = before === undefined ? undefined : read(before);
+		if (!prev || JSON.stringify(prev) !== JSON.stringify(next)) return true;
+	}
+	return false;
 }
 
 /**
- * True when a `write` or `edit` call sets or changes a plan's `Approved:` receipt (plan-first-workflow S5), judged on the file it would
+ * True when a `write` or `edit` call sets or changes a plan's `Approved:` or `Reviewed:` receipt (plan-first-workflow S5, S8), judged on the file it would
  * produce from `current`: the target's text now, undefined when there is no such file, null when it exists but was not read (too large,
  * unreadable), which fails closed for an edit. A partial edit of an existing receipt counts, and so does a fuzzy edit that normalizes a
  * near-receipt into one. Keeping or removing a receipt is allowed: removing only revokes it. An edit that cannot be replayed (pi's fails
@@ -145,7 +148,7 @@ export function writesPlanApproval(toolName: string, input: unknown, current: st
 	if (!edits) return false;
 	const after = current === undefined ? undefined : replayEdits(current, edits);
 	if (after !== undefined) return receiptChanged(current, after);
-	const namesReceipt = (text: string) => /approved/i.test(fuzzyNormal(text));
+	const namesReceipt = (text: string) => /approved|reviewed:/i.test(fuzzyNormal(text));
 	return edits.some((edit) => namesReceipt(edit.newText)) || (current !== undefined && namesReceipt(current));
 }
 
