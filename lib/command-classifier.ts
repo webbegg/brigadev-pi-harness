@@ -144,17 +144,15 @@ export function blankHeredocs(command: string): string {
 	});
 }
 
-/** Index just past the `))` closing an arithmetic expression whose `((` ends at `from`, or -1. */
+/**
+ * Index just past the `))` closing an arithmetic expression whose `((` ends at `from`, or -1. Like bash, the `)` that closes the
+ * inner `(` must be followed by `)`: `$((a); (b))` is a substitution of two subshells, not arithmetic.
+ */
 function arithmeticEnd(text: string, from: number): number {
 	let depth = 2;
-	let loweredToOneAt = -1;
 	for (let j = from; j < text.length; j++) {
 		if (text[j] === "(") depth++;
-		else if (text[j] === ")") {
-			depth--;
-			if (depth === 1) loweredToOneAt = j;
-			else if (depth === 0) return loweredToOneAt === j - 1 ? j + 1 : -1;
-		}
+		else if (text[j] === ")" && --depth === 1) return text[j + 1] === ")" ? j + 2 : -1;
 	}
 	return -1;
 }
@@ -185,10 +183,101 @@ function substitutionEnd(text: string, from: number): number {
 			else if (ch === quote) quote = null;
 		} else if (ch === "'" || ch === '"') quote = ch;
 		else if (ch === "\\") j++;
+		// `$'…'` (with its escapes), `${…}`, and backticks may hold a `)` that does not close the substitution.
+		else if (ch === "`" || (ch === "$" && (text[j + 1] === "'" || text[j + 1] === "{"))) j = opaqueEnd(text, j) - 1;
 		else if (ch === "(") depth++;
 		else if (ch === ")" && --depth === 0) return j + 1;
 	}
 	return -1;
+}
+
+/**
+ * The commands bash runs from substitutions `tokenize` does not split out (#104): a backtick region, bare or in double quotes,
+ * and a `$(…)` in double quotes. An unquoted `$(…)` is left to `tokenize`, which splits at its parentheses; what it holds is
+ * still scanned, so a backtick or quoted substitution inside it is found. Single quotes, `$'…'`, escapes, and comments hide
+ * them. Inside backticks, `\` before `` ` ``, `$`, `\` (and `"` in double quotes) is the escaped character. Unclosed: to the end.
+ * Fail closed: a `#` is a comment only where it begins a word outside any `${…}`, `(…)`, `$(…)`, `((…))`, or `$[…]` (never
+ * right after a `)`), and a quoted `$(…)` whose end may be hidden by a comment, a `case` pattern, or `$'…'` is also read to
+ * the end of the text.
+ */
+function hiddenSubstitutions(text: string): string[] {
+	const found: string[] = [];
+	let dquote = false;
+	let inWord = false;
+	// Open `${`, `(`, and `$[` regions: bash has no comments in an expansion or an arithmetic expression.
+	let braces = 0;
+	let parens = 0;
+	let brackets = 0;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		if (ch === "\\") {
+			// A line continuation joins the lines, so it leaves the word as it was.
+			if (text[i + 1] !== "\n") inWord = true;
+			i++;
+			continue;
+		}
+		if (ch === "`") {
+			const escapable = dquote ? "`$\\\"" : "`$\\";
+			let inner = "";
+			let j = i + 1;
+			for (; j < text.length && text[j] !== "`"; j++) {
+				if (text[j] === "\\" && j + 1 < text.length && escapable.includes(text[j + 1])) j++;
+				else if (text[j] === "\\" && j + 1 < text.length) inner += text[j++];
+				inner += text[j];
+			}
+			found.push(inner);
+			i = j;
+			inWord = true;
+			continue;
+		}
+		if (dquote) {
+			if (ch === '"') dquote = false;
+			// arithmeticEnd does not skip quotes or backticks as bash does: arithmetic that holds them may be a substitution.
+			else if (ch === "$" && text[i + 1] === "(" && text[i + 2] === "(" && arithmeticEnd(text, i + 3) !== -1) {
+				if (/['"`\\]/.test(text.slice(i + 3, arithmeticEnd(text, i + 3) - 2))) found.push(text.slice(i + 3));
+			}
+			// `$((…) )` is not arithmetic: bash reads it as `$( (…) )`.
+			else if (ch === "$" && text[i + 1] === "(") {
+				const end = substitutionEnd(text, i + 2);
+				const stop = end === -1 ? text.length : end - 1;
+				const inner = text.slice(i + 2, stop);
+				found.push(inner);
+				// substitutionEnd does not know comments or `case` patterns, whose `)` does not close it.
+				if (/#|\bcase\b|\$'/.test(inner)) found.push(text.slice(i + 2));
+				i = stop;
+			}
+			continue;
+		}
+		if (ch === '"') {
+			dquote = true;
+			inWord = true;
+		} else if (ch === "'" || (ch === "$" && text[i + 1] === "'")) {
+			i = opaqueEnd(text, i) - 1;
+			inWord = true;
+		} else if (ch === "$" && text[i + 1] === "{") {
+			braces++;
+			i++;
+			inWord = true;
+		} else if (ch === "}" && braces > 0) {
+			braces--;
+			inWord = true;
+		} else if (ch === "$" && text[i + 1] === "[") {
+			brackets++;
+			i++;
+			inWord = true;
+		} else if (ch === "]" && brackets > 0) {
+			brackets--;
+			inWord = true;
+		} else if (ch === "#" && !inWord && braces + parens + brackets === 0) {
+			const eol = text.indexOf("\n", i);
+			i = eol === -1 ? text.length : eol - 1;
+		} else {
+			if (ch === "(") parens++;
+			else if (ch === ")" && parens > 0) parens--;
+			inWord = ch === ")" || !WORD_END.has(ch);
+		}
+	}
+	return found;
 }
 
 /** Blanks a conditional's text (newlines kept), leaving its `$( )` substitutions, which run as commands. */
@@ -1061,6 +1150,13 @@ function classifyText(command: string, commentWords: boolean): CommandMatch[] {
 		matches.push(...found);
 		moved ||= changesCommitTarget(segment.argv);
 		pushOnly &&= allowsPlainPush(segment.argv, segment.before, commentWords);
+	}
+	// What a backtick or a quoted `$(…)` runs is a command too (#104). Its order against a move is unknown, and a push in it or beside it is not plain.
+	for (const inner of hiddenSubstitutions(text)) {
+		pushOnly = false;
+		const found = classifyCommand(inner);
+		for (const match of found) markElsewhere(match);
+		matches.push(...found);
 	}
 	// Any other command beside it (a `git config`, an assignment, a wrapper, a nested shell) could change where a push lands.
 	if (!pushOnly) for (const match of matches) delete match.push;
