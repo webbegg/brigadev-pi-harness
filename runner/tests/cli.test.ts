@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { main } from "../src/cli.ts";
-import { docText, git, isolateEnv, makeWorkspace, type Workspace } from "./fixture.ts";
+import { approvePlan } from "../../lib/plan-gate.ts";
+import { approvedDocText, docText, git, isolateEnv, makeWorkspace, type Workspace } from "./fixture.ts";
 
 let dir: string;
 let restoreEnv: () => void;
@@ -27,9 +28,10 @@ async function cli(args: string[], env: Record<string, string | undefined> = {},
 	return { code, stdout, stderr };
 }
 
+/** A plan with the user's approval, as `start` requires (S4); the cases that test other rules break it on purpose. */
 function writeDoc(lines: string[]): string {
 	const path = join(dir, "feature.md");
-	writeFileSync(path, docText(lines));
+	writeFileSync(path, approvedDocText(lines));
 	return path;
 }
 
@@ -60,6 +62,38 @@ describe("brigadev-runner start", () => {
 		assert.match(result.stderr, /T2 done: is not a command/);
 		assert.match(result.stderr, /T3 has no done: check/);
 		assert.match(result.stderr, /T3 depends on unknown T9/);
+	});
+
+	describe("S4: only an approved, ready plan starts", () => {
+		it("refuses a ready plan without an approval, before the worktree, and names /brigadev:ready", async () => {
+			const path = join(dir, "feature.md");
+			writeFileSync(path, docText([VALID], ["- S1: First behavior. Check: t1."]));
+			const result = await cli(["start", path]);
+			assert.equal(result.code, 1);
+			assert.match(result.stderr, /cannot run unattended/);
+			assert.match(result.stderr, /not approved/);
+			assert.match(result.stderr, /\/brigadev:ready/);
+			assert.doesNotMatch(result.stderr, /worktree|git repository/);
+		});
+
+		it("refuses a plan edited since its approval", async () => {
+			const path = join(dir, "feature.md");
+			writeFileSync(path, approvedDocText([VALID]).replace("First behavior.", "First behavior, reworded."));
+			const result = await cli(["start", path]);
+			assert.equal(result.code, 1);
+			assert.match(result.stderr, /approval is stale/);
+		});
+
+		it("names the ready gate's spec problems with the runner's own", async () => {
+			const path = join(dir, "feature.md");
+			// S2 has no ticket; T1 links S3, which is not a spec. Approved anyway: the gate still refuses.
+			writeFileSync(path, approvePlan(docText(["- T1 [S1,S3] inline: first deps: none done: `test -f t1.txt` — pending"]), "2026-11-30"));
+			const result = await cli(["start", path]);
+			assert.equal(result.code, 1);
+			assert.match(result.stderr, /- T1 links S3, which is not under ## Specs/);
+			assert.match(result.stderr, /- S2 has no ticket/);
+			assert.match(result.stderr, /\/brigadev:ready/, "a current approval of a plan that fails the gate still names the way back");
+		});
 	});
 
 	it("validates the doc before looking at the worktree", async () => {

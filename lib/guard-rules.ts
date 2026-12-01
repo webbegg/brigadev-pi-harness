@@ -10,6 +10,7 @@ import { type BranchFacts, decideWithBranchRule } from "./commit-branch.ts";
 import { isWithinSurfaces } from "./edit-surfaces.ts";
 import { canonicalPath, expandHome, isInside } from "./paths.ts";
 import { type Decision, isSensitivePath, type PermissionMode } from "./permission-policy.ts";
+import { approvalOf } from "./plan-gate.ts";
 import { isRepoDocsPath } from "./repo-docs.ts";
 import type { BrigadevSettings } from "./runtime.ts";
 
@@ -47,6 +48,117 @@ const block = (reason: string): PathVerdict => ({ action: "block", reason });
 
 export const EVIDENCE_BLOCK =
 	"Blocked by brigadev guard: the evidence log is written only by the recorder, so a recorded test result cannot be forged. Read it if you need it; run the tests to add to it.";
+
+export const PLAN_APPROVAL_BLOCK =
+	"Blocked by brigadev guard: only the user approves a plan, with /brigadev:ready, which writes the Approved: line. Leave that line as it is and ask the user to run /brigadev:ready.";
+export const PLAN_DOCS_BASH_BLOCK =
+	"Blocked by brigadev guard: feature documents are changed with edit or write, not through bash (a plan's Approved: line is written only by /brigadev:ready).";
+
+/** A receipt in a bash command: `Approved:` and a fingerprint. The word alone (`grep Approved: notes.md > out`) is not one. */
+const RECEIPT_TEXT = /Approved:\s*sha256/i;
+
+/** LF line endings, as pi's edit tool matches (`normalizeToLF`). */
+const toLF = (text: string) => text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+
+/** pi's fuzzy-match normalization (`normalizeForFuzzyMatch`, core/tools/edit-diff): a fuzzy edit writes the whole file in this form. */
+function fuzzyNormal(text: string): string {
+	return text
+		.normalize("NFKC")
+		.split("\n")
+		.map((line) => line.trimEnd())
+		.join("\n")
+		.replace(/[‘’‚‛]/g, "'")
+		.replace(/[“”„‟]/g, '"')
+		.replace(/[‐‑‒–—―−]/g, "-")
+		.replace(/[  -   　]/g, " ");
+}
+
+type Edit = { oldText: string; newText: string };
+
+/** An edit call's edits (the `edits` list, or the single-edit form); undefined when malformed. */
+function editsOf(fields: { oldText?: unknown; newText?: unknown; edits?: unknown }): Edit[] | undefined {
+	const raw = Array.isArray(fields.edits) ? fields.edits : fields.oldText !== undefined ? [{ oldText: fields.oldText, newText: fields.newText }] : undefined;
+	if (!raw || raw.length === 0) return undefined;
+	const edits: Edit[] = [];
+	for (const edit of raw) {
+		const { oldText, newText } = (edit ?? {}) as { oldText?: unknown; newText?: unknown };
+		if (typeof oldText !== "string" || oldText === "" || typeof newText !== "string") return undefined;
+		edits.push({ oldText, newText });
+	}
+	return edits;
+}
+
+/** `edits` applied to `text`, each oldText found exactly once and none overlapping; undefined when they cannot be. */
+function applyExact(text: string, edits: Edit[]): string | undefined {
+	const spans: Array<{ at: number; end: number; text: string }> = [];
+	for (const { oldText, newText } of edits) {
+		const at = text.indexOf(oldText);
+		if (at === -1 || text.indexOf(oldText, at + 1) !== -1) return undefined;
+		spans.push({ at, end: at + oldText.length, text: newText });
+	}
+	spans.sort((a, b) => a.at - b.at);
+	for (let i = 1; i < spans.length; i += 1) if (spans[i].at < spans[i - 1].end) return undefined;
+	let result = text;
+	for (const span of [...spans].reverse()) result = result.slice(0, span.at) + span.text + result.slice(span.end);
+	return result;
+}
+
+/**
+ * The file an edit call produces from `current`, the way pi's edit tool finds its matches: exactly, then on LF line endings, then on the
+ * fuzzy-normalized text (which pi then writes whole). Undefined when none applies (pi's edit fails too).
+ */
+function replayEdits(current: string, edits: Edit[]): string | undefined {
+	const lf = toLF(current);
+	const lfEdits = edits.map((edit) => ({ oldText: toLF(edit.oldText), newText: toLF(edit.newText) }));
+	return (
+		applyExact(current, edits) ??
+		applyExact(lf, lfEdits) ??
+		applyExact(
+			fuzzyNormal(lf),
+			lfEdits.map((edit) => ({ oldText: fuzzyNormal(edit.oldText), newText: edit.newText })),
+		)
+	);
+}
+
+/** True when `after` carries a header receipt that `before` did not have as it is (new, or another fingerprint or date). */
+function receiptChanged(before: string | undefined, after: string): boolean {
+	const next = approvalOf(after);
+	if (!next) return false;
+	const prev = before === undefined ? undefined : approvalOf(before);
+	return !prev || prev.fingerprint !== next.fingerprint || prev.date !== next.date;
+}
+
+/**
+ * True when a `write` or `edit` call sets or changes a plan's `Approved:` receipt (plan-first-workflow S5), judged on the file it would
+ * produce from `current`: the target's text now, undefined when there is no such file, null when it exists but was not read (too large,
+ * unreadable), which fails closed for an edit. A partial edit of an existing receipt counts, and so does a fuzzy edit that normalizes a
+ * near-receipt into one. Keeping or removing a receipt is allowed: removing only revokes it. An edit that cannot be replayed (pi's fails
+ * too) is blocked when the file or the new text names a receipt: it cannot be checked.
+ */
+export function writesPlanApproval(toolName: string, input: unknown, current: string | undefined | null): boolean {
+	if (!input || typeof input !== "object") return false;
+	const fields = input as { content?: unknown; oldText?: unknown; newText?: unknown; edits?: unknown };
+	if (toolName === "write") return typeof fields.content === "string" && receiptChanged(current ?? undefined, fields.content);
+	if (toolName !== "edit") return false;
+	if (current === null) return true;
+	const edits = editsOf(fields);
+	if (!edits) return false;
+	const after = current === undefined ? undefined : replayEdits(current, edits);
+	if (after !== undefined) return receiptChanged(current, after);
+	const namesReceipt = (text: string) => /approved/i.test(fuzzyNormal(text));
+	return edits.some((edit) => namesReceipt(edit.newText)) || (current !== undefined && namesReceipt(current));
+}
+
+/**
+ * The block for a shell command that writes into the repo docs `tasks/` folder (feature documents change through edit and write, where the
+ * receipt rule applies), or writes anything while naming a receipt (`Approved:`); undefined otherwise. Textual and best effort, like the
+ * evidence rule: a command that builds the path or the text at run time is not seen.
+ */
+export function bashWritesPlanApproval(command: string, tasksDir: string, home: string = homedir(), cwd?: string): string | undefined {
+	if (bashWritesEvidence(command, [tasksDir], home, cwd)) return PLAN_DOCS_BASH_BLOCK;
+	if (RECEIPT_TEXT.test(command) && shellWrites(blankHeredocs(command))) return PLAN_APPROVAL_BLOCK;
+	return undefined;
+}
 
 /** A write or edit that lands in `<docs>/evidence/` (the folder itself or anything under it). */
 function writesEvidence(input: FileAccessInput): boolean {
@@ -140,6 +252,11 @@ export function bashWritesEvidence(command: string, evidenceDirs: readonly strin
 	const text = blankHeredocs(command);
 	const named = references.literals.some((literal) => command.includes(literal)) || references.pattern.test(command);
 	if (!named && !(cwd !== undefined && reachesEvidenceFromCwd(text, evidenceDirs, cwd))) return false;
+	return shellWrites(text);
+}
+
+/** True when a shell command string redirects into a file or runs a command that writes files. */
+function shellWrites(text: string): boolean {
 	// File-descriptor duplication (`2>&1`) and `/dev/null` are not writes to a file.
 	const redirected = text.replace(/\d*>&[\d-]*/g, " ").replace(/\d*>>?\s*\/dev\/null/g, " ");
 	if (/&?>/.test(redirected)) return true;

@@ -22,7 +22,7 @@ import { askPermission } from "../lib/human-prompt.ts";
 import { showPermissionCard, type CardHost } from "../lib/permission-card.ts";
 import { actionsOf, commandDialog, grantable, outsideWriteDialog, sensitiveFileDialog, toolDialog, whyNote, type PermissionDialog } from "../lib/permission-dialog.ts";
 import { classifyMcpTool, mcpInputPreview } from "../lib/mcp-tools.ts";
-import { bashWritesEvidence, CHECK_TOOL, decideBashCommand, decideFileAccess, EVIDENCE_BLOCK, hideSensitiveResults, isProtectedPath, runYoloDirCommand, secureYoloDirs, sensitiveWords, shellCallOf, tempRoots, trustedTempRoots, type PathVerdict } from "../lib/guard-rules.ts";
+import { bashWritesEvidence, CHECK_TOOL, decideBashCommand, decideFileAccess, EVIDENCE_BLOCK, hideSensitiveResults, isProtectedPath, PLAN_APPROVAL_BLOCK, bashWritesPlanApproval, writesPlanApproval, runYoloDirCommand, secureYoloDirs, sensitiveWords, shellCallOf, tempRoots, trustedTempRoots, type PathVerdict } from "../lib/guard-rules.ts";
 import { decideCommand, isPermissionMode, isSensitivePath, MODE_PROMPT, PERMISSION_MODE, type PermissionMode } from "../lib/permission-policy.ts";
 import { canonicalPath, expandHome, isInside } from "../lib/paths.ts";
 import { decidePrGate, opensPrCreate, PR_FACTS_ERROR_REASON, prCreateDirectory, prGateBlockMessage, prGateDialogText, riskMapFor, UNRESOLVED_DIRECTORY_REASON, type PrGateDecision } from "../lib/pr-gate.ts";
@@ -50,6 +50,27 @@ function keepInspectorClosed(): void {
 	if (process.platform === "win32" || host[NO_INSPECTOR]) return;
 	host[NO_INSPECTOR] = true;
 	process.on("SIGUSR1", () => {});
+}
+
+/** Larger files are not read for the plan-receipt rule: an edit of one is blocked (fails closed). */
+const RECEIPT_READ_MAX_BYTES = 64 * 1024 * 1024;
+
+/** A write target's text now, for the plan-receipt rule: undefined when there is no such file, null when it exists but is not read (not a file, too large, unreadable). */
+function readTextOrUndefined(path: string): string | undefined | null {
+	let size: number;
+	try {
+		const stats = statSync(path);
+		if (!stats.isFile()) return null;
+		size = stats.size;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ENOENT" ? undefined : null;
+	}
+	if (size > RECEIPT_READ_MAX_BYTES) return null;
+	try {
+		return readFileSync(path, "utf8");
+	} catch {
+		return null;
+	}
 }
 
 export default function (pi: ExtensionAPI) {
@@ -409,6 +430,9 @@ export default function (pi: ExtensionAPI) {
 			const commandCwd = shell.cwd === undefined ? ctx.cwd : canonicalPath(resolve(ctx.cwd, expandHome(shell.cwd)));
 			// Nobody forges a recorded test result: the evidence log is written only by the recorder. (Textual rule; reading stays allowed.)
 			if ((command.includes("evidence") || commandCwd.includes("evidence")) && bashWritesEvidence(command, [join(repoDocsDir(ctx.cwd), "evidence")], undefined, shell.cwd === undefined ? undefined : commandCwd)) return { block: true, reason: EVIDENCE_BLOCK };
+			// Nor approves a plan: feature documents change through edit/write, where the receipt rule applies. (Textual, like the evidence rule.)
+			const planBlock = bashWritesPlanApproval(command, join(repoDocsDir(ctx.cwd), "tasks"), undefined, shell.cwd === undefined ? undefined : commandCwd);
+			if (planBlock) return { block: true, reason: planBlock };
 			if (event.toolName === CHECK_TOOL) {
 				// A test tool never delivers, deletes, or publishes (even in YOLO); and it reads no secret without the sensitive-path question.
 				const refusal = checkRefusal(command);
@@ -497,6 +521,9 @@ export default function (pi: ExtensionAPI) {
 		const rawPath = String((event.input as { path?: unknown }).path ?? "");
 		if (!rawPath) return undefined;
 		const absolute = canonicalPath(resolve(ctx.cwd, expandHome(rawPath)));
+		// The agent never approves a plan (parent or child): only /brigadev:ready writes an Approved: receipt, in any file (the runner and the
+		// command take a plan at any path). Judged on the file the call would produce.
+		if (isWrite && writesPlanApproval(event.toolName, event.input, readTextOrUndefined(absolute))) return { block: true, reason: PLAN_APPROVAL_BLOCK };
 		return checkPath(event.toolName, rawPath, absolute, isWrite, ctx, isSearch);
 	};
 

@@ -79,6 +79,7 @@ Per field, a launch resolves: session profile, default profile, agent frontmatte
 | `/brigadev:stats [all\|<N>d]` | Cost by phase, context percentiles, cache rebuilds, gate blocks, outcomes (the close line's `Outcome:`, per workflow) and failed subagent runs per agent, from Pi's session logs |
 | `alt+g`, `/brigadev:changes` | Uncommitted files and diffs (read-only) |
 | `alt+a`, `/brigadev:runs` | Agents viewer: every subagent run with its thread (read-only) |
+| `/brigadev:ready [feature-doc]` | Ready gate of a plan (runnable tickets; specs resolved, checked, and covered) and, after one confirm, the `Approved:` receipt for this exact version, which `brigadev-runner start` requires. Only you can approve: the guard blocks the agent from writing the line |
 | `/brigadev:retro <runId>` | Close a subagent run with its outcome (success, flawed, blocked, manual); flawed drafts an eval case after a confirm |
 | `/brigadev:ps` | Background processes started with `bg_start` |
 | `/brigadev:web [start\|open\|stop\|status]` | Local web UI for this session: a board of the loop (subagents, checks, commits, your decisions, prompts waiting on you), detail panels, and a composer (send, steer, abort). `open` prints a new one-time link |
@@ -109,7 +110,7 @@ Profiles live in `~/.pi/agent/brigadev-profiles.json`. Paths, environment variab
 
 `/brigadev:web` starts a server for the current parent session on `127.0.0.1` (ephemeral port, or `BRIGADEV_WEB_PORT`). It prints a one-time link; the session data (`/events`) and every action need the session secret the page gets from it. The page is one static file with no dependencies. It follows the session over SSE and replays what happened before it was opened.
 
-The unattended runner serves the same board for its ticket loop with `brigadev-runner start <doc> --web` (see [runner/README.md](runner/README.md)): tickets and the PR loop are cards, and its decisions, merge approval and pauses are in **Needs you**.
+The unattended runner (it starts only a plan approved with `/brigadev:ready`) serves the same board for its ticket loop with `brigadev-runner start <doc> --web` (see [runner/README.md](runner/README.md)): tickets and the PR loop are cards, and its decisions, merge approval and pauses are in **Needs you**.
 
 How the link works:
 

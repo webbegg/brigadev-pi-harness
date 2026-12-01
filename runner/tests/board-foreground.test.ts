@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import * as cli from "../src/cli.ts";
-import { docText, isolateEnv, makeWorkspace, type Workspace } from "./fixture.ts";
+import { approvedDocText, docText, isolateEnv, makeWorkspace, type Workspace } from "./fixture.ts";
 
 let restoreEnv: () => void;
 let env: Record<string, string | undefined>;
@@ -84,7 +84,7 @@ describe("`--web` in the background of its terminal refuses before anything star
 	});
 
 	it("in the foreground it goes on to the checks that come after; without --web the question is never asked", async () => {
-		writeFileSync(ws.docPath, docText([T1]));
+		writeFileSync(ws.docPath, approvedDocText([T1]));
 		const foreground = await run(START(), { stdinIsTTY: true, stdoutIsTTY: true, inBackground: () => false });
 		assert.equal(foreground.code, 1);
 		assert.match(foreground.stderr, /not a linked git worktree/);

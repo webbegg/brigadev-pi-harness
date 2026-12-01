@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { appendLogLine, changedSpecs, ownedLineConflicts, parseTicketList, readyTickets, setTicketStatus, ticketsLinkedTo, validateForRun, writeFileAtomic } from "../lib/ticket-list.ts";
+import { appendLogLine, changedSpecs, ownedLineConflicts, parseTicketList, readyTickets, setTicketStatus, specLines, ticketsLinkedTo, validateForRun, writeFileAtomic } from "../lib/ticket-list.ts";
 
 const DOC = `# Feature
 Objective: x. Branch: \`feat/x\`. Delivery: one PR. Tests: \`npm test\`.
@@ -158,6 +158,12 @@ describe("ticket list: ownership while running", () => {
 		assert.deepEqual(specs, ["S2", "S3"]);
 		assert.deepEqual(ticketsLinkedTo(parseTicketList(edited), specs).map((t) => t.id), ["T2", "T3"]);
 		assert.deepEqual(changedSpecs(DOC, DOC.replace(/^- S1: .*\n/m, "")), ["S1"]);
+	});
+
+	it("specLines reads qualified spec ids (`- S1 (assumption):`, `- S2 [D1]:`) and nothing without the colon", () => {
+		const text = "## Specs\n- S1 (assumption): a.\n- S2 [D1]: b.\n- S3 [x] no colon\n- S4 (a) [b]: c.\n- S5 maybe: a word is not a qualifier\n";
+		assert.deepEqual([...specLines(text).keys()], ["S1", "S2", "S4"]);
+		assert.deepEqual(changedSpecs(text, text.replace("- S2 [D1]: b.", "- S2 [D1]: b, reworded.")), ["S2"]);
 	});
 });
 

@@ -19,6 +19,7 @@ import {
 	writeFileAtomic,
 	type TicketStatus,
 } from "../../lib/ticket-list.ts";
+import { approvalOf, approvalState } from "../../lib/plan-gate.ts";
 import type { ExecFn } from "../../lib/worktree-snapshot.ts";
 import { ApprovalDoc, approves, DecisionDoc, decisionOf, type AnsweredDecision, type Decision } from "./decision.ts";
 import { validateDoc } from "./doc.ts";
@@ -274,9 +275,10 @@ export type OpenDecision = Decision & { ticketId: string; key: string; round: nu
 /**
  * What the loop carries between phases. `epoch` counts the pauses so far: the pause request key is `pause-<epoch>` and the resume key of the
  * pause entered at that epoch `resume-<epoch>`. `rounds` is the last key round per ticket (a key is never reused), `answers` the answered
- * decisions waiting for their ticket to be launched.
+ * decisions waiting for their ticket to be launched. `approved`: the plan's approval fingerprint when the loop started on an approved plan
+ * (plan-first-workflow S4): from then on every pick requires a current approval.
  */
-export type Carry = { owned: Owned; baseline: string; failed: string[]; decisions: OpenDecision[]; rounds: Record<string, number>; answers: Record<string, AnsweredDecision>; epoch: number };
+export type Carry = { owned: Owned; baseline: string; failed: string[]; decisions: OpenDecision[]; rounds: Record<string, number>; answers: Record<string, AnsweredDecision>; epoch: number; approved?: string };
 
 type PickState = { phase: "pick"; first: boolean } & Carry;
 /** `since`: set when the ticket parked on an integrity change; the rerun measures "HEAD moved" from there. */
@@ -288,7 +290,7 @@ type Working = PickState | LaunchState | RecordState;
 type PrLaunchState = { phase: "pr" } & Carry;
 type PrRecordState = { phase: "pr-record"; childId: string } & Carry;
 
-export type PauseKind = "user" | "conflict" | "failures" | "integrity" | "cost";
+export type PauseKind = "user" | "conflict" | "failures" | "integrity" | "cost" | "plan";
 
 /** The loop asleep on its resume signal (no deadline); `next` is the state it continues with, its epoch already past this pause. */
 export type PausedState = { phase: "resume"; kind: PauseKind; reason: string; key: string; next: Working };
@@ -313,6 +315,9 @@ const hasLog = (text: string, log: string) => text.split("\n").some((line) => li
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 /** A question as one doc line: the ticket line's status regex reads the last ` — <status>`, so a dash in the text must not look like one. */
 const lineText = (text: string) => oneLine(text).replaceAll(" — ", " - ");
+
+/** `approved` as a spread: present only when set, so a state without it reads as before. */
+const approvedOf = (state: { approved?: string }) => (state.approved ? { approved: state.approved } : {});
 
 /** A state saved before a field existed reads with its default. */
 function withDefaults<T extends Carry>(state: T): T {
@@ -379,7 +384,15 @@ function createLoopTask(ticketTask: TicketTask, prTask: ReturnType<typeof create
 					const errors = validateDoc(text);
 					if (errors.length > 0) return fail(errors.join("\n"), errors);
 				}
-				let carry: Carry = { owned: state.owned, baseline: state.first ? text : state.baseline, failed: state.failed, decisions: state.decisions, rounds: state.rounds, answers: state.answers, epoch: state.epoch };
+				// S4: a loop that started on an approved plan runs only the plan as approved. Checked before the write-back, so an edited spec reopens
+				// its tickets after the new approval, not before. A re-approval moves the fingerprint on.
+				const approval = state.first ? (approvalState(text) === "current" ? approvalOf(text)?.fingerprint : undefined) : state.approved;
+				let carry: Carry = { owned: state.owned, baseline: state.first ? text : state.baseline, failed: state.failed, decisions: state.decisions, rounds: state.rounds, answers: state.answers, epoch: state.epoch, ...approvedOf({ approved: approval }) };
+				if (carry.approved) {
+					const now = approvalState(text);
+					if (now !== "current") return pause(runtime, context, "plan", `plan changed since its approval (${now}): approve it again with /brigadev:ready, then resume`, { phase: "pick", first: false, ...carry });
+					carry = { ...carry, approved: approvalOf(text)!.fingerprint };
+				}
 				const again: PickState = { phase: "pick", first: false, ...carry };
 				const written = writeBack(task.input.docPath, carry, undefined, date);
 				if ("conflict" in written) return pause(runtime, context, "conflict", `doc edited: ${written.conflict}`, state);
@@ -475,7 +488,7 @@ function createLoopTask(ticketTask: TicketTask, prTask: ReturnType<typeof create
 					const childId = await tx.createTask(ticketTask, input, { ownership: { kind: "task", taskId: task.id } });
 					return {
 						status: "waiting",
-						checkpoint: { phase: "record", ticketId: current.id, childId, done, owned: written.owned, baseline: written.baseline, failed: state.failed, decisions: state.decisions, rounds: state.rounds, answers, epoch: state.epoch, ...(answered ? { answered } : {}) },
+						checkpoint: { phase: "record", ticketId: current.id, childId, done, owned: written.owned, baseline: written.baseline, failed: state.failed, decisions: state.decisions, rounds: state.rounds, answers, epoch: state.epoch, ...approvedOf(state), ...(answered ? { answered } : {}) },
 						on: [childId],
 						policy: "allSettled",
 					};
@@ -496,6 +509,7 @@ function createLoopTask(ticketTask: TicketTask, prTask: ReturnType<typeof create
 					rounds: state.rounds,
 					answers: state.answers,
 					epoch: state.epoch,
+					...approvedOf(state),
 					...extra,
 				});
 
@@ -579,7 +593,7 @@ function createLoopTask(ticketTask: TicketTask, prTask: ReturnType<typeof create
 				if (!model) return runtime.commit(() => ({ status: "terminal", outcome: { status: "failed", error: { message: "the loop's conversation has no model configured" } } }), context);
 				await runtime.commit(async (tx) => {
 					const childId = await tx.createTask(prTask, { docPath: task.input.docPath, cwd: task.input.cwd, model, loop: String(task.id) }, { ownership: { kind: "task", taskId: task.id } });
-					return { status: "waiting", checkpoint: { phase: "pr-record", childId, owned: state.owned, baseline: state.baseline, failed: state.failed, decisions: state.decisions, rounds: state.rounds, answers: state.answers, epoch: state.epoch }, on: [childId], policy: "allSettled" };
+					return { status: "waiting", checkpoint: { phase: "pr-record", childId, owned: state.owned, baseline: state.baseline, failed: state.failed, decisions: state.decisions, rounds: state.rounds, answers: state.answers, epoch: state.epoch, ...approvedOf(state) }, on: [childId], policy: "allSettled" };
 				}, context);
 			},
 
