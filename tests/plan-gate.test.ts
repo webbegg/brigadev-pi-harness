@@ -106,6 +106,11 @@ describe("decisions and acceptance tickets (plan-first S10)", () => {
 		]);
 	});
 
+	it("a second ## Decisions heading above ## Log (in a code fence or not) blocks ready: the gate cannot tell which one is the plan's (PR 5 round 2)", () => {
+		const fenced = withDecisions(doc(SPECS, TICKETS), ["- D1 (open): which store?"]).replace("## Specs", "```markdown\n## Decisions\n- D9: example\n```\n\n## Specs");
+		assert.deepEqual(failing(fenced).decisions, ["## Decisions appears 2 times above ## Log: keep one section"]);
+	});
+
 	it("reads the allowed commands of a plan, exact and trimmed", () => {
 		const text = withDecisions(doc(SPECS, TICKETS), ["- D1 (allow): `npm install zod@3.23.8` why", "- D2: `rm -rf x` is not allowed, only mentioned", "- D3 (allow):  `  npm run migrate  ` "]);
 		assert.deepEqual(allowedCommands(text), ["npm install zod@3.23.8", "npm run migrate"]);

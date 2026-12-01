@@ -116,15 +116,17 @@ const DECISION_LIKE = /^\s*[-*+]\s+[*_`]*D\d+\b/;
 const QUALIFIERS = new Set(["open", "allow"]);
 
 /** The `## Decisions` section above `## Log` (the approved part: a section after `## Log` is not), its decisions, and the decision-like lines it cannot read (with their line in the section). */
-function readDecisions(text: string): { decisions: Decision[]; unreadable: Array<{ at: number; line: string }>; commands: Record<string, number> } {
+function readDecisions(text: string): { decisions: Decision[]; unreadable: Array<{ at: number; line: string }>; commands: Record<string, number>; headings: number } {
 	const all = text.replace(/\r\n/g, "\n").split("\n");
 	const log = all.findIndex((line) => line.trim() === "## Log");
 	const lines = log === -1 ? all : all.slice(0, log);
-	const range = sectionRange(lines, "Decisions");
+	// A second heading (a fenced example included) is ambiguous: the gate refuses it, and no command is allowed from either.
+	const headings = lines.filter((line) => line.trim() === "## Decisions").length;
+	const range = headings === 1 ? sectionRange(lines, "Decisions") : undefined;
 	const decisions: Decision[] = [];
 	const unreadable: Array<{ at: number; line: string }> = [];
 	const commands: Record<string, number> = {};
-	if (!range) return { decisions, unreadable, commands };
+	if (!range) return { decisions, unreadable, commands, headings };
 	for (let i = range.start; i < range.end; i += 1) {
 		const match = DECISION_LINE.exec(lines[i]);
 		if (!match) {
@@ -137,7 +139,7 @@ function readDecisions(text: string): { decisions: Decision[]; unreadable: Array
 		if (qualifier === "allow") commands[match[1]] = quoted.filter(Boolean).length;
 		decisions.push({ id: match[1], ...(qualifier !== undefined ? { qualifier } : {}), text: match[3].trim(), ...(command ? { command } : {}) });
 	}
-	return { decisions, unreadable, commands };
+	return { decisions, unreadable, commands, headings };
 }
 
 /** The `## Decisions` lines above `## Log`, in order (none without the section). */
@@ -157,7 +159,8 @@ export function specDecisionRefs(line: string): string[] {
 }
 
 function decisionProblems(text: string): string[] {
-	const { decisions, unreadable, commands } = readDecisions(text);
+	const { decisions, unreadable, commands, headings } = readDecisions(text);
+	if (headings > 1) return [`## Decisions appears ${headings} times above ## Log: keep one section`];
 	const ids = new Set(decisions.map((decision) => decision.id));
 	const problems: string[] = [];
 	for (const decision of decisions) {

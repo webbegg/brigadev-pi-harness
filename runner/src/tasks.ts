@@ -652,7 +652,11 @@ function createLoopTask(ticketTask: TicketTask, prTask: ReturnType<typeof create
 
 				let change: Change;
 				let newLocks: string[] | undefined;
-				if (outcome.status === "completed") {
+				if (succeeded && ticketFiles.length > MAX_LOCKED_FILES) {
+					// Each run is bounded by the ticket task; its runs together (after decisions or pauses) are bounded here: not locked, a person decides.
+					const reason = `acceptance ticket changed ${ticketFiles.length} files in its runs, more than ${MAX_LOCKED_FILES}: commit only the tests`;
+					change = { id: state.ticketId, status: "blocked", note: `needs you: ${reason}`, log: `${state.ticketId} blocked: needs you: ${reason}`, own: false };
+				} else if (outcome.status === "completed") {
 					const sha = ("commit" in outcome.result ? outcome.result.commit : "").slice(0, 7);
 					// A reproduce ticket (`! <cmd>`) passed because <cmd> failed: say so, a "passed" would read as the bug being fixed.
 					const inner = expectFailInner(state.done);
