@@ -723,6 +723,7 @@ describe("guard: yes, and don't ask again this session", () => {
 		assert.deepEqual(s.dialogs[0].options, OFFER);
 		assert.equal(await s.bash("git push"), undefined);
 		assert.equal(await s.bash("git push origin HEAD"), undefined);
+		assert.equal(await s.bash("git push -u origin feat/x # why: share the branch again"), undefined, "a trailing why is a comment (#96)");
 		assert.equal(s.dialogs.length, 1);
 		// Not plain, or not this branch: asks, with no session answer.
 		const asksWithoutOffer = async (command: string) => {
@@ -731,7 +732,7 @@ describe("guard: yes, and don't ask again this session", () => {
 			assert.equal(s.dialogs.length, before + 1, command);
 			assert.deepEqual(s.dialogs.at(-1)!.options, ASK, command);
 		};
-		for (const command of ["git push origin HEAD:main", "git push origin feat/other", "git push --tags", "git checkout main && git push", "git push -uf origin main", "git -c remote.origin.push=HEAD:main push", 'R="origin HEAD:main"; git push $R']) {
+		for (const command of ["git push origin HEAD:main", "git push origin feat/other", "git push --tags", "git checkout main && git push", "git push -uf origin main", "git -c remote.origin.push=HEAD:main push", 'R="origin HEAD:main"; git push $R', "git push origin feat/x '#y' HEAD:main", "git push origin feat/x # why: done; ok"]) {
 			await asksWithoutOffer(command);
 		}
 		// Another remote is another URL: asks, and may be granted on its own.
