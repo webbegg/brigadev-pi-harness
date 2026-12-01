@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-01
+
 ### Added
 
 - Plan approval for unattended builds (plan-first workflow, PR 1). `/brigadev:ready [feature-doc]` shows a plan's ready gate (the runner's ticket rules, plus: every ticket's `S#` is under `## Specs`, every spec has a `Check:` and a ticket) and, after one confirm, writes `Approved: sha256:<16 hex> (<date>)` into the header: a receipt for that exact version (header, specs, and ticket plan fields; ticket statuses and the Log are not part of it). The guard blocks the agent from writing that line: a `write` or `edit` (parent or subagent) whose resulting file sets or changes a receipt, in any file, and a bash command that writes into the repo docs `tasks/` folder or writes while naming `Approved:` (textual, best effort, like the evidence rule). The "Plan first" workflows and `odd-tracking.md` end the plan with this step.
