@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The guard took text it should run for a heredoc body, so the lines after it were never classified (#113): a quoted or escaped `<<X` (`echo '<<X'`), a here-string (`<<<X`), a shift in arithmetic (`$[1<<y]`), a body read from a newline inside quotes, a `<<-` body past its tab-indented end, and, under macOS `/bin/bash` 3.2, a body in a `$(…)` that holds a `)` (bash 3.2 ends the substitution there) all hid the commands that followed, `rm -rf ~` included. A body is now blanked only where bash surely reads one; and what an unquoted body expands (`$(…)`, backticks) is classified, since bash runs it.
+
 ## [0.29.5] - 2026-12-01
 
 ### Fixed
