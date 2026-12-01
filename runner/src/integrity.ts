@@ -9,7 +9,7 @@
 // fs. The remote's refs are read with the runner's real environment, so they are skipped when the config changed (a changed config could point `ls-remote`
 // at a program of the agent's): the config change is reported on its own.
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { agentDir } from "../../lib/runtime.ts";
@@ -35,6 +35,8 @@ export interface Integrity {
 	refs: Record<string, string>;
 	/** The remote's refs (`origin`): name to commit; undefined when there is no `origin`, it could not be read, or it was skipped. */
 	remote?: Record<string, string>;
+	/** Locked acceptance test files (plan-first S10), repository-relative: `<blob at HEAD or absent> <sha256 on disk or absent>`. */
+	locked?: Record<string, string>;
 }
 
 export interface IntegrityOptions {
@@ -42,6 +44,8 @@ export interface IntegrityOptions {
 	docPath: string;
 	/** The snapshot taken before: with it, the remote is not asked when the config changed since. */
 	previous?: Integrity;
+	/** Locked acceptance test files, relative to the repository root: neither their committed nor their worktree content may change. */
+	locked?: readonly string[];
 }
 
 const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
@@ -53,6 +57,21 @@ function hashFile(path: string): string {
 		return ABSENT;
 	}
 }
+
+/** A locked file as it is on disk, without following or opening anything but a regular file (a FIFO would block a read): its sha256, `link:<target>`, `other`, or `absent`. */
+function diskState(path: string): string {
+	try {
+		const stat = lstatSync(path);
+		if (stat.isSymbolicLink()) return `link:${readlinkSync(path)}`;
+		if (!stat.isFile()) return "other";
+		return hashFile(path);
+	} catch {
+		return ABSENT;
+	}
+}
+
+/** The most files one acceptance ticket may lock: tests, not a generated tree (every later conversation checks each one). */
+export const MAX_LOCKED_FILES = 200;
 
 const git = (exec: ExecFn, cwd: string, ...args: string[]) => exec("git", [...GIT_SAFE, ...args], { cwd, timeout: GIT_TIMEOUT });
 
@@ -115,6 +134,23 @@ export async function takeIntegrity(cwd: string, exec: ExecFn, options: Integrit
 		}
 	}
 
+	let locked: Record<string, string> | undefined;
+	if (options.locked && options.locked.length > 0) {
+		const top = await git(exec, cwd, "rev-parse", "--show-toplevel");
+		const root = top.code === 0 ? top.stdout.trim() : cwd;
+		// One git call for every locked path (root-relative, taken literally): `<mode> <type> <object>\t<path>\0`.
+		const tree = await git(exec, root, "--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", "HEAD", "--", ...options.locked);
+		const committed = new Map<string, string>();
+		if (tree.code === 0) {
+			for (const entry of tree.stdout.split("\0")) {
+				const tab = entry.indexOf("\t");
+				if (tab !== -1) committed.set(entry.slice(tab + 1), entry.slice(0, tab).replace(/\s+/g, " "));
+			}
+		}
+		locked = {};
+		for (const path of options.locked) locked[path] = `${tree.code === 0 ? (committed.get(path) ?? ABSENT) : "unreadable"} ${diskState(join(root, path))}`;
+	}
+
 	return {
 		doc: hashFile(options.docPath),
 		settings: hashFile(join(agentDir(), "brigadev.json")),
@@ -123,6 +159,7 @@ export async function takeIntegrity(cwd: string, exec: ExecFn, options: Integrit
 		head: { ref: symbolic.code === 0 ? symbolic.stdout.trim() : "", sha: headSha.code === 0 ? headSha.stdout.trim() : "" },
 		refs: parseRefs(listed.code === 0 ? listed.stdout : ""),
 		...(remote ? { remote } : {}),
+		...(locked ? { locked } : {}),
 	};
 }
 
@@ -153,7 +190,15 @@ export function compareIntegrity(before: Integrity, after: Integrity, options: C
 	else if (before.head.sha !== after.head.sha && !stayed) changes.push("HEAD");
 	for (const name of changedKeys(before.refs, after.refs)) if (!(stayed && name === featureRef)) changes.push(name);
 	if (before.remote && after.remote) for (const name of changedKeys(before.remote, after.remote)) changes.push(`origin ${name}`);
+	for (const path of changedKeys(before.locked ?? {}, after.locked ?? {})) changes.push(`locked acceptance test ${path}`);
 	return changes;
+}
+
+/** Files that exist at `to` and differ from `from` (repository-relative, renames as add and delete): what an acceptance ticket's commits locked. Undefined when git fails. */
+export async function changedFiles(exec: ExecFn, cwd: string, from: string, to: string): Promise<string[] | undefined> {
+	const diff = await git(exec, cwd, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", from, to, "--");
+	if (diff.code !== 0) return undefined;
+	return diff.stdout.split("\0").filter(Boolean).sort();
 }
 
 /** The sentence the loop parks with. */

@@ -15,7 +15,7 @@ With `codemode`, read the plan and the files it names, and run the searches a fi
 
 **Spec** (`## Specs`): read each spec looking for two implementations that both satisfy its words but give users different outcomes; that spec is ambiguous. Try the awkward cases: invalid input, failures, concurrent use, permissions, old versions. Flag a spec that forces an architecture the behavior does not need (design leaked into the spec). Check that each spec's `Check:` would fail if the spec were broken.
 
-**Plan** (`## Tasks`): read each ticket as a fresh agent that never saw the planning conversation. Flag every requirement, path, command, dependency, or decision it would have to guess. Flag two tickets that change the same contract without an order between them. Follow the dependency order: each step must leave the build passing. Each `done:` command must exist and prove the ticket.
+**Plan** (`## Tasks`): read each ticket as a fresh agent that never saw the planning conversation. Flag every requirement, path, command, dependency, or decision it would have to guess. Flag two tickets that change the same contract without an order between them. Follow the dependency order: each step must leave the build passing. Each `done:` command must exist and prove the ticket. Each `(allow)` decision must be the narrowest exact command its reason needs; an acceptance ticket's `! <cmd>` must fail for the missing behavior, not for a typo or a broken import.
 
 **Coverage**: every obligation in a spec has a ticket that implements it and a check that proves it after integration. A spec with no live ticket, or a ticket whose check cannot fail, is a gap.
 

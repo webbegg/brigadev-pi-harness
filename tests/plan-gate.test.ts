@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { approvalOf, approvalState, approvePlan, planFingerprint, readyGate, reviewOf, reviewState, runnableProblems } from "../lib/plan-gate.ts";
+import { acceptanceTickets, allowedCommands, approvalOf, approvalState, approvePlan, planFingerprint, readyGate, reviewOf, reviewState, runnableProblems } from "../lib/plan-gate.ts";
 import { recordPlanReview, type PlanFinding } from "../lib/plan-review.ts";
 
 const HEADER = "# Feature\nObjective: x. Branch: `feat/x`. Delivery: single PR. Tests: `npm test`.";
@@ -22,7 +22,7 @@ describe("readyGate (S1)", () => {
 		assert.equal(gate.ok, true, JSON.stringify(gate.checks));
 		assert.deepEqual(
 			gate.checks.map((c) => c.name),
-			["runnable", "specs", "specs resolve", "specs checked", "specs covered", "reviewed"],
+			["runnable", "specs", "specs resolve", "specs checked", "specs covered", "decisions", "acceptance", "reviewed"],
 		);
 	});
 
@@ -44,7 +44,7 @@ describe("readyGate (S1)", () => {
 	});
 
 	it("reads spec lines with a qualifier before the colon: `- S1 (assumption):`, `- S2 [D1]:`", () => {
-		const gate = readyGate(reviewed(doc(["- S1 (assumption): a thing. Check: `npm test`.", "- S2 [D1]: another. Check: `npm test -- b`."], TICKETS)));
+		const gate = readyGate(reviewed(withDecisions(doc(["- S1 (assumption): a thing. Check: `npm test`.", "- S2 [D1]: another. Check: `npm test -- b`."], TICKETS), ["- D1: use the existing parser."])));
 		assert.equal(gate.ok, true, JSON.stringify(gate.checks));
 	});
 
@@ -59,6 +59,79 @@ describe("readyGate (S1)", () => {
 
 	it("fails a plan without specs", () => {
 		assert.deepEqual(failing(doc([], ["- T1 [S1] inline: one deps: none done: `a` — pending"])).specs, ["## Specs lists no S#"]);
+	});
+});
+
+/** The plan with a `## Decisions` section before `## Tasks`. */
+function withDecisions(text: string, lines: string[]): string {
+	return text.replace("\n## Tasks\n", `\n## Decisions\n${lines.join("\n")}\n\n## Tasks\n`);
+}
+
+describe("decisions and acceptance tickets (plan-first S10)", () => {
+	it("an open question blocks ready; a [D#] a spec names must be a decision; an (allow) line names one command", () => {
+		const text = withDecisions(doc(["- S1 [D1, D4]: a thing. Check: `npm test`.", SPECS[1]], TICKETS), [
+			"- D1: keep the existing parser.",
+			"- D2 (open): which store holds the token?",
+			"- D3 (allow): no command here",
+			"- D5 (allow): `npm install zod@3.23.8` the schema library S1 needs",
+		]);
+		assert.deepEqual(failing(text).decisions, ["D2 is open: decide it in the plan (a decided D# line), then review again", "D3 (allow) names no `command`", "S1 names D4, which is not under ## Decisions"]);
+		const decided = text.replace("- D2 (open): which store holds the token?", "- D2: the OS keychain.").replace("- D3 (allow): no command here", "- D3: no command here").replace("[D1, D4]", "[D1]");
+		assert.equal(failing(decided).decisions, undefined);
+	});
+
+	it("reads decisions above ## Log only: a section after it is outside the approved version and allows nothing (PR 5 R1-001)", () => {
+		const text = `${doc(SPECS, TICKETS)}\n## Decisions\n- D1 (allow): \`rm -rf build\` added after approval\n- D2 (open): later?\n`;
+		assert.deepEqual(allowedCommands(text), []);
+		assert.equal(failing(text).decisions, undefined);
+	});
+
+	it("a decision line it cannot read, an unknown qualifier, or an (allow) with two commands blocks ready: an open question never passes as decided (PR 5 R1-003)", () => {
+		const text = withDecisions(doc(SPECS, TICKETS), [
+			"- D1 (open question): which store?",
+			"- D2 (open) : spaced colon?",
+			"* D3 (open): star bullet?",
+			"- **D4 (open)**: bold?",
+			"  - D5 (open): indented?",
+			"- D6 (allow): `npm i` or `npm ci` either",
+			"Some prose about D7 is fine.",
+		]);
+		assert.deepEqual(failing(text).decisions, [
+			"D1 has an unknown qualifier (open question): use `- D1: ...`, `- D1 (open): ...`, or `- D1 (allow): ...`",
+			"D6 (allow) names more than one `command`: one decision per command",
+			"## Decisions line 2 is not `- D<n>: ...`, `- D<n> (open): ...`, or `- D<n> (allow): ...`: - D2 (open) : spaced colon?",
+			"## Decisions line 3 is not `- D<n>: ...`, `- D<n> (open): ...`, or `- D<n> (allow): ...`: * D3 (open): star bullet?",
+			"## Decisions line 4 is not `- D<n>: ...`, `- D<n> (open): ...`, or `- D<n> (allow): ...`: - **D4 (open)**: bold?",
+			"## Decisions line 5 is not `- D<n>: ...`, `- D<n> (open): ...`, or `- D<n> (allow): ...`: - D5 (open): indented?",
+		]);
+	});
+
+	it("a second ## Decisions heading above ## Log (in a code fence or not) blocks ready: the gate cannot tell which one is the plan's (PR 5 round 2)", () => {
+		const fenced = withDecisions(doc(SPECS, TICKETS), ["- D1 (open): which store?"]).replace("## Specs", "```markdown\n## Decisions\n- D9: example\n```\n\n## Specs");
+		assert.deepEqual(failing(fenced).decisions, ["## Decisions appears 2 times above ## Log: keep one section"]);
+	});
+
+	it("reads the allowed commands of a plan, exact and trimmed", () => {
+		const text = withDecisions(doc(SPECS, TICKETS), ["- D1 (allow): `npm install zod@3.23.8` why", "- D2: `rm -rf x` is not allowed, only mentioned", "- D3 (allow):  `  npm run migrate  ` "]);
+		assert.deepEqual(allowedCommands(text), ["npm install zod@3.23.8", "npm run migrate"]);
+		assert.deepEqual(allowedCommands(doc(SPECS, TICKETS)), []);
+	});
+
+	it("an acceptance ticket commits failing tests (`! <cmd>`), and every ticket on its specs comes after it", () => {
+		const ok = doc(SPECS, [
+			"- T1 [S1] acceptance: tests for S1 deps: none done: `! node --test tests/a.test.ts` — pending",
+			"- T2 [S1] inline: build S1 deps: T1 done: `node --test tests/a.test.ts` — pending",
+			"- T3 [S1,S2] inline: wire S2 deps: T2 done: `npm test` — pending",
+		]);
+		assert.equal(failing(ok).acceptance, undefined, JSON.stringify(failing(ok)));
+		const bad = doc(SPECS, [
+			"- T1 [S1] acceptance: tests for S1 deps: none done: `node --test tests/a.test.ts` — pending",
+			"- T2 [S1] inline: build S1 deps: none done: `node --test tests/a.test.ts` — pending",
+			"- T3 [S2] inline: S2 deps: none done: `npm test` — pending",
+			"- T4 [S1] inline: done before deps: none done: `x` — done abc1234",
+		]);
+		assert.deepEqual(failing(bad).acceptance, ["T1 is an acceptance ticket: its done: must be `! <test command>` (the tests are committed failing)", "T2 links S1 but does not depend on acceptance ticket T1"]);
+		assert.deepEqual(acceptanceTickets(ok).map((t) => t.id), ["T1"]);
 	});
 });
 

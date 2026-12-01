@@ -19,13 +19,13 @@ import {
 	writeFileAtomic,
 	type TicketStatus,
 } from "../../lib/ticket-list.ts";
-import { approvalOf, approvalState } from "../../lib/plan-gate.ts";
+import { allowedCommands, approvalOf, approvalState, isAcceptance } from "../../lib/plan-gate.ts";
 import type { ExecFn } from "../../lib/worktree-snapshot.ts";
-import { ApprovalDoc, approves, DecisionDoc, decisionOf, type AnsweredDecision, type Decision } from "./decision.ts";
+import { ApprovalDoc, approves, DecisionDoc, decisionOf, PlanAllowDoc, type AnsweredDecision, type Decision } from "./decision.ts";
 import { validateDoc } from "./doc.ts";
 import { asExec, nodeExec } from "./exec.ts";
 import { redact } from "./redact.ts";
-import { branchOf, compareIntegrity, integrityReason, takeIntegrity, type Integrity } from "./integrity.ts";
+import { branchOf, changedFiles, compareIntegrity, integrityReason, MAX_LOCKED_FILES, takeIntegrity, type Integrity } from "./integrity.ts";
 import { defaultContainedEnv } from "./contain.ts";
 import { capMessage, CostMeter, DEFAULT_MAX_TURNS, maxTurnsOf, reached, track, type GuardState } from "./cost.ts";
 import { createPrTask, type PrOptions, type PrResult } from "./pr.ts";
@@ -103,6 +103,12 @@ export type TicketInput = {
 	sinceHead?: string;
 	/** The loop task this ticket belongs to (its cost cap and the ledger of its conversations: src/cost.ts). Absent: no cap. */
 	loop?: string;
+	/** The approved plan's `(allow)` commands (plan-first S10): the guard lifts its confirmation for exactly these, in every attempt. */
+	allowed?: string[];
+	/** Locked acceptance test files (plan-first S10), repository-relative: a change to one fails the integrity check. */
+	locked?: string[];
+	/** An acceptance ticket (plan-first S10): on success its result names the files its commits changed, which the loop locks. */
+	acceptance?: boolean;
 };
 
 export type TicketState = { phase: "start"; attempt: number; failure?: string } | { phase: "check"; attempt: number; key: string; conversationId: string };
@@ -113,10 +119,23 @@ export type TicketState = { phase: "start"; attempt: number; failure?: string } 
  * cap before an attempt (`capped`: no worker conversation was started; `resume --cap` runs the ticket again from `startHead`).
  */
 export type TicketResult =
-	| { commit: string; outputTail: string; attempts: number }
-	| { decision: Decision; attempts: number }
-	| { integrity: string[]; attempts: number; startHead: string }
-	| { capped: { spent: number; cap: number }; attempts: number; startHead: string };
+	| { commit: string; outputTail: string; attempts: number; locks?: string[] }
+	| { decision: Decision; attempts: number; locks?: string[] }
+	| { integrity: string[]; attempts: number; startHead: string; locks?: string[] }
+	| { capped: { spent: number; cap: number }; attempts: number; startHead: string; locks?: string[] };
+
+/**
+ * `locks` (plan-first S10): for an acceptance ticket, every outcome names the files its commits changed so far, from the commit it started at (a rerun after
+ * a decision starts from a later one), so the loop locks them all when the ticket finishes. Absent for any other ticket.
+ */
+async function acceptanceFiles(deps: TicketDeps, exec: ExecFn, input: TicketInput, startHead: string | undefined, signal: AbortSignal, head?: string): Promise<{ locks?: string[] }> {
+	if (!input.acceptance || !startHead) return {};
+	const to = head ?? (await deps.head(input.cwd, signal));
+	if (!to || to === startHead) return { locks: [] };
+	const files = await changedFiles(exec, input.cwd, startHead, to);
+	if (files === undefined) throw new Error(`cannot list the files of acceptance ticket ${input.ticketId} (${startHead}..${to})`);
+	return { locks: files };
+}
 
 /**
  * Tools the runner can give the worker: the worker's tool list restricted to what pi-durable's CodingTools provides, plus the
@@ -150,15 +169,30 @@ function createTicketTask(deps: TicketDeps, worker: Worker, extraTools: readonly
 					const spend = await meter.read(runtime, input.loop, context);
 					if (reached(spend.spent, spend.cap)) {
 						const startHead = (await runtime.memo<string>("startHead", context)) ?? "";
-						await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: { capped: spend, attempts: attempt - 1, startHead } } }), context);
+						const locks = await acceptanceFiles(deps, exec, input, startHead, runtime.signal);
+						await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: { capped: spend, attempts: attempt - 1, startHead, ...locks } } }), context);
 						return;
 					}
 					guard = { cap: spend.cap, base: spend.spent };
 				}
 				// What the worker must not touch, as it is before its run (compared in `check`, before the done check is trusted). Memoized: a rerun keeps the first.
-				if ((await runtime.memo<Integrity>(integrityKey(attempt), context)) === undefined) await runtime.memo(integrityKey(attempt), await takeIntegrity(input.cwd, exec, { docPath: input.docPath }), context);
+				if ((await runtime.memo<Integrity>(integrityKey(attempt), context)) === undefined) await runtime.memo(integrityKey(attempt), await takeIntegrity(input.cwd, exec, { docPath: input.docPath, locked: input.locked }), context);
 
-				const brief: TicketBrief = { ticketId: input.ticketId, title: input.title, specs: input.specs, ...(input.spec ? { spec: input.spec } : {}), done: input.done, docPath: input.docPath, attempt, maxAttempts: input.maxAttempts, failure, decision: input.decision };
+				const brief: TicketBrief = {
+					ticketId: input.ticketId,
+					title: input.title,
+					specs: input.specs,
+					...(input.spec ? { spec: input.spec } : {}),
+					done: input.done,
+					docPath: input.docPath,
+					attempt,
+					maxAttempts: input.maxAttempts,
+					failure,
+					decision: input.decision,
+					...(input.allowed?.length ? { allowed: input.allowed } : {}),
+					...(input.locked?.length ? { locked: input.locked } : {}),
+					...(input.acceptance ? { acceptance: true } : {}),
+				};
 				// One worker conversation per attempt, owned by this task and found again by position after a rerun.
 				let conversationId!: string;
 				await runtime.commit(async (tx) => {
@@ -172,6 +206,8 @@ function createTicketTask(deps: TicketDeps, worker: Worker, extraTools: readonly
 					// The approval of a decision's command lives on the conversation the guard decides for: durable (it survives a reopen) and scoped
 					// to this ticket (only its conversations carry it). Only the first attempt's: the approval is for one run of the command.
 					if (attempt === 1 && input.decision?.approved && input.decision.command !== null) (await tx.doc(ApprovalDoc, created.id)).command = input.decision.command;
+					// The approved plan's allowed commands, on every attempt's conversation (plan-first S10).
+					if (input.allowed && input.allowed.length > 0) (await tx.doc(PlanAllowDoc, created.id)).commands = [...input.allowed];
 					// In the commit that creates it: listed in the loop's ledger, and the cap it runs under (its tools are blocked once the loop's spend reaches it).
 					if (guard && input.loop) await track(tx, input.loop, created.id, guard);
 					conversationId = created.id;
@@ -201,16 +237,18 @@ function createTicketTask(deps: TicketDeps, worker: Worker, extraTools: readonly
 				const before = await runtime.memo<Integrity>(integrityKey(attempt), context);
 				if (before) {
 					let changes: string[];
+					let locks: { locks?: string[] } = {};
+					const startHead = (await runtime.memo<string>("startHead", context)) ?? "";
 					try {
-						changes = compareIntegrity(before, await takeIntegrity(input.cwd, exec, { docPath: input.docPath, previous: before }), { featureBranch: branchOf(before.head.ref) });
+						changes = compareIntegrity(before, await takeIntegrity(input.cwd, exec, { docPath: input.docPath, previous: before, locked: input.locked }), { featureBranch: branchOf(before.head.ref) });
+						if (changes.length > 0) locks = await acceptanceFiles(deps, exec, input, startHead, runtime.signal);
 					} catch (error) {
 						if (runtime.signal.aborted) return;
 						throw error;
 					}
 					if (runtime.signal.aborted) return;
 					if (changes.length > 0) {
-						const startHead = (await runtime.memo<string>("startHead", context)) ?? "";
-						await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: { integrity: changes, attempts: attempt - 1, startHead } } }), context);
+						await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: { integrity: changes, attempts: attempt - 1, startHead, ...locks } } }), context);
 						return;
 					}
 				}
@@ -219,7 +257,14 @@ function createTicketTask(deps: TicketDeps, worker: Worker, extraTools: readonly
 				// not used. The question was recorded on the conversation by the tool's own commit, before its run ended.
 				const asked = decisionOf(await runtime.snapshot(DecisionDoc, conversationId as never, context));
 				if (asked) {
-					await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: { decision: asked, attempts: attempt - 1 } } }), context);
+					let locks: { locks?: string[] };
+					try {
+						locks = await acceptanceFiles(deps, exec, input, await runtime.memo<string>("startHead", context), runtime.signal);
+					} catch (error) {
+						if (runtime.signal.aborted) return;
+						throw error;
+					}
+					await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: { decision: asked, attempts: attempt - 1, ...locks } } }), context);
 					return;
 				}
 
@@ -239,19 +284,30 @@ function createTicketTask(deps: TicketDeps, worker: Worker, extraTools: readonly
 				}
 
 				const outputTail = tailOf(run.output);
-				if (run.exitCode === 0 && head !== "" && head !== startHead) {
-					await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: { commit: head, outputTail, attempts: attempt } } }), context);
+				// An acceptance ticket's commits are the locked tests: what they changed, from where the ticket started (plan-first S10).
+				let locks: { locks?: string[] };
+				try {
+					locks = await acceptanceFiles(deps, exec, input, startHead, runtime.signal, head);
+				} catch (error) {
+					if (runtime.signal.aborted) return;
+					throw error;
+				}
+				const tooMany = (locks.locks?.length ?? 0) > MAX_LOCKED_FILES;
+				if (run.exitCode === 0 && head !== "" && head !== startHead && !tooMany) {
+					await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: { commit: head, outputTail, attempts: attempt, ...locks } } }), context);
 					return;
 				}
-				const message = run.exitCode !== 0 ? "done check failed" : "no commit";
-				const detail = run.exitCode !== 0 ? `done check failed (exit ${run.exitCode ?? "signal"}) for \`${input.done}\`:\n${outputTail || "(no output)"}` : "no commit: the done check passed but HEAD did not move; commit the work.";
+				const message = tooMany ? `acceptance ticket changed more than ${MAX_LOCKED_FILES} files` : run.exitCode !== 0 ? "done check failed" : "no commit";
+				const detail = tooMany
+					? `acceptance ticket changed ${locks.locks!.length} files, more than ${MAX_LOCKED_FILES}: every file it commits is locked; commit only the tests (undo the rest).`
+					: run.exitCode !== 0 ? `done check failed (exit ${run.exitCode ?? "signal"}) for \`${input.done}\`:\n${outputTail || "(no output)"}` : "no commit: the done check passed but HEAD did not move; commit the work.";
 				const reason = [workerNote, detail].filter(Boolean).join("\n");
 				if (attempt < input.maxAttempts) {
 					await runtime.commit(() => ({ status: "running", checkpoint: { phase: "start", attempt: attempt + 1, failure: reason } }), context);
 					return;
 				}
 				await runtime.commit(
-					() => ({ status: "terminal", outcome: { status: "failed", error: { message: `${message} after ${attempt} attempt${attempt === 1 ? "" : "s"}`, detail: { reason: message, attempts: attempt, outputTail } } } }),
+					() => ({ status: "terminal", outcome: { status: "failed", error: { message: `${message} after ${attempt} attempt${attempt === 1 ? "" : "s"}`, detail: { reason: message, attempts: attempt, outputTail, ...(tooMany ? {} : locks) } } } }),
 					context,
 				);
 			},
@@ -278,7 +334,7 @@ export type OpenDecision = Decision & { ticketId: string; key: string; round: nu
  * decisions waiting for their ticket to be launched. `approved`: the plan's approval fingerprint when the loop started on an approved plan
  * (plan-first-workflow S4): from then on every pick requires a current approval.
  */
-export type Carry = { owned: Owned; baseline: string; failed: string[]; decisions: OpenDecision[]; rounds: Record<string, number>; answers: Record<string, AnsweredDecision>; epoch: number; approved?: string };
+export type Carry = { owned: Owned; baseline: string; failed: string[]; decisions: OpenDecision[]; rounds: Record<string, number>; answers: Record<string, AnsweredDecision>; epoch: number; approved?: string; locked?: string[]; pendingLocks?: Record<string, string[]> };
 
 type PickState = { phase: "pick"; first: boolean } & Carry;
 /** `since`: set when the ticket parked on an integrity change; the rerun measures "HEAD moved" from there. */
@@ -318,6 +374,25 @@ const lineText = (text: string) => oneLine(text).replaceAll(" — ", " - ");
 
 /** `approved` as a spread: present only when set, so a state without it reads as before. */
 const approvedOf = (state: { approved?: string }) => (state.approved ? { approved: state.approved } : {});
+/** `locked` (plan-first S10: the acceptance tickets' files) as a spread, likewise. */
+const lockedOf = (state: { locked?: string[] }) => (state.locked && state.locked.length > 0 ? { locked: state.locked } : {});
+/** The carried plan state: its approval and its locks. */
+const pendingOf = (pending: Record<string, string[]> | undefined) => (pending && Object.keys(pending).length > 0 ? { pendingLocks: pending } : {});
+const planOf = (state: { approved?: string; locked?: string[]; pendingLocks?: Record<string, string[]> }) => ({ ...approvedOf(state), ...lockedOf(state), ...pendingOf(state.pendingLocks) });
+const union = (...lists: Array<readonly string[] | undefined>) => [...new Set(lists.flatMap((list) => list ?? []))].sort();
+
+/** A list of paths for one Log line: the first five, then a count. */
+const lockList = (paths: readonly string[]) => paths.slice(0, 5).map((path) => oneLine(path)).join(", ") + (paths.length > 5 ? ` (+${paths.length - 5} more)` : "");
+
+/**
+ * The plan policy a worker runs under (plan-first S10): the `(allow)` commands, only when the loop started on an approved plan and the text read now is
+ * that approval's current version (a plan edited since allows nothing; the next pick pauses on it), and the locked acceptance test files.
+ */
+function planPolicy(text: string, state: { approved?: string; locked?: string[] }): { allowed?: string[]; locked?: string[] } {
+	const current = state.approved !== undefined && approvalState(text) === "current" && approvalOf(text)?.fingerprint === state.approved;
+	const allowed = current ? allowedCommands(text) : [];
+	return { ...(allowed.length > 0 ? { allowed } : {}), ...lockedOf(state) };
+}
 
 /** A state saved before a field existed reads with its default. */
 function withDefaults<T extends Carry>(state: T): T {
@@ -387,7 +462,7 @@ function createLoopTask(ticketTask: TicketTask, prTask: ReturnType<typeof create
 				// S4: a loop that started on an approved plan runs only the plan as approved. Checked before the write-back, so an edited spec reopens
 				// its tickets after the new approval, not before. A re-approval moves the fingerprint on.
 				const approval = state.first ? (approvalState(text) === "current" ? approvalOf(text)?.fingerprint : undefined) : state.approved;
-				let carry: Carry = { owned: state.owned, baseline: state.first ? text : state.baseline, failed: state.failed, decisions: state.decisions, rounds: state.rounds, answers: state.answers, epoch: state.epoch, ...approvedOf({ approved: approval }) };
+				let carry: Carry = { owned: state.owned, baseline: state.first ? text : state.baseline, failed: state.failed, decisions: state.decisions, rounds: state.rounds, answers: state.answers, epoch: state.epoch, ...approvedOf({ approved: approval }), ...lockedOf(state), ...pendingOf(state.pendingLocks) };
 				if (carry.approved) {
 					const now = approvalState(text);
 					if (now !== "current") return pause(runtime, context, "plan", `plan changed since its approval (${now}): approve it again with /brigadev:ready, then resume`, { phase: "pick", first: false, ...carry });
@@ -458,7 +533,8 @@ function createLoopTask(ticketTask: TicketTask, prTask: ReturnType<typeof create
 					return runtime.commit(() => ({ status: "terminal", outcome: { status: "failed", error: { message: "the loop's conversation has no model configured" } } }), context);
 				}
 
-				const current = parseTicketList(readFileSync(task.input.docPath, "utf8")).tickets.find((ticket) => ticket.id === state.ticketId);
+				const docText = readFileSync(task.input.docPath, "utf8");
+				const current = parseTicketList(docText).tickets.find((ticket) => ticket.id === state.ticketId);
 				const answered = state.answers[state.ticketId];
 				// A parked ticket (blocked) is launched only with its answer; otherwise the user changed it since the pick.
 				const launchable = current && (current.status === "pending" || current.status === "in_progress" || (current.status === "blocked" && answered !== undefined));
@@ -482,13 +558,15 @@ function createLoopTask(ticketTask: TicketTask, prTask: ReturnType<typeof create
 					loop: String(task.id),
 					...(answered ? { decision: answered } : {}),
 					...(state.since ? { sinceHead: state.since } : {}),
+					...planPolicy(docText, state),
+					...(isAcceptance(current) ? { acceptance: true } : {}),
 				};
 				const answers = Object.fromEntries(Object.entries(state.answers).filter(([id]) => id !== current.id));
 				await runtime.commit(async (tx) => {
 					const childId = await tx.createTask(ticketTask, input, { ownership: { kind: "task", taskId: task.id } });
 					return {
 						status: "waiting",
-						checkpoint: { phase: "record", ticketId: current.id, childId, done, owned: written.owned, baseline: written.baseline, failed: state.failed, decisions: state.decisions, rounds: state.rounds, answers, epoch: state.epoch, ...approvedOf(state), ...(answered ? { answered } : {}) },
+						checkpoint: { phase: "record", ticketId: current.id, childId, done, owned: written.owned, baseline: written.baseline, failed: state.failed, decisions: state.decisions, rounds: state.rounds, answers, epoch: state.epoch, ...planOf(state), ...(answered ? { answered } : {}) },
 						on: [childId],
 						policy: "allSettled",
 					};
@@ -499,6 +577,14 @@ function createLoopTask(ticketTask: TicketTask, prTask: ReturnType<typeof create
 				const state = withDefaults(task.state.checkpoint);
 				const date = new Date(runtime.now()).toISOString().slice(0, 10);
 				const [outcome] = await runtime.outcomes([state.childId as TaskId<TicketResult>], context);
+				// An acceptance ticket's files committed so far (plan-first S10): kept per ticket until it finishes, then locked. A rerun (after a decision, a pause,
+				// or a reset) starts from a later commit, so each run's files are added, never replaced.
+				const reported = outcome.status === "completed" ? ("locks" in outcome.result ? outcome.result.locks : undefined) : outcome.status === "failed" ? (outcome.error.detail as { locks?: string[] } | undefined)?.locks : undefined;
+				const succeeded = outcome.status === "completed" && "commit" in outcome.result;
+				const pending: Record<string, string[]> = { ...(state.pendingLocks ?? {}) };
+				const ticketFiles = union(pending[state.ticketId], reported);
+				delete pending[state.ticketId];
+				if (!succeeded && ticketFiles.length > 0) pending[state.ticketId] = ticketFiles;
 				const carryOf = (written: { owned: Owned; baseline: string }, extra: Partial<Carry> = {}): PickState => ({
 					phase: "pick",
 					first: false,
@@ -510,6 +596,8 @@ function createLoopTask(ticketTask: TicketTask, prTask: ReturnType<typeof create
 					answers: state.answers,
 					epoch: state.epoch,
 					...approvedOf(state),
+					...lockedOf(state),
+					...pendingOf(pending),
 					...extra,
 				});
 
@@ -563,12 +651,21 @@ function createLoopTask(ticketTask: TicketTask, prTask: ReturnType<typeof create
 				}
 
 				let change: Change;
-				if (outcome.status === "completed") {
+				let newLocks: string[] | undefined;
+				if (succeeded && ticketFiles.length > MAX_LOCKED_FILES) {
+					// Each run is bounded by the ticket task; its runs together (after decisions or pauses) are bounded here: not locked, a person decides.
+					const reason = `acceptance ticket changed ${ticketFiles.length} files in its runs, more than ${MAX_LOCKED_FILES}: commit only the tests`;
+					change = { id: state.ticketId, status: "blocked", note: `needs you: ${reason}`, log: `${state.ticketId} blocked: needs you: ${reason}`, own: false };
+				} else if (outcome.status === "completed") {
 					const sha = ("commit" in outcome.result ? outcome.result.commit : "").slice(0, 7);
 					// A reproduce ticket (`! <cmd>`) passed because <cmd> failed: say so, a "passed" would read as the bug being fixed.
 					const inner = expectFailInner(state.done);
 					const proof = inner !== undefined ? `reproduced (${inner} failed as expected)` : `(${state.done} passed)`;
-					change = { id: state.ticketId, status: "done", note: `${sha} ${proof}`, log: `${state.ticketId} done ${sha} ${proof}`, own: true };
+					// An acceptance ticket's files (this run's and earlier runs') are locked from now on (plan-first S10); its Log line names them.
+					const locks = succeeded ? ticketFiles : [];
+					if (locks.length > 0) newLocks = union(state.locked, locks);
+					const lockText = locks.length > 0 ? `; locked: ${lockList(locks)}` : "";
+					change = { id: state.ticketId, status: "done", note: `${sha} ${proof}${locks.length > 0 ? `; locked ${locks.length} file${locks.length === 1 ? "" : "s"}` : ""}`, log: `${state.ticketId} done ${sha} ${proof}${lockText}`, own: true };
 				} else {
 					const reason = outcome.status === "failed" ? outcome.error.message : `ticket run ${outcome.status}${"reason" in outcome && outcome.reason ? `: ${outcome.reason}` : ""}`;
 					const tail = outcome.status === "failed" ? (outcome.error.detail as { outputTail?: string } | undefined)?.outputTail : undefined;
@@ -582,7 +679,7 @@ function createLoopTask(ticketTask: TicketTask, prTask: ReturnType<typeof create
 					// The loop sleeps instead of ending; `resume` starts the count again.
 					return pause(runtime, context, "failures", `two consecutive tickets failed: ${failed.join(", ")}`, carryOf(written, { failed: [] }));
 				}
-				await runtime.commit(() => ({ status: "running", checkpoint: carryOf(written, { failed }) }), context);
+				await runtime.commit(() => ({ status: "running", checkpoint: carryOf(written, { failed, ...(newLocks ? { locked: newLocks } : {}) }) }), context);
 			},
 
 			// Every ticket is done: create the PR loop child and wait for it. One commit creates the child and records its id, so a crash never
@@ -591,9 +688,11 @@ function createLoopTask(ticketTask: TicketTask, prTask: ReturnType<typeof create
 				const state = withDefaults(task.state.checkpoint);
 				const model = (await runtime.agent(context)).model;
 				if (!model) return runtime.commit(() => ({ status: "terminal", outcome: { status: "failed", error: { message: "the loop's conversation has no model configured" } } }), context);
+				// The PR loop's fix tickets run under the same plan policy: its allowed commands and the locked acceptance tests (plan-first S10).
+				const policy = planPolicy(readFileSync(task.input.docPath, "utf8"), state);
 				await runtime.commit(async (tx) => {
-					const childId = await tx.createTask(prTask, { docPath: task.input.docPath, cwd: task.input.cwd, model, loop: String(task.id) }, { ownership: { kind: "task", taskId: task.id } });
-					return { status: "waiting", checkpoint: { phase: "pr-record", childId, owned: state.owned, baseline: state.baseline, failed: state.failed, decisions: state.decisions, rounds: state.rounds, answers: state.answers, epoch: state.epoch, ...approvedOf(state) }, on: [childId], policy: "allSettled" };
+					const childId = await tx.createTask(prTask, { docPath: task.input.docPath, cwd: task.input.cwd, model, loop: String(task.id), ...policy }, { ownership: { kind: "task", taskId: task.id } });
+					return { status: "waiting", checkpoint: { phase: "pr-record", childId, owned: state.owned, baseline: state.baseline, failed: state.failed, decisions: state.decisions, rounds: state.rounds, answers: state.answers, epoch: state.epoch, ...planOf(state) }, on: [childId], policy: "allSettled" };
 				}, context);
 			},
 

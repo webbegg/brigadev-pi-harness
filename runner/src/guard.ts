@@ -10,7 +10,8 @@
 // - The branch rule holds in every mode (extension: normal mode only).
 // - There is no human to answer a "confirm" during a run (Q6): it is denied as `needs you: <reason>`. The route to approval is a decision: the
 //   worker calls `ask_user_choice` with `command` set, the ticket parks, and an approving answer lifts the denial of that exact command string
-//   once in the ticket's rerun (src/decision.ts `commandApproved`). Nothing else is lifted: never-allowed commands, delivery,
+//   once in the ticket's rerun (src/decision.ts `commandApproved`). The approved plan's `(allow)` decisions lift theirs the same way, every time
+//   (plan-first S10, `planAllows`). Nothing else is lifted: never-allowed commands, delivery,
 //   the branch rule, and file rules stay as they are.
 // - Push, merge, publish, and gh pr/release/api writes are always blocked: the runner owns PR delivery.
 // - B1/B3: the credentials are contained by the environment (src/contain.ts) and checked after the fact (src/integrity.ts); this file's string rules and
@@ -31,7 +32,7 @@ import { agentDir, PACKAGE_ROOT, readSettings, type BrigadevSettings } from "../
 import type { ExecFn } from "../../lib/worktree-snapshot.ts";
 import { containmentReason, readOnlyExtraReason } from "./containment-rules.ts";
 import { costBlock } from "./cost.ts";
-import { ASK_TOOL, commandApproved } from "./decision.ts";
+import { ASK_TOOL, commandApproved, planAllows } from "./decision.ts";
 import { nodeExec } from "./exec.ts";
 import { REVIEW_ROLE } from "./review.ts";
 import { READ_ONLY_ROLES, readOnlyToolsFor, RoleDoc, VERIFY_ROLE, VERIFY_TOOLS } from "./verify.ts";
@@ -389,7 +390,7 @@ export function guardExtension(options: GuardOptions) {
 						// A role that cannot be read fails closed: the call must pass both rule sets.
 						const role = await (async () => (await api.snapshot(RoleDoc, api.conversationId, context))?.role ?? "")().catch(() => undefined);
 						const readOnly = role !== undefined && READ_ONLY_ROLES.includes(role);
-						const workerReason = readOnly ? undefined : await guard.decide(call, (command) => commandApproved(api, call, command, context));
+						const workerReason = readOnly ? undefined : await guard.decide(call, async (command) => (await planAllows(api, call, command, context)) || commandApproved(api, call, command, context));
 						const reason = workerReason ?? (role === REVIEW_ROLE ? await reviewer.decide(call) : readOnly || role === undefined ? await verifier.decide(call) : undefined);
 						return reason === undefined ? undefined : { block: reason };
 					} catch (error) {

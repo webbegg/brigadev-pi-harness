@@ -27,6 +27,7 @@ import { readSettings, type BrigadevSettings } from "../../lib/runtime.ts";
 import type { ExecFn } from "../../lib/worktree-snapshot.ts";
 import { worktreeTree } from "../../lib/worktree-tree.ts";
 import { appendLogLine, parseTicketList, writeFileAtomic } from "../../lib/ticket-list.ts";
+import { traceabilitySection, type TraceFix } from "../../lib/traceability.ts";
 import { runContainedCheck } from "./check-run.ts";
 import { defaultContainedEnv } from "./contain.ts";
 import { approves, type AnsweredDecision } from "./decision.ts";
@@ -135,7 +136,8 @@ export interface PrOptions {
 // State
 
 /** `loop`: the ticket loop task this PR loop belongs to, whose cost cap its verify and fix tickets count against (absent: no cap). */
-export type PrInput = { docPath: string; cwd: string; model: ModelRef; loop?: string };
+/** `allowed` and `locked`: the plan policy its fix tickets run under (plan-first S10), from the ticket loop. */
+export type PrInput = { docPath: string; cwd: string; model: ModelRef; loop?: string; allowed?: string[]; locked?: string[] };
 
 /** The terminal result: the PR is merged (by the runner, or already by someone). */
 export type PrResult = { status: "merged"; number: number; url: string; sha: string };
@@ -173,6 +175,8 @@ export type PrCarry = {
 	answers: Record<string, AnsweredDecision>;
 	/** The last PR comment that could not be posted (redacted), shown by `status`; cleared by the next one that is. */
 	warn?: string;
+	/** The fix tickets that finished, with the specs they were linked to: the PR body's traceability matrix (plan-first S10). */
+	traced?: TraceFix[];
 };
 
 type PlainPhase = "check" | "verify" | "review" | "push" | "open" | "wait-ci" | "ready";
@@ -199,7 +203,7 @@ export type PrState =
 	| ({ phase: "stop"; reason: string; next: Next; cost?: true } & PrCarry)
 	| ({ phase: "resume"; reason: string; key: string; next: Next; cost?: true } & PrCarry);
 
-const CARRY_KEYS = ["branch", "sha", "base", "pr", "budget", "fixSeq", "verifyRound", "reviewRound", "revisions", "ledger", "mergeRound", "waits", "stops", "decision", "rounds", "answers", "warn"] as const;
+const CARRY_KEYS = ["branch", "sha", "base", "pr", "budget", "fixSeq", "verifyRound", "reviewRound", "revisions", "ledger", "mergeRound", "waits", "stops", "decision", "rounds", "answers", "warn", "traced"] as const;
 
 /** The carried fields of a state (and nothing else), with a patch applied. */
 function carryOf(state: PrCarry, patch: Partial<PrCarry> = {}): PrCarry {
@@ -275,7 +279,8 @@ export function prTitle(branch: string, docText: string): string {
 }
 
 /** The PR body: objective, the tickets with their commits, the risk tier, the review (its verdict, rounds, risk levels, and ledger), and who opened it. */
-export function prBody(docText: string, risk: { tier: string; categories: string[] } | undefined, review?: { branch: string; ledger: Ledger; cwd: string }): string {
+export function prBody(docText: string, risk: { tier: string; categories: string[] } | undefined, review?: { branch: string; ledger: Ledger; cwd: string }, fixes: readonly TraceFix[] = []): string {
+	const trace = traceabilitySection(docText, fixes);
 	const tickets = parseTicketList(docText).tickets.map((ticket) => `- ${ticket.id}${ticket.title ? ` ${oneLine(ticket.title)}` : ""} — ${ticket.status ?? "pending"}${ticket.note ? ` ${oneLine(ticket.note)}` : ""}`);
 	return [
 		"## Objective",
@@ -284,6 +289,7 @@ export function prBody(docText: string, risk: { tier: string; categories: string
 		"## Tickets",
 		...(tickets.length > 0 ? tickets : ["(none)"]),
 		"",
+		...(trace.length > 0 ? [...trace, ""] : []),
 		`Risk tier: ${risk ? `${risk.tier}${risk.categories.length > 0 ? ` (${risk.categories.join(", ")})` : ""}` : "unknown"}`,
 		"",
 		...(review ? [...reviewSection(review.branch, review.ledger, review.cwd), ""] : []),
@@ -832,6 +838,8 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 					model,
 					...(state.answered ? { decision: state.answered } : {}),
 					...(task.input.loop ? { loop: task.input.loop } : {}),
+					...(task.input.allowed?.length ? { allowed: task.input.allowed } : {}),
+					...(task.input.locked?.length ? { locked: task.input.locked } : {}),
 				};
 				await runtime.commit(async (tx) => {
 					const childId = await tx.createTask(ticketTask, input, { ownership: { kind: "task", taskId: task.id } });
@@ -884,7 +892,8 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 				if (outcome.status === "completed") {
 					const specs = state.specs && state.specs.length > 0 ? ` ${state.specs.join(", ")}` : "";
 					logLine(docPath, dateOf(runtime), `${ticketId} done ${short("commit" in outcome.result ? outcome.result.commit : "")} (fix for ${fixedWhat(origin)}${specs})`);
-					let carry = without(carryOf(state), "decision");
+					// Traced to its specs in the PR body (plan-first S10); bounded like the ledger's lists.
+					let carry = without(carryOf(state, { traced: [...(state.traced ?? []), { id: ticketId, specs: state.specs ?? [] }].slice(-50) }), "decision");
 					if (state.blockers && carry.ledger) {
 						carry = carryOf(carry, { ledger: { ...carry.ledger, fixed: appendLines(carry.ledger.fixed, ...state.blockers.map((blocker) => `${blocker} (${ticketId})`)) } });
 						saveLedger(task.input.cwd, carry);
@@ -954,7 +963,7 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 					const risk = await live(branchRisk(asExec(deps), cwd, riskMapFor(settings)));
 					// An unknown base is read as T2 everywhere (verify and review ran so): the risk line says so rather than the T0 of an unseen diff.
 					const tier = risk ? (risk.baseUnknown ? "T2 (base unknown)" : risk.tier) : undefined;
-					const body = prBody(text, risk && tier ? { tier, categories: Object.keys(risk.categories) } : undefined, state.ledger ? { branch: state.branch, ledger: state.ledger, cwd } : undefined);
+					const body = prBody(text, risk && tier ? { tier, categories: Object.keys(risk.categories) } : undefined, state.ledger ? { branch: state.branch, ledger: state.ledger, cwd } : undefined, state.traced ?? []);
 					const created = await live(
 						withTempFile(body, (file) => deps.exec("gh", ["pr", "create", "--base", base, "--head", state.branch, "--title", prTitle(state.branch, text), "--body-file", file], { cwd, timeout: GH_TIMEOUT })),
 					);

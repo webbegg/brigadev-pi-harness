@@ -1,6 +1,7 @@
 // B2/B3 (the detective layer): what a worker or the verifier must not change is snapshotted before its conversation and compared after it, before the done
 // check or the verdict is trusted. Any change but the feature branch moving parks the loop (the ticket loop's pause, or the PR loop's needs-you) with the list.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
@@ -117,6 +118,35 @@ describe("takeIntegrity and compareIntegrity", () => {
 		assert.equal((await snap()).remote, undefined);
 		const none = await takeIntegrity(ws.root, nodeExec, { docPath: ws.docPath });
 		assert.deepEqual(none.refs, {});
+	});
+
+	it("locked files (plan-first S10): odd names read in one call; a committed or worktree change, a symlink swap, a FIFO, or a delete is seen, without reading a FIFO", async () => {
+		writeFileSync(ws.docPath, docText([T1]));
+		const names = ["plain.txt", "with space.txt", "tab\tname.txt", "star*.txt", "sub/deep.txt"];
+		mkdirSync(join(ws.repo, "sub"), { recursive: true });
+		for (const name of names) writeFileSync(join(ws.repo, name), `v1 ${name}\n`);
+		git(ws.repo, "add", "-A");
+		git(ws.repo, "commit", "-q", "-m", "tests");
+		const lock = () => takeIntegrity(ws.repo, nodeExec, { docPath: docPath(), locked: names });
+		const before = await lock();
+		assert.deepEqual(Object.keys(before.locked ?? {}), names);
+		for (const name of names) assert.match(before.locked![name], /^100644 blob [0-9a-f]{40} [0-9a-f]{64}$/, name);
+		assert.deepEqual(compareIntegrity(before, await lock(), { featureBranch: FEATURE_BRANCH }), [], "nothing changed");
+
+		writeFileSync(join(ws.repo, "with space.txt"), "v2\n");
+		git(ws.repo, "commit", "-qam", "weaken");
+		writeFileSync(join(ws.repo, "tab\tname.txt"), "worktree only\n");
+		rmSync(join(ws.repo, "plain.txt"));
+		rmSync(join(ws.repo, "sub/deep.txt"));
+		git(ws.repo, "rev-parse", "HEAD");
+		execFileSync("ln", ["-s", "/etc/hosts", join(ws.repo, "sub/deep.txt")]);
+		execFileSync("mkfifo", [join(ws.repo, "star*.txt.fifo")]);
+		rmSync(join(ws.repo, "star*.txt"));
+		execFileSync("mv", [join(ws.repo, "star*.txt.fifo"), join(ws.repo, "star*.txt")]);
+		const after = await lock();
+		assert.equal(after.locked!["sub/deep.txt"].split(" ").at(-1), "link:/etc/hosts");
+		assert.equal(after.locked!["star*.txt"].split(" ").at(-1), "other", "a FIFO is not read");
+		assert.deepEqual(compareIntegrity(before, after, { featureBranch: FEATURE_BRANCH }), names.map((name) => `locked acceptance test ${name}`).sort());
 	});
 
 	it("runs no hook and no fsmonitor program of the repository", async () => {

@@ -128,6 +128,33 @@ export const ApprovalDoc = defineDoc<ApprovalState>({
 	checkpointWhen: () => true,
 });
 
+type PlanAllowState = { commands: string[] };
+
+/**
+ * The approved plan's `(allow)` commands (plan-first S10) for this worker conversation, written when the conversation is created from the plan as
+ * approved. Unlike an answered decision, a plan decision is not one-time: the user settled it in planning.
+ */
+export const PlanAllowDoc = defineDoc<PlanAllowState>({
+	kind: "brigadev.plan-allow",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	initial: () => ({ commands: [] }),
+	checkpointWhen: () => true,
+});
+
+/** Whether the approved plan allows exactly `command` (trimmed) for this call's conversation. Fails closed: a nested call, or any read error, is not allowed. */
+export async function planAllows(api: HookApi, call: ToolHookCall, command: string, context: Context): Promise<boolean> {
+	try {
+		if (call.parent !== undefined) return false;
+		const allowed = await api.snapshot(PlanAllowDoc, api.conversationId, context);
+		return (allowed?.commands ?? []).includes(command.trim());
+	} catch {
+		return false;
+	}
+}
+
 type Part = { type?: string; id?: string; name?: string; arguments?: { command?: unknown } };
 
 /**
