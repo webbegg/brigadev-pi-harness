@@ -749,3 +749,72 @@ describe("`$'…'` words are read as bash decodes them (#105)", () => {
 		assert.equal(word("$'a\\u0000b'"), "a\\u0000b");
 	});
 });
+
+describe("command substitution: what a backtick or a double-quoted `$(…)` runs is classified (#104)", () => {
+	const pushes = (command: string) => classifyCommand(command).filter((m) => m.reason === "git push").map((m) => m.push);
+
+	it("classifies the command in backticks like `$(…)`, catastrophic deletes included", () => {
+		assert.ok(hardDenied("echo `rm -rf ~`"));
+		assert.ok(hardDenied("echo $(rm -rf ~)"));
+		assert.deepEqual(kinds("`git push --force origin main`"), [COMMAND_KIND.DESTRUCTIVE]);
+		assert.deepEqual(kinds("x=`git reset --hard`"), [COMMAND_KIND.DESTRUCTIVE]);
+		assert.deepEqual(kinds("ls `npm publish`"), [COMMAND_KIND.PUBLISH]);
+		assert.deepEqual(kinds("echo `echo \\`rm -rf build\\``"), [COMMAND_KIND.DESTRUCTIVE]);
+	});
+
+	it("classifies substitutions inside double quotes, which bash still runs", () => {
+		assert.ok(hardDenied('echo "$(rm -rf ~)"'));
+		assert.ok(hardDenied('echo "`rm -rf ~`"'));
+		assert.ok(hardDenied('echo "a $(echo "$(rm -rf ~)") b"'));
+		assert.deepEqual(kinds('git commit -m "$(git push --force)"'), [COMMAND_KIND.DELIVERY, COMMAND_KIND.DESTRUCTIVE]);
+	});
+
+	it("a push in a substitution, or beside one, is never plain", () => {
+		assert.deepEqual(pushes("`git push origin feat/x`"), [undefined]);
+		assert.deepEqual(pushes('echo "$(git push origin feat/x)"'), [undefined]);
+		assert.deepEqual(pushes("git push origin feat/x && echo `date`"), [undefined]);
+		assert.deepEqual(pushes('git push origin feat/x && echo "$(date)"'), [undefined]);
+	});
+
+	it("a `#` inside a word is not a comment, and a quoted `$(…)` that may end later is read to the end (review of #104)", () => {
+		for (const command of [
+			"echo a\\ #`rm -rf ~`",
+			"echo $(true)#`rm -rf ~`",
+			"echo ${x:- #`rm -rf ~`}",
+			'echo "${x:- #$(rm -rf ~)}"',
+			'echo "$((rm -rf ~) )"',
+			'echo "$(true # )\nrm -rf ~\n)"',
+			'echo "$(case x in x) rm -rf ~;; esac)"',
+			"echo a\\\n#`rm -rf ~`",
+			// Arithmetic has no comments; bash runs the substitution first.
+			"echo $((#`rm -rf ~`))",
+			"(( #`rm -rf ~` ))",
+			"echo $[ 1 #`rm -rf ~` ]",
+			// `$((…); (…))` is two subshells, not arithmetic.
+			'echo "$((echo a); (rm -rf ~))"',
+			// A `)` in `$\'…\'`, `${…}`, or backticks does not close the substitution.
+			"echo \"$(echo $'\\')' ; rm -rf ~ )\"",
+			'echo "$(echo ${x:-)}; rm -rf ~)"',
+			'echo "$(echo `echo )`; rm -rf ~)"',
+			// A quoted `))` does not make it arithmetic: bash skips quoted text when it matches parentheses.
+			"echo \"$((echo '))'; rm -rf ~) )\"",
+			'echo "$((echo "))"; rm -rf ~) )"',
+			'echo "$((echo `echo ))`; rm -rf ~))"',
+		]) {
+			assert.ok(hardDenied(command), command);
+		}
+	});
+
+	it("a quoted `$((…))` that holds quotes may be a substitution: what it runs is classified", () => {
+		assert.deepEqual(kinds('x="$((echo "))"; git push --force) )"'), [COMMAND_KIND.DESTRUCTIVE]);
+		assert.deepEqual(kinds('echo "$(( (1+2) * 3 ))" "$((a > b))"'), []);
+	});
+
+	it("leaves single-quoted, escaped, and commented backticks alone", () => {
+		for (const command of ["echo '`rm -rf ~`'", "echo '$(rm -rf ~)'", "echo \\`rm -rf ~\\`", 'echo "\\`rm -rf ~\\`"', "ls # `rm -rf ~`", "echo `date` \"`whoami`\""]) {
+			assert.deepEqual(kinds(command), [], command);
+		}
+		// Backticks in a `# why:` comment are prose: the push stays plain.
+		assert.deepEqual(pushes("git push -u origin feat/x # why: `npm test` passes"), [{ remote: "origin", ref: "feat/x" }]);
+	});
+});
