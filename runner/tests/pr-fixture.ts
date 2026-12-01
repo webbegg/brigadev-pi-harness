@@ -226,10 +226,26 @@ export function hangOnce(gh: FakeGh, when: "before" | "after", match: (command: 
 	return hit;
 }
 
-/** The verdict a scripted verify conversation returns. */
-export function verdict(blockers: Array<{ summary: string; reproduction: string }> = []): Step {
+/** The verdict a scripted verify conversation returns (a blocker's `spec` defaults to S1). */
+export function verdict(blockers: Array<{ summary: string; reproduction: string; spec?: string }> = [], advisories: Array<{ summary: string; reproduction: string }> = []): Step {
 	return {
 		tool: "verify_verdict",
-		input: { verdicts: [{ spec: "S1", verdict: blockers.length > 0 ? "unmet" : "met", evidence: "ran the probes" }], blockers, advisories: [], regressionTests: [], scratch: [], unverified: [] },
+		input: { verdicts: [{ spec: "S1", verdict: blockers.length > 0 ? "unmet" : "met", evidence: "ran the probes" }], blockers: blockers.map((blocker) => ({ spec: "S1", ...blocker })), advisories, regressionTests: [], scratch: [], unverified: [] },
 	};
 }
+
+export interface ReviewFinding {
+	id: string;
+	severity: "BLOCKER" | "CRITICAL" | "WARNING" | "SUGGESTION";
+	location: string;
+	claim: string;
+	evidence: string;
+	cause: "introduced" | "worsened" | "pre-existing";
+}
+
+/** The findings a scripted review conversation returns. */
+export function findings(list: ReviewFinding[] = [], risk?: Record<string, { level: string; reason: string }>): Step {
+	return { tool: "review_findings", input: { findings: list, reviewed: "read the diff and the touched files", ...(risk ? { risk } : {}) } };
+}
+
+export const finding = (patch: Partial<ReviewFinding> = {}): ReviewFinding => ({ id: "R3-001", severity: "CRITICAL", location: "app.js:1", claim: "the app crashes on empty input", evidence: "node app.js '' → TypeError", cause: "introduced", ...patch });

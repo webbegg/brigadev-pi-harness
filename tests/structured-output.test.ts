@@ -59,6 +59,14 @@ describe("validateAgainstSchema", () => {
 		assert.deepEqual(validateAgainstSchema({ type: "string", minLength: 2 }, "a"), ["$: expected at least 2 characters"]);
 	});
 
+	it("checks a string pattern (unicode, whole value only when the pattern anchors it); a pattern that does not compile is a violation, never a pass", () => {
+		const spec = { type: "string", pattern: "^(?:none|[SA]\\d+(?:, ?[SA]\\d+)*)$" };
+		assert.deepEqual(validateAgainstSchema(spec, "S1, A2"), []);
+		assert.deepEqual(validateAgainstSchema(spec, "S1 and S2"), ["$: does not match ^(?:none|[SA]\\d+(?:, ?[SA]\\d+)*)$"]);
+		assert.deepEqual(validateAgainstSchema({ type: "string", pattern: "(" }, "x"), ["$: the schema's pattern does not compile"]);
+		assert.deepEqual(validateAgainstSchema({ pattern: "^a$" }, 1), [], "a pattern applies to strings only");
+	});
+
 	it("checks minProperties on objects", () => {
 		const object = { type: "object", minProperties: 1, properties: { a: { type: "string" } } };
 		assert.deepEqual(validateAgainstSchema(object, {}), ["$: expected at least 1 property"]);

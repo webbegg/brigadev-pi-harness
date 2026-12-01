@@ -72,7 +72,7 @@ describe("ticket loop (S2)", () => {
 			assert.match(retry.system, /never\.txt/);
 		}
 		// The worker prompt, the ticket, and the done command reach the conversation.
-		assert.match(worker.prompts[0].system, /bounded implementation writer/);
+		assert.match(worker.prompts[0].system, /the brigadev runner's ticket worker/);
 		assert.match(worker.prompts[0].system, /id: T1/);
 		assert.match(worker.prompts[0].system, /done command: `test -f t1\.txt`/);
 		assert.ok(worker.prompts[0].system.includes(ws.docPath));

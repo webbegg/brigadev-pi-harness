@@ -273,6 +273,7 @@ const VERIFY_CASES: Case[] = [
 	{ name: "read a file", call: () => ({ name: "read", arguments: { path: "README.md" } }), expect: "allow" },
 	{ name: "read a secret still blocked", call: () => ({ name: "read", arguments: { path: ".env" } }), expect: /may hold secrets/ },
 	{ name: "the verdict tool", call: () => ({ name: "verify_verdict", arguments: {} }), expect: "allow" },
+	{ name: "the review's findings tool (plan-first S9)", call: () => ({ name: "review_findings", arguments: {} }), expect: "allow" },
 	{ name: "write is not a verifier tool", call: () => ({ name: "write", arguments: { path: "a.ts", content: "x" } }), expect: /unknown tool write/ },
 	{ name: "edit is not a verifier tool", call: () => ({ name: "edit", arguments: { path: "a.ts", edits: [] } }), expect: /unknown tool edit/ },
 	{ name: "check and ask_user_choice are worker tools", call: () => ({ name: "check", arguments: {} }), expect: /unknown tool check/ },

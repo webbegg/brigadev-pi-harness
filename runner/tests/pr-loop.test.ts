@@ -113,7 +113,7 @@ describe("happy path (A2)", () => {
 
 		const waiting = await asleepAt(id, "wait-ci");
 		assert.equal(waiting.url, "https://github.com/acme/repo/pull/1");
-		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "VERIFY"], "T2: verify ran once, after the ticket");
+		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "VERIFY", "REVIEW"], "T2: verify, then review, each once, after the ticket");
 		assert.match(worker.prompts[1].system, /read-only/i);
 		assert.match(worker.prompts[1].system, /verify_verdict/);
 		assert.equal(gh.pushes().length, 1);
@@ -168,10 +168,10 @@ describe("happy path (A2)", () => {
 		assert.deepEqual([done.state, done.merged?.number], ["done", 1]);
 	});
 
-	it("a T1 branch skips verify", async () => {
+	it("a T1 branch is verified and reviewed too (plan-first S9: no person sees unattended work before the PR)", async () => {
 		const { worker, id } = await begin({});
 		await asleepAt(id, "wait-ci");
-		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1"], "no VERIFY conversation");
+		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "VERIFY", "REVIEW"]);
 		assert.equal(gh.pushes().length, 1);
 	});
 
@@ -210,8 +210,8 @@ describe("CI failure → fix → push again (A3)", () => {
 		const firstSha = gh.remoteSha(FEATURE_BRANCH);
 		await atMerge(id);
 
-		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "FIX-1"]);
-		const brief = worker.prompts[1].system;
+		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "VERIFY", "REVIEW", "FIX-1"], "a CI fix is pushed, not verified again");
+		const brief = worker.prompts[3].system;
 		assert.match(brief, /CI failed on [0-9a-f]{7}: test/);
 		assert.match(brief, /FAIL: expected 1, got 2/, "the filtered failure log");
 		assert.match(brief, /failing test first \(RED\), then fix it, run the suite \(GREEN\), and commit/);
@@ -234,7 +234,7 @@ describe("CI failure → fix → push again (A3)", () => {
 		gh.checks = () => (gh.pushes().length >= 5 ? [PASS] : [FAIL]);
 		const { worker, id } = await begin({ "FIX-1": commitFile("fix1.js"), "FIX-2": commitFile("fix2.js"), "FIX-3": commitFile("fix3.js"), "FIX-4": commitFile("fix4.js") });
 		const stopped = await atStop(id);
-		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "FIX-1", "FIX-2", "FIX-3"], "three attempts, no fourth");
+		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "VERIFY", "REVIEW", "FIX-1", "FIX-2", "FIX-3"], "three attempts, no fourth");
 		assert.equal(gh.pushes().length, 4);
 		assert.match(stopped.reason ?? "", /3 fix attempts used; the last failure: CI failed on/);
 		assert.deepEqual(gh.comments.map((c) => c.body.split("\n")[0]), [`Needs you: ${stopped.reason}`], "one comment");
@@ -246,7 +246,7 @@ describe("CI failure → fix → push again (A3)", () => {
 		const resumed = await resumeLoop(runner!, ws.docPath);
 		assert.deepEqual([resumed.code, resumed.result], [0, "delivered"], resumed.text);
 		await atMerge(id);
-		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "FIX-1", "FIX-2", "FIX-3", "FIX-4"], "the fresh budget ran a fourth fix, at the phase that stopped (CI)");
+		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "VERIFY", "REVIEW", "FIX-1", "FIX-2", "FIX-3", "FIX-4"], "the fresh budget ran a fourth fix, at the phase that stopped (CI)");
 		assert.equal(gh.comments.length, 2, "the needs-you comment, then the merge-ready one");
 		assert.equal(gh.creates().length, 1);
 	});
@@ -267,9 +267,9 @@ describe("a fix ticket's decision parks like a normal ticket's (S4, S9)", () => 
 		const answered = await answerDecision(runner!, ws.docPath, "FIX-1", "2");
 		assert.deepEqual([answered.code, answered.result], [0, "delivered"], answered.text);
 		await atMerge(id);
-		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "FIX-1", "FIX-1"], "the same fix ticket ran again, not FIX-2");
-		assert.match(worker.prompts[2].system, /answer: Delete/);
-		assert.match(worker.prompts[2].system, /attempt: 1 of 1/);
+		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "VERIFY", "REVIEW", "FIX-1", "FIX-1"], "the same fix ticket ran again, not FIX-2");
+		assert.match(worker.prompts[4].system, /answer: Delete/);
+		assert.match(worker.prompts[4].system, /attempt: 1 of 1/);
 		assert.equal((await answerDecision(runner!, ws.docPath, "FIX-1", "1")).result, "duplicate", "a second answer is a final duplicate");
 		assert.equal(gh.pushes().length, 2);
 	});
@@ -280,14 +280,15 @@ describe("verify on T2 (A4)", () => {
 		const blocker = { summary: "login accepts an empty password", reproduction: "node auth-probe.js → prints ok (expected: rejected)" };
 		const { worker, id } = await begin({ VERIFY: (run) => [verdict(run === 1 ? [blocker] : [])], "FIX-1": commitFile("fix1.js") }, "auth.js");
 		await asleepAt(id, "wait-ci");
-		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "VERIFY", "FIX-1", "VERIFY"]);
+		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "VERIFY", "FIX-1", "VERIFY", "REVIEW"]);
 		const brief = worker.prompts[2].system;
 		assert.match(brief, /login accepts an empty password/);
 		assert.match(brief, /reproduction: node auth-probe\.js/);
 		assert.match(brief, /failing test first \(RED\)/);
 		assert.equal(gh.pushes().length, 1, "pushed once, after the clean second verdict");
 		assert.equal(gh.remoteSha(FEATURE_BRANCH), git(ws.repo, "rev-parse", "HEAD"), "the push carries the fix commit");
-		assert.ok(logLines().some((line) => /verify round 1: 1 blocker$/.test(line)));
+		assert.ok(logLines().some((line) => /verify round 1: 1 blocker \(S1\)$/.test(line)));
+		assert.match(brief, /- linked specs: S1$/m, "the fix is linked to the blocker's S# (plan-first S9)");
 		assert.ok(logLines().some((line) => /verify round 2: clean/.test(line)));
 	});
 
@@ -753,7 +754,7 @@ describe("a final-check failure is fixed", () => {
 		const prDeps: PrDeps = { ...prDepsOf(gh), suite: async (cwd, signal) => (++runs === 1 ? { exitCode: 1, tail: "FAIL: 1 failing (synthetic)" } : prDepsOf(gh).suite(cwd, signal)) };
 		const { worker, id } = await begin({ "FIX-1": commitFile("healed.js") }, "app.js", prDeps);
 		await asleepAt(id, "wait-ci");
-		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "FIX-1"]);
+		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "FIX-1", "VERIFY", "REVIEW"]);
 		assert.match(worker.prompts[1].system, /The final check \(the full suite\) failed with exit 1:\nFAIL: 1 failing \(synthetic\)/);
 		assert.match(worker.prompts[1].system, /done command: `true`/, "the suite command of the project");
 		assert.equal(gh.pushes().length, 1, "one push, of the fixed head");

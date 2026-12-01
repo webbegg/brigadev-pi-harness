@@ -157,6 +157,6 @@ export function compareIntegrity(before: Integrity, after: Integrity, options: C
 }
 
 /** The sentence the loop parks with. */
-export const integrityReason = (who: "worker" | "verifier", changes: readonly string[]): string => `the ${who} changed ${changes.join(", ")}; check them, then resume`;
+export const integrityReason = (who: "worker" | "verifier" | "reviewer", changes: readonly string[]): string => `the ${who} changed ${changes.join(", ")}; check them, then resume`;
 
 export { sha256 as hashText };

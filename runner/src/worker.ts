@@ -1,11 +1,13 @@
-// The worker conversation's instructions: `assets/agents/brigadev-worker.md` (via lib/agents.ts) plus the ticket.
+// The worker conversation's instructions: the runner's own worker prompt, `runner/agents/worker.md` (via lib/agents.ts), plus the ticket. Not the
+// interactive `assets/agents/brigadev-worker.md`: that one reports to a parent, never commits, and stops with `interaction_required`, which the
+// runner contradicts (plan-first S9).
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseAgent, type FrontmatterParser } from "../../lib/agents.ts";
 import { expectFailInner } from "../../lib/ticket-list.ts";
 import type { AnsweredDecision } from "./decision.ts";
 
-export const WORKER_AGENT_PATH = fileURLToPath(new URL("../../assets/agents/brigadev-worker.md", import.meta.url));
+export const WORKER_AGENT_PATH = fileURLToPath(new URL("../agents/worker.md", import.meta.url));
 
 /** Minimal `---` frontmatter reader: `key: value` lines, surrounding quotes removed. */
 export const parseFrontmatter: FrontmatterParser = (content) => {
@@ -73,14 +75,6 @@ function reproduceSection(inner: string): string[] {
 export function workerInstructions(worker: Worker, brief: TicketBrief): string {
 	const lines = [
 		worker.systemPrompt,
-		"",
-		"## Runner mode",
-		"You are driven by the unattended brigadev runner, one ticket per conversation, with no one to answer questions during a run.",
-		"You never pick a product or design option yourself, not even a reversible one: call `ask_user_choice` (a focused question, 2-6 options, your recommendation). That ends your attempt without a failure; the ticket parks until the user answers and then runs again with the answer in this brief.",
-		"Differences from the interactive workflow above: you MUST commit your finished work with `git commit` on the current branch (the runner proves the ticket by running the done command and checking that HEAD moved); there are no skills or sub-agents to load.",
-		"Run the project's tests with the `check` tool, not with bash: `check` records the run as evidence. Run `check` before you commit so the commit holds tested work; the runner runs the full suite again before it pushes.",
-		"The runner delivers: `git push`, merges, publishing, and `gh pr`/`gh release` commands are always blocked. A command blocked with `needs you:` is one only a person may approve (a destructive command, a dependency change, a commit off a feature branch): do not retry it; continue without it. If the ticket cannot be done without that command, call `ask_user_choice` with `command` set to the exact command string and an option whose label starts with `Approve`.",
-		"Your file tools reach only this worktree; the feature document and the evidence log are the runner's and read-only to you.",
 		"",
 		"## Ticket",
 		`- id: ${brief.ticketId}`,

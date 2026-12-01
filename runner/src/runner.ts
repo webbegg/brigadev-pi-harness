@@ -23,6 +23,7 @@ import { RunsCache } from "./runs-cache.ts";
 import { decisionKey, deliver } from "./signals.ts";
 import { createTasks, defaultDeps, LOOP_TASK, TICKET_TASK, type LoopInput, type PauseKind, type LoopResult, type LoopState, type OpenDecision, type TicketDeps, type TicketInput, type TicketResult, type TicketState } from "./tasks.ts";
 import { doneTimeoutMs } from "./shell.ts";
+import { createReviewTool, type Reviewer } from "./review.ts";
 import { createVerdictTool, type Verifier } from "./verify.ts";
 import type { Worker } from "./worker.ts";
 
@@ -40,6 +41,8 @@ export interface RunnerOptions {
 	worker?: Worker;
 	/** The verify conversation's prompt (default: assets/agents/brigadev-verify.md). */
 	verifier?: Verifier;
+	/** The review conversation's prompt (default: assets/agents/review-4r.md). */
+	reviewer?: Reviewer;
 	/** pi-durable run policy (retry, progress intervals, ...); defaults otherwise. */
 	settings?: HarnessSettings;
 	context?: Context;
@@ -202,7 +205,8 @@ export async function openRunner(options: RunnerOptions): Promise<Runner> {
 	const checkTool = createCheckTool({ cwd, settings, shellEnv: containment.env, maxTimeoutMs: shell.timeoutMs });
 	const askTool = createAskTool();
 	const verdictTool = createVerdictTool();
-	const { loop, ticket, pr, meter } = createTasks(options.deps ?? defaultDeps, options.worker, [checkTool, askTool], { deps: options.prDeps, verifier: options.verifier, verdictTool, settings: pinned, shell }, shell);
+	const reviewTool = createReviewTool();
+	const { loop, ticket, pr, meter } = createTasks(options.deps ?? defaultDeps, options.worker, [checkTool, askTool], { deps: options.prDeps, verifier: options.verifier, verdictTool, reviewer: options.reviewer, reviewTool, settings: pinned, shell }, shell);
 	const registry = createRegistry();
 	registry.install(CodingTools);
 	// S5: every tool call of a worker conversation (nested ones too) goes through the brigadev guard rules.
@@ -210,6 +214,7 @@ export async function openRunner(options: RunnerOptions): Promise<Runner> {
 	registry.install(defineExtension({ name: "brigadev-check", tools: [checkTool] }));
 	registry.install(defineExtension({ name: "brigadev-decision", tools: [askTool] }));
 	registry.install(defineExtension({ name: "brigadev-verify", tools: [verdictTool] }));
+	registry.install(defineExtension({ name: "brigadev-review", tools: [reviewTool] }));
 	registry.install(defineExtension({ name: "brigadev-runner", tasks: [loop, ticket, pr] }));
 
 	const harness = await Harness.open(

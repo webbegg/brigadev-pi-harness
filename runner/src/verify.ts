@@ -11,14 +11,15 @@ import { defineDoc, defineTool } from "@earendil-works/pi-durable";
 import { arr, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { parseAgent } from "../../lib/agents.ts";
 import { loadOutputSchema, validateAgainstSchema } from "../../lib/structured-output.ts";
+import { REVIEW_ROLE, REVIEW_TOOL } from "./review.ts";
 import { parseFrontmatter } from "./worker.ts";
 
 export const VERIFY_AGENT_PATH = fileURLToPath(new URL("../../assets/agents/brigadev-verify.md", import.meta.url));
 export const VERIFY_SCHEMA_PATH = fileURLToPath(new URL("../../assets/agents/brigadev-verify.schema.json", import.meta.url));
 
 export const VERDICT_TOOL = "verify_verdict";
-/** What a verify conversation may call; the guard blocks everything else. */
-export const VERIFY_TOOLS: readonly string[] = ["read", "bash", VERDICT_TOOL];
+/** What a read-only conversation (verify, review) may call; the guard blocks everything else. Each is configured with its own result tool only. */
+export const VERIFY_TOOLS: readonly string[] = ["read", "bash", VERDICT_TOOL, REVIEW_TOOL];
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Role: which rules the guard applies to a conversation
@@ -36,6 +37,8 @@ export const RoleDoc = defineDoc<RoleState>({
 	checkpointWhen: () => true,
 });
 export const VERIFY_ROLE = "verify";
+/** The roles the guard decides with the read-only rules only (src/review.ts adds the review conversation's). */
+export const READ_ONLY_ROLES: readonly string[] = [VERIFY_ROLE, REVIEW_ROLE];
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The verdict
@@ -43,7 +46,14 @@ export const VERIFY_ROLE = "verify";
 export interface Blocker {
 	summary: string;
 	reproduction: string;
+	/** The spec items it breaks or leaves unmet (`S2`, `S2, S5`), or `none`. Required by the schema; a verdict recorded before it was may lack it. */
 	spec?: string;
+}
+
+/** The `S#`/`A#` the blockers name, in order, once each: a fix ticket's linked specs. */
+export function blockerSpecs(blockers: readonly Blocker[]): string[] {
+	const specs = blockers.flatMap((blocker) => (blocker.spec ?? "").split(/\s*,\s*/)).filter((spec) => /^[SA]\d+$/.test(spec));
+	return [...new Set(specs)];
 }
 export interface Verdict {
 	verdicts: Array<{ spec: string; verdict: string; evidence: string }>;
@@ -78,7 +88,9 @@ export function verdictOf(state: Readonly<VerdictState> | undefined): Verdict | 
 
 const Parameters = obj({
 	verdicts: arr(obj({ spec: str({ minLength: 1 }), verdict: oneOf(["met", "unmet", "not implemented", "out of scope", "unverified"]), evidence: str({ minLength: 1 }) }), { minItems: 1, description: "One verdict per in-scope spec item (S# or A#)" }),
-	blockers: arr(obj({ summary: str({ minLength: 1 }), reproduction: str({ minLength: 1 }), spec: opt(str()) }), { description: "Defects the change caused, or in-scope items left unmet, each with its reproduction; empty when there are none" }),
+	blockers: arr(obj({ summary: str({ minLength: 1 }), reproduction: str({ minLength: 1 }), spec: str({ minLength: 1, description: "The S# it breaks or leaves unmet (S2, or S2, S5), or none" }) }), {
+		description: "Defects the change caused, or in-scope items left unmet, each with its reproduction and its spec items; empty when there are none",
+	}),
 	advisories: arr(obj({ summary: str({ minLength: 1 }), reproduction: str({ minLength: 1 }) })),
 	regressionTests: arr(obj({ path: str({ minLength: 1 }), covers: str({ minLength: 1 }), reproduction: opt(str()), content: opt(str()) })),
 	scratch: arr(str(), { description: "Exact scratch directories you created" }),
@@ -141,7 +153,7 @@ export function verifyInstructions(verifier: Verifier, brief: VerifyBrief): stri
 		"",
 		"## Runner mode",
 		"You are driven by the unattended brigadev runner, which opens a PR for this branch next. You are read-only: your tools are `read` and `bash` (probes, setup, builds) and the verdict tool. You have no write or edit tool, and the guard blocks `git commit` and every git command that changes state, and any bash write inside the worktree: run probes in a scratch copy as described above.",
-		`Return by calling \`${VERDICT_TOOL}\` once, last (this runner's \`structured_output\`): its fields are the ones described above. That call ends your run. A blocker is turned into a fix ticket whose instructions are your summary and reproduction, so write each reproduction as a command and the failing line.`,
+		`Return by calling \`${VERDICT_TOOL}\` once, last (this runner's \`structured_output\`): its fields are the ones described above. That call ends your run. A blocker is turned into a fix ticket whose instructions are your summary and reproduction, linked to its \`spec\` items, so write each reproduction as a command and the failing line, and name the S# it breaks.`,
 		"There is no skill or sub-agent to load, and no one to answer questions.",
 		"",
 		"## Target",

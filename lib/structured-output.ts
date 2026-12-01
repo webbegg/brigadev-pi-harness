@@ -41,6 +41,15 @@ function check(schema: JsonSchema, value: unknown, path: string, errors: string[
 	if (typeof value === "string" && typeof schema.minLength === "number" && value.length < schema.minLength) {
 		errors.push(`${path}: expected at least ${schema.minLength} characters`);
 	}
+	if (typeof value === "string" && typeof schema.pattern === "string") {
+		let pattern: RegExp | undefined;
+		try {
+			pattern = new RegExp(schema.pattern, "u");
+		} catch {
+			errors.push(`${path}: the schema's pattern does not compile`);
+		}
+		if (pattern && !pattern.test(value)) errors.push(`${path}: does not match ${schema.pattern}`);
+	}
 	if (Array.isArray(value)) {
 		if (typeof schema.minItems === "number" && value.length < schema.minItems) {
 			errors.push(`${path}: expected at least ${schema.minItems} item${schema.minItems === 1 ? "" : "s"}`);
