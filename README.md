@@ -48,6 +48,7 @@ The `subagent` tool runs an agent in its own `pi --mode json` process, synchrono
 - `brigadev-explore`: read-only exploration.
 - `brigadev-worker`: bounded writer; needs narrow `allowedEditSurfaces`, parallel writers must be disjoint.
 - `brigadev-verify`: independent verifier for high-risk changes; needs `Risk: <category>`; works with or without a feature document.
+- `brigadev-plan-review`: independent review of one exact version of a plan before approval (spec, plan, and coverage lenses; P0–P3). Needs `featureDoc`; code writes its task and records its result as the plan's `Reviewed:` line.
 - `review-4r`: one pass over a frozen diff with the four lenses (Risk, Readability, Reliability, Resilience), plus side-effect, performance, and backward-compatibility ratings.
 - `brigadev-reproduce`: bug lane; writes one failing test that shows the reported symptom (test paths only), or reports what was tried. Never fixes.
 - `brigadev-analyze`: feature lane, read-only; a probe that fails on the current code, numbered specs, docs scope, backward compatibility.
@@ -79,7 +80,7 @@ Per field, a launch resolves: session profile, default profile, agent frontmatte
 | `/brigadev:stats [all\|<N>d]` | Cost by phase, context percentiles, cache rebuilds, gate blocks, outcomes (the close line's `Outcome:`, per workflow) and failed subagent runs per agent, from Pi's session logs |
 | `alt+g`, `/brigadev:changes` | Uncommitted files and diffs (read-only) |
 | `alt+a`, `/brigadev:runs` | Agents viewer: every subagent run with its thread (read-only) |
-| `/brigadev:ready [feature-doc]` | Ready gate of a plan (runnable tickets; specs resolved, checked, and covered) and, after one confirm, the `Approved:` receipt for this exact version, which `brigadev-runner start` requires. Only you can approve: the guard blocks the agent from writing the line |
+| `/brigadev:ready [feature-doc]` | Ready gate of a plan (runnable tickets; specs resolved, checked, and covered; a clean `brigadev-plan-review` of this version) and, after one confirm, the `Approved:` receipt for this exact version, which `brigadev-runner start` requires. Only you can approve: the guard blocks the agent from writing the line |
 | `/brigadev:retro <runId>` | Close a subagent run with its outcome (success, flawed, blocked, manual); flawed drafts an eval case after a confirm |
 | `/brigadev:ps` | Background processes started with `bg_start` |
 | `/brigadev:web [start\|open\|stop\|status]` | Local web UI for this session: a board of the loop (subagents, checks, commits, your decisions, prompts waiting on you), detail panels, and a composer (send, steer, abort). `open` prints a new one-time link |
@@ -131,6 +132,7 @@ The page is a board with one column per loop step: Explore, Decide, Implement, C
 
 - Each plan shows its ready gate (`ready`, or `not ready · N checks`) and its approval (`not approved`, `approved <date>`, or `changed since approved`). The count on the button is the plans that are ready and waiting for you.
 - A plan opens rendered. Each spec and ticket has a **Comment** button that starts a message in the box below with `[plan <path> · S3] `: ask a question or ask for a change, and the agent edits the plan and logs why in `## Log`. The view follows the file: it updates after each tool call and every 2 s.
+- **Review** asks the agent to run `brigadev-plan-review` on the version on disk. Its findings (P0–P3) show at the spec or ticket they name; open P0–P2 keep the gate failing until the plan is corrected and reviewed again.
 - **Approve** (enabled when the gate passes) asks once, then sends the plan's file name and the fingerprint the page shows. Pi writes the same `Approved:` receipt as `/brigadev:ready`, only if the plan still has that fingerprint and passes the gate; otherwise the page says why (for example, it changed since you read it). The `## Log` line says `(web UI)`, and the terminal is told.
 - An approved plan offers **Build here** (asks the agent to build it in this session) and the `brigadev-runner start <doc>` command with a copy button.
 - The runner's board has no plan view: approve in Pi.
