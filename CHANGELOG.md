@@ -12,6 +12,8 @@
 
 - `brigadev-runner start` refuses a plan that fails the ready gate or has no current approval (exit 1, naming `/brigadev:ready`). A loop started on an approved plan pauses (`plan changed since its approval`) when the plan is edited or the approval removed, and continues after a new approval and `resume`. Docs that ran before need a plan review and `/brigadev:ready` once.
 
+## [0.29.6] - 2026-12-01
+
 ### Fixed
 
 - Web UI: the status strip showed `null` next to `Idle`.
