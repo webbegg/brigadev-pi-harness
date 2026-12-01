@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Tests: the runner PR loop's recovery and reporting paths (#92). A failed `git merge --abort` stops mid-merge and `resume` goes back to the sync; closing during the pause between base fetch tries starts no further fetch; no base warning when the base moved to a commit the branch already has; the `cannot check the base it merged onto` line for a git error and for an undecidable `contains`. The fake PR now makes a real merge commit by default, so a stray `cannot check` in older merge tests fails them; on a git older than 2.38 (no `git merge-tree --write-tree`) the tests that need one are skipped with that reason.
+
 ### Fixed
 
 - A session push grant covered a push over ssh whose ssh config runs a local program for the remote's host (`ProxyCommand`, `Match exec`, …), which the grant never read (#96). Such a push now asks every time, with no session answer. The guard reads `~/.ssh/config`, `/etc/ssh/ssh_config`, and their `Include`s without running ssh, and counts what it cannot read for sure; an ssh command of git's own (`core.sshCommand`, `GIT_SSH`, `GIT_SSH_COMMAND`), an askpass ssh would run, a push URL whose ssh host is not a plain name or address, and a scheme git hands to a `git-remote-<scheme>` helper also get no grant.

@@ -45,6 +45,13 @@ export interface FakePr {
 	mergeCommit?: string;
 }
 
+/**
+ * Whether this git can make the fake merge commit (`git merge-tree --write-tree`, git >= 2.38). Read once. On an older git `pr merge` makes none (GitHub
+ * shows no merge commit, so the PR loop logs `cannot check the base it merged onto`), and the tests that need one skip with `NEEDS_MERGE_TREE`.
+ */
+export const MERGE_TREE = ((version) => (version ? Number(version[1]) * 1000 + Number(version[2]) >= 2038 : false))(/(\d+)\.(\d+)/.exec(execFileSync("git", ["--version"], { encoding: "utf8" })));
+export const NEEDS_MERGE_TREE = MERGE_TREE ? false : "needs git >= 2.38 (`git merge-tree --write-tree`) for the fake merge commit";
+
 /** `gh` as the PR loop calls it: `pr view|create|comment|merge`, `run view --log-failed`; every call is recorded. git passes through to the real one. */
 export class FakeGh {
 	prs: FakePr[] = [];
@@ -57,8 +64,8 @@ export class FakeGh {
 	/** The checks a PR shows for its head sha (default: one passing check). */
 	checks: (sha: string) => unknown[] = () => [PASS];
 	logs: Record<string, string> = { "101": "FAIL: expected 1, got 2\n  at suite.test" };
-	/** `pr merge` also makes the merge commit on the remote's base, as GitHub does (first parent: the base as it is then; second: the head). Off by default. */
-	mergeOnRemote = false;
+	/** `pr merge` also makes the merge commit on the remote's base, as GitHub does (first parent: the base as it is then; second: the head). On by default (needs `MERGE_TREE`). */
+	mergeOnRemote = MERGE_TREE;
 	/** `pr merge` answers 0 and leaves the PR open, as a repository with a merge queue does (the PR is only enqueued). */
 	queueMerges = false;
 	/** Runs around each command, to interrupt it (crash tests) or to change the world (a draft, a moved head). */
@@ -118,7 +125,7 @@ export class FakeGh {
 
 	/** A merge commit of the PR's head onto its base, in the bare remote (`git merge-tree --write-tree`, no worktree); the base ref moves to it. */
 	private mergeOnBase(pr: FakePr): string {
-		const bare = (...args: string[]) => execFileSync("git", ["--git-dir", this.remote, ...args], { encoding: "utf8" }).trim();
+		const bare = (...args: string[]) => execFileSync("git", ["--git-dir", this.remote, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 		const base = bare("rev-parse", `refs/heads/${pr.base}`);
 		const head = bare("rev-parse", `refs/heads/${pr.head}`);
 		const tree = bare("merge-tree", "--write-tree", base, head);

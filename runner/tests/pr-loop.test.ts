@@ -10,7 +10,7 @@ import { answerDecision, mergeLoop, resumeLoop, statusText } from "../src/contro
 import { isRefLockError, POLL_MS, prBody, prTitle, type PrDeps } from "../src/pr.ts";
 import type { LoopStatus } from "../src/runner.ts";
 import { askUser, bash, check, commitFile, docText, fakeClock, FEATURE_BRANCH, git, isolateEnv, makeWorker, makeWorkspace, openFixtureRunner, readDoc, type FixtureRunner, type Isolation, type Step, type Workspace } from "./fixture.ts";
-import { addRemote, FakeGh, FAIL, PASS, PENDING, prDepsOf, until, verdict } from "./pr-fixture.ts";
+import { addRemote, FakeGh, FAIL, MERGE_TREE, NEEDS_MERGE_TREE, PASS, PENDING, prDepsOf, until, verdict } from "./pr-fixture.ts";
 
 let env: Isolation;
 before(() => {
@@ -170,6 +170,8 @@ describe("happy path (A2)", () => {
 		assert.equal(gh.creates().length, 1);
 		assert.ok(logLines().some((line) => /PR #1 opened https:\/\/github\.com\/acme\/repo\/pull\/1$/.test(line)));
 		assert.ok(logLines().some((line) => /PR #1 merged [0-9a-f]{7} https:\/\/github\.com\/acme\/repo\/pull\/1$/.test(line)));
+		// GitHub merged onto the tested base (the fake makes a real merge commit): no warning about the base.
+		if (MERGE_TREE) assert.ok(!logLines().some((line) => /not the tested base|cannot check the base/.test(line)), logLines().join(" | "));
 		const done = await runner!.status(id);
 		assert.deepEqual([done.state, done.merged?.number], ["done", 1]);
 	});
@@ -431,8 +433,7 @@ describe("the merge gate (A5)", () => {
 		assert.ok(!logLines().some((line) => /base moved/.test(line)));
 	});
 
-	it("S17 (#82): the base moves between the merge gate's check and gh pr merge: the PR merges, and the Log says the merged tree is not the tested one", async () => {
-		gh.mergeOnRemote = true;
+	it("S17 (#82): the base moves between the merge gate's check and gh pr merge: the PR merges, and the Log says the merged tree is not the tested one", { skip: NEEDS_MERGE_TREE }, async () => {
 		const { id } = await begin({});
 		await atMerge(id);
 		const tested = gh.remoteSha("main")!;
@@ -470,14 +471,69 @@ describe("the merge gate (A5)", () => {
 		assert.equal(gh.merges().length, 1);
 	});
 
-	it("S17 (#82): the base did not move before gh pr merge: the merge's first parent is the tested base, no warning", async () => {
-		gh.mergeOnRemote = true;
+	it("S17 (#82): the base did not move before gh pr merge: the merge's first parent is the tested base, no warning", { skip: NEEDS_MERGE_TREE }, async () => {
 		const { id } = await begin({});
 		await atMerge(id);
 		assert.equal((await mergeLoop(runner!, ws.docPath)).result, "delivered");
 		assert.equal((await outcomeOf(id)).result.status, "merged");
 		assert.ok(gh.ghOf("pr", "view").some((args) => args.join(" ").includes("mergeCommit")), "the merge commit is read");
 		assert.ok(!logLines().some((entry) => /not the tested base|cannot check the base/.test(entry)), logLines().join(" | "));
+	});
+
+	/** Run `change` once, just before GitHub merges the PR (`gh pr merge`), after the merge gate read the base. */
+	const beforeMerge = (change: () => void) => {
+		let done = false;
+		gh.before = (command, args) => void (command === "gh" && args[0] === "pr" && args[1] === "merge" && !done && ((done = true), change()));
+	};
+
+	it("S17 (#82): the base moves before gh pr merge to a commit the branch already has: the merged tree is the tested one, no warning", { skip: NEEDS_MERGE_TREE }, async () => {
+		const { id } = await begin({});
+		await atMerge(id);
+		const tested = gh.remoteSha("main")!;
+		const sha = gh.remoteSha(FEATURE_BRANCH)!;
+		// main fast-forwards to the branch's own commit (its content landed through another PR) just before GitHub merges this one.
+		beforeMerge(() => git(gh.remote, "update-ref", "refs/heads/main", sha));
+		assert.equal((await mergeLoop(runner!, ws.docPath)).result, "delivered");
+		assert.equal((await outcomeOf(id)).result.status, "merged");
+		const onto = git(gh.remote, "rev-parse", `${gh.prs[0].mergeCommit}^1`);
+		assert.equal(onto, sha, "merged onto the moved base");
+		assert.notEqual(onto, tested);
+		assert.ok(!logLines().some((entry) => /not the tested base|cannot check the base/.test(entry)), logLines().join(" | "));
+	});
+
+	it("S17 (#82): git fails reading the base the PR merged onto: the PR merges, and the Log says it cannot check that base, with git's error", async () => {
+		let gate = false;
+		const offline = failingFetch("fatal: unable to access 'https://example.invalid/': Could not resolve host", () => gate);
+		const { id } = await begin({}, "app.js", offline.deps);
+		await atMerge(id);
+		beforeMerge(() => (gate = true));
+		assert.equal((await mergeLoop(runner!, ws.docPath)).result, "delivered");
+		assert.equal((await outcomeOf(id)).result.status, "merged");
+		assert.ok(
+			logLines().some((entry) => /: PR #1 merged; cannot check the base it merged onto: git fetch origin main failed: fatal: unable to access 'https:\/\/example\.invalid\/'/.test(entry)),
+			logLines().join(" | "),
+		);
+		assert.ok(!logLines().some((entry) => /not the tested base/.test(entry)));
+	});
+
+	it("S17 (#82): git cannot tell whether the pushed commit contains the base the PR merged onto: the PR merges, and the Log says it cannot check that base", { skip: NEEDS_MERGE_TREE }, async () => {
+		let gate = false;
+		const real = prDepsOf(gh);
+		const deps: PrDeps = {
+			...real,
+			exec: async (command, args, options) =>
+				command === "git" && gate && args[0] === "merge-base" && args.includes("--is-ancestor") ? { code: 128, stdout: "", stderr: "fatal: bad object" } : real.exec(command, args, options),
+		};
+		const { id } = await begin({}, "app.js", deps);
+		await atMerge(id);
+		const sha = gh.remoteSha(FEATURE_BRANCH)!;
+		let moved = "";
+		beforeMerge(() => ((moved = pushMain("other.js")), (gate = true)));
+		assert.equal((await mergeLoop(runner!, ws.docPath)).result, "delivered");
+		assert.equal((await outcomeOf(id)).result.status, "merged");
+		const line = `: PR #1 merged; cannot check the base it merged onto: git cannot tell whether ${sha.slice(0, 7)} contains ${moved.slice(0, 7)}`;
+		assert.ok(logLines().some((entry) => entry.endsWith(line)), logLines().join(" | "));
+		assert.ok(!logLines().some((entry) => /not the tested base/.test(entry)));
 	});
 
 	it("S17: the base moved but the pushed commit already contains it: merges with no sync", async () => {
@@ -699,6 +755,80 @@ describe("the merge gate (A5)", () => {
 		assert.equal((await resumeLoop(runner!, ws.docPath)).result, "delivered");
 		const conflict = await driveTo(id, (pr) => pr.asleep && (pr.resumeKey === "resume-3" || pr.mergeKey === "merge-2"));
 		assert.match(conflict.reason ?? "", /^base moved and the merge conflicts: app\.js/, "back in the sync, which conflicts again");
+	});
+
+	const STUCK = "git merge --abort failed: the worktree is mid-merge; run `git merge --abort` in it, then resume";
+
+	it("S17 (#84): a `git merge --abort` that fails stops for you mid-merge, after a conflict and at the sync's start; resume from either goes back to the sync", async () => {
+		let gate = false;
+		const real = prDepsOf(gh);
+		const deps: PrDeps = {
+			...real,
+			exec: async (command, args, options) =>
+				command === "git" && gate && args.includes("merge") && args.includes("--abort") ? { code: 128, stdout: "", stderr: "fatal: could not abort" } : real.exec(command, args, options),
+		};
+		const { id } = await begin({}, "app.js", deps);
+		await atMerge(id);
+		const moved = pushMain("app.js", "conflicting line from main\n");
+		gate = true;
+
+		// The merge of the base conflicts and its abort fails: stuck, mid-merge.
+		assert.equal((await mergeLoop(runner!, ws.docPath)).result, "delivered");
+		const afterConflict = await atStop(id);
+		assert.equal(afterConflict.reason, STUCK);
+		assert.equal(git(ws.repo, "rev-parse", "MERGE_HEAD"), moved, "still mid-merge");
+
+		// Resumed while the abort still fails: back in the sync, which finds the unresolved merge, cannot abort it, and stops the same way.
+		assert.equal((await resumeLoop(runner!, ws.docPath)).result, "delivered");
+		const atStart = await driveTo(id, (pr) => pr.asleep && (pr.resumeKey === "resume-2" || pr.mergeKey === "merge-2"));
+		assert.equal(atStart.reason, STUCK, "back in the sync, not on to the check");
+		assert.equal(gitMerges().length, 1, "no new merge while one is in progress");
+
+		// The abort works again: back in the sync, which aborts the half-done merge, merges the base again, and stops on the conflict.
+		gate = false;
+		assert.equal((await resumeLoop(runner!, ws.docPath)).result, "delivered");
+		const conflict = await driveTo(id, (pr) => pr.asleep && (pr.resumeKey === "resume-3" || pr.mergeKey === "merge-2"));
+		assert.match(conflict.reason ?? "", new RegExp(`^base moved and the merge conflicts: app\\.js \\(merge ${moved.slice(0, 7)} into`), "back in the sync, which conflicts again");
+		assert.equal(gitMerges().length, 2, "the sync merged the base again");
+		assert.equal(git(ws.repo, "status", "--porcelain"), "", "the merge was aborted");
+		assert.equal(gh.merges().length, 0);
+	});
+
+	it("S17 (#85): the Harness closing during the pause between base fetch tries starts no further fetch", async () => {
+		let gate = false;
+		let aborted = false;
+		const late: string[][] = [];
+		let paused!: () => void;
+		const pausing = new Promise<void>((resolve) => (paused = resolve));
+		const real = prDepsOf(gh);
+		const deps: PrDeps = {
+			...real,
+			exec: async (command, args, options) => {
+				if (command !== "git" || !gate || !args.includes("fetch")) return real.exec(command, args, options);
+				if (aborted) late.push(args);
+				return { code: 128, stdout: "", stderr: LOCKED };
+			},
+			// As the real pause: it returns early on the abort.
+			pause: (_ms, signal) =>
+				new Promise<void>((resolve) => {
+					signal?.addEventListener("abort", () => ((aborted = true), resolve()), { once: true });
+					paused();
+				}),
+		};
+		const { id } = await begin({}, "app.js", deps);
+		await atMerge(id);
+		gate = true;
+		assert.equal((await mergeLoop(runner!, ws.docPath)).result, "delivered");
+		await pausing;
+
+		const closing = runner!;
+		runner = undefined;
+		await closing.close();
+		assert.ok(aborted, "the pause saw the abort");
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		assert.deepEqual(late, [], "no git fetch after the abort");
+		assert.deepEqual(closing.reports.map((report) => report.kind), [], "closing mid-pause is not a fault");
+		assert.equal(gh.merges().length, 0);
 	});
 
 	it("an approval that does not come in 24 h stops with `merge approval expired`; resume asks again with a new key", async () => {
