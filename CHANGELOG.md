@@ -13,6 +13,7 @@
 ### Changed
 
 - `brigadev-runner start` refuses a plan that fails the ready gate or has no current approval (exit 1, naming `/brigadev:ready`). A loop started on an approved plan pauses (`plan changed since its approval`) when the plan is edited or the approval removed, and continues after a new approval and `resume`. Docs that ran before need a plan review and `/brigadev:ready` once. The ready gate also refuses an `(open)` decision, a `[D#]` a spec names (`- S2 [D1]:`) with no `## Decisions` line (such plans passed before), and an implementation ticket that does not come after its spec's acceptance ticket.
+- Tests: the runner PR loop's recovery and reporting paths (#92). A failed `git merge --abort` stops mid-merge and `resume` goes back to the sync; closing during the pause between base fetch tries starts no further fetch; no base warning when the base moved to a commit the branch already has; the `cannot check the base it merged onto` line for a git error and for an undecidable `contains`. The fake PR now makes a real merge commit by default, so a stray `cannot check` in older merge tests fails them; on a git older than 2.38 (no `git merge-tree --write-tree`) the tests that need one are skipped with that reason.
 
 ### Fixed
 
