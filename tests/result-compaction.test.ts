@@ -187,6 +187,28 @@ describe("compactStructured: status first, blockers never cut (LOOP R3-001, R3-0
 	});
 });
 
+describe("compactStructured: a plan review (P0–P3 findings) has a status that matches the ready gate", () => {
+	const finding = (id: string, severity: string) => ({ id, severity, location: "S1", problem: `problem ${id}`, impact: `impact ${id}`, correction: `fix ${id}` });
+
+	it("open P0–P2 findings are BLOCKING, counted per severity, never CLEAN", () => {
+		const out = compactStructured({ findings: [finding("F1", "P2"), finding("F2", "P2"), finding("F3", "P3"), finding("F4", "P0")], reviewed: "read it" });
+		assert.equal(out.split("\n")[0], "Status: BLOCKING (P0 1, P1 0, P2 2)");
+		assert.doesNotMatch(out, /CLEAN/);
+	});
+
+	it("every blocking finding is listed with its problem and correction; P3 ones are listed after them", () => {
+		const out = compactStructured({ findings: [finding("F3", "P3"), finding("F1", "P2")], reviewed: "read it" });
+		assert.match(out, /F1 P2 S1: problem F1[\s\S]*Fix: fix F1/);
+		assert.ok(out.indexOf("F1 P2") < out.indexOf("F3 P3"), out);
+		assert.match(out, /Reviewed: read it/);
+	});
+
+	it("only P3 findings is CLEAN with their count; none is CLEAN", () => {
+		assert.equal(compactStructured({ findings: [finding("F1", "P3"), finding("F2", "P3")], reviewed: "r" }).split("\n")[0], "Status: CLEAN (P3 2)");
+		assert.equal(compactStructured({ findings: [], reviewed: "r" }).split("\n")[0], "Status: CLEAN");
+	});
+});
+
 describe("compactResult: a failed run keeps its error first", () => {
 	it("an over-cap error text starts with the error line", () => {
 		const out = compactResult({ text: `Structured output missing: no tool call\n${big(30_000)}` });

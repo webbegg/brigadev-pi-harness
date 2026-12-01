@@ -150,6 +150,32 @@ function reviewBody(v: Obj, caps: Caps): { head: string[]; tail: TailSection[] }
 	return { head, tail: [] };
 }
 
+const PLAN_SEVERITY = /^P[0-3]$/;
+const PLAN_BLOCKING = ["P0", "P1", "P2"];
+
+/** A `brigadev-plan-review` payload: findings graded P0–P3 (`problem`, `impact`, `correction`). */
+const isPlanReview = (v: Obj) => list(v.findings).some((f) => isObj(f) && PLAN_SEVERITY.test(str(f.severity)));
+
+function planReviewBody(v: Obj, caps: Caps): { head: string[]; tail: TailSection[] } {
+	// The status matches the ready gate (lib/plan-gate.ts BLOCKING): any open P0–P2 blocks ready, so it is never CLEAN.
+	const findings = list(v.findings).filter(isObj);
+	const count = (severity: string) => findings.filter((f) => str(f.severity) === severity).length;
+	const blocking = PLAN_BLOCKING.reduce((total, s) => total + count(s), 0);
+	const p3 = count("P3");
+	const status = blocking > 0 ? `Status: BLOCKING (${PLAN_BLOCKING.map((s) => `${s} ${count(s)}`).join(", ")})` : `Status: CLEAN${p3 ? ` (P3 ${p3})` : ""}`;
+	const line = (f: Obj) =>
+		`- ${str(f.id)} ${str(f.severity)} ${str(f.location)}: ${indent(compactText(str(f.problem), caps.finding))}\n  Fix: ${indent(compactText(str(f.correction), caps.finding))}`;
+	const rank = (f: Obj) => ["P0", "P1", "P2", "P3"].indexOf(str(f.severity));
+	const ordered = [...findings].sort((a, b) => (rank(a) < 0 ? 9 : rank(a)) - (rank(b) < 0 ? 9 : rank(b)));
+	const head = [status];
+	const open = ordered.filter((f) => PLAN_BLOCKING.includes(str(f.severity)));
+	if (open.length) head.push(`Blocking (${open.length}):\n${open.map(line).join("\n")}`);
+	const rest = ordered.filter((f) => !PLAN_BLOCKING.includes(str(f.severity)));
+	if (findings.length === 0) head.push("No findings.");
+	if (v.reviewed !== undefined) head.push(`Reviewed: ${compactText(str(v.reviewed), REVIEWED_CHARS)}`);
+	return { head, tail: [{ title: "Not blocking", items: rest.map(line) }] };
+}
+
 /**
  * The structured payload of a verify or review agent, reduced to what the parent acts on; any other payload is compact JSON.
  * `fullResult` names where the whole result is, for the marker that says what the tail left out.
@@ -158,7 +184,7 @@ export function compactStructured(value: unknown, max: number = COMPACT_MAX_CHAR
 	const isVerify = isObj(value) && Array.isArray(value.verdicts);
 	const isReview = isObj(value) && Array.isArray(value.findings);
 	if (!isVerify && !isReview) return compactText(JSON.stringify(value), max);
-	const build = (caps: Caps) => (isVerify ? verifyBody(value as Obj, caps) : reviewBody(value as Obj, caps));
+	const build = (caps: Caps) => (isVerify ? verifyBody(value as Obj, caps) : isPlanReview(value as Obj) ? planReviewBody(value as Obj, caps) : reviewBody(value as Obj, caps));
 	// The part that blocks is never cut: when it alone is over the target, its per-item caps tighten instead.
 	let body = build(CAPS[0]);
 	if (body.head.join("\n\n").length > max) body = build(CAPS[1]);
