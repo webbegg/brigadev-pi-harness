@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { blankHeredocs, classifyCommand, COMMAND_KIND, commitDirectory, segmentDirectories, tokenize } from "../lib/command-classifier.ts";
+import { blankHeredocs, classifyCommand, COMMAND_KIND, commitDirectory, segmentDirectories, shellComments, tokenize } from "../lib/command-classifier.ts";
 
 const kinds = (command: string) => classifyCommand(command).map((m) => m.kind);
 const hardDenied = (command: string) => classifyCommand(command).some((m) => m.hardDeny);
@@ -816,5 +816,71 @@ describe("command substitution: what a backtick or a double-quoted `$(…)` runs
 		}
 		// Backticks in a `# why:` comment are prose: the push stays plain.
 		assert.deepEqual(pushes("git push -u origin feat/x # why: `npm test` passes"), [{ remote: "origin", ref: "feat/x" }]);
+	});
+});
+
+describe("heredocs: only what bash reads as a heredoc body is data (#113)", () => {
+	it("a quoted, escaped, here-string, or arithmetic `<<` starts no heredoc", () => {
+		for (const command of [
+			"echo '<<X'\nrm -rf ~\nX",
+			'echo "<<X"\nrm -rf ~\nX',
+			"echo \\<<X\nrm -rf ~\nX",
+			"cat <<<X\nrm -rf ~\nX",
+			"echo $[1<<y]\nrm -rf ~\ny",
+			"echo $((1<<y))\nrm -rf ~\ny",
+		]) {
+			assert.ok(hardDenied(command), JSON.stringify(command));
+		}
+	});
+
+	it("a body starts after the line's unquoted newline and ends where bash ends it", () => {
+		for (const command of [
+			'cat <<X "\n" ; rm -rf ~\nX',
+			"cat <<-X\n\tX\nrm -rf ~\nX",
+			'cat <<"E"OF\nEOF\nrm -rf ~\nE',
+			// bash 3.2 (macOS /bin/bash) reads a `$(…)` to its `)` before its heredocs, so a `)` in the body ends it.
+			"x=$(cat <<'EOF'\nitem 1) ; rm -rf ~\nEOF\n)",
+			'x="$(cat <<EOF\nhi\nEOF)"; rm -rf ~\nEOF',
+			"x=$(cat <<'EOF'\n# (\nx) ; rm -rf ~\nEOF\n)",
+			// An unquoted delimiter's body joins a backslash-newline, so `E\` and the empty line after it end it.
+			"cat <<E\nE\\\n\nrm -rf ~\nE",
+			// A quote in an earlier body must not hide the comment whose `<<X` would blank the line after it.
+			"cat <<'EOF'\nit's\nEOF\n# \"'\" <<X\nrm -rf ~\nX",
+			// A `"` inside a quoted `$(…)` must not hide the comment either (review round 2).
+			`echo "$(echo '"')" # <<X\nrm -rf ~\nX`,
+			`echo "$(printf %s '"')" # <<X\nrm -rf ~\nX`,
+			// … nor end the quote early, so the lines after it are words of an open quote.
+			`echo "$(echo '"')"\nrm -rf ~`,
+			"echo \"`echo '\"'`\"\nrm -rf ~",
+			// A line continuation leaves the word as it was, so the `#` after it begins a comment (review round 3).
+			"echo a \\\n# <<X\nrm -rf ~\nX",
+			"true;\\\n# <<X\nrm -rf ~\nX",
+		]) {
+			assert.ok(hardDenied(command), JSON.stringify(command));
+		}
+	});
+
+	it("what an unquoted body expands runs", () => {
+		assert.ok(hardDenied("cat <<EOF\n$(rm -rf ~)\nEOF"));
+		assert.ok(hardDenied("cat <<EOF > f\nhello `rm -rf ~`\nEOF"));
+		assert.ok(hardDenied("cat <<EOF\n${x:-$(rm -rf ~)}\nEOF"));
+		assert.deepEqual(kinds("cat <<'EOF'\n$(rm -rf ~)\nEOF"), []);
+		assert.deepEqual(kinds("cat <<\\EOF\n`rm -rf ~`\nEOF"), []);
+		assert.deepEqual(kinds("cat <<EOF\n\\$(rm -rf ~) costs $((1 > 2)) in ${HOME}\nEOF"), []);
+	});
+
+	it("a `#` right after a substitution's `)` is part of the word, not a comment", () => {
+		assert.deepEqual(shellComments("echo $(echo a)#<<X"), []);
+		assert.deepEqual(shellComments('echo "$(echo a)"# why: x'), []);
+		assert.deepEqual(shellComments("(true)# why: x"), ["# why: x"]);
+	});
+
+	it("still treats real bodies as data", () => {
+		assert.deepEqual(kinds("cat <<-'EOF' > notes.md\n\trun git reset --hard\n\tEOF"), []);
+		assert.deepEqual(kinds("cat <<A <<'B'\ngit reset --hard\nA\nrm -rf ~\nB\nls"), []);
+		assert.deepEqual(kinds("cat <<END-OF.TXT\nrm -rf ~\nEND-OF.TXT"), []);
+		assert.deepEqual(kinds("git commit -F - <<'EOF'\nfix(guard): it's \"done\"; rm -rf ~\nEOF"), [COMMAND_KIND.DELIVERY]);
+		assert.deepEqual(kinds("git commit -m \"$(cat <<'EOF'\nfix(guard): drop rm -rf ~ (#113)\nEOF\n)\""), [COMMAND_KIND.DELIVERY]);
+		assert.deepEqual(kinds("x=$(cat <<'EOF'\na #)\nrm -rf ~\nEOF\n)"), []);
 	});
 });
