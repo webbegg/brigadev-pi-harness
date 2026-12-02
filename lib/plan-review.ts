@@ -31,7 +31,10 @@ const MAX_FIELD = 600;
 const FIELDS = ["id", "severity", "location", "problem", "impact", "correction"] as const;
 const FINDING_LINE = /^- L\d+ \(\d{4}-\d{2}-\d{2}\): plan review (sha256:[0-9a-f]{16}) (\S+) (P[0-3]) (\S+): (.*?) Impact: (.*?) Fix: (.*)$/;
 /** A review's summary line: its findings follow it. A finding's own text never matches (its line has the id after the fingerprint). */
-const SUMMARY_LINE = /^- L\d+ \(\d{4}-\d{2}-\d{2}\): plan review (sha256:[0-9a-f]{16}): P0 \d+, P1 \d+, P2 \d+, P3 \d+(?: \(run [^)]*\))?$/;
+const SUMMARY_LINE = /^- L\d+ \(\d{4}-\d{2}-\d{2}\): plan review (sha256:[0-9a-f]{16}): P0 (\d+), P1 (\d+), P2 (\d+), P3 \d+(?: \(run [^)]*\))?$/;
+
+/** Reviews in a row with open P0–P2 findings after which the agent stops correcting the plan alone and asks the user (one-gesture S1). */
+export const MAX_BLOCKING_REVIEWS = 3;
 const nonEmpty = (value: unknown) => typeof value === "string" && value.trim() !== "";
 
 /**
@@ -100,7 +103,38 @@ export function reviewFindings(text: string): PlanFinding[] {
 	return found;
 }
 
-export type RecordOutcome = { recorded: true; receipt: string; blocking: number } | { recorded: false; reason: string };
+/** How many reviews the plan's `## Log` records (any version): a new one means a review was recorded since. */
+export function reviewCount(text: string): number {
+	const lines = text.replace(/\r\n/g, "\n").split("\n");
+	const log = sectionRange(lines, "Log");
+	return log ? lines.slice(log.start, log.end).filter((line) => SUMMARY_LINE.test(line)).length : 0;
+}
+
+/** How many of the plan's last recorded reviews, in a row, had open P0–P2 findings (a review with none ends the count). */
+export function blockingStreak(text: string): number {
+	const lines = text.replace(/\r\n/g, "\n").split("\n");
+	const log = sectionRange(lines, "Log");
+	if (!log) return 0;
+	let streak = 0;
+	for (let i = log.start; i < log.end; i += 1) {
+		const match = SUMMARY_LINE.exec(lines[i]);
+		if (match) streak = Number(match[2]) + Number(match[3]) + Number(match[4]) > 0 ? streak + 1 : 0;
+	}
+	return streak;
+}
+
+/**
+ * What the agent does after a recorded review (one-gesture S1): it corrects and reviews again on its own, asks only for a product
+ * decision or after MAX_BLOCKING_REVIEWS blocking reviews in a row, and never approves: on a clean review Pi shows the user the card.
+ */
+export function nextStepAfterReview(blocking: number, streak: number): string {
+	if (blocking === 0) return "no blocking findings: end your turn; in an interactive session Pi shows the user the approval card, otherwise tell them to run /brigadev:ready. Never approve it yourself";
+	if (streak >= MAX_BLOCKING_REVIEWS)
+		return `open P0–P2 findings block ready, after ${streak} blocking reviews in a row: stop correcting alone and ask the user how to proceed, showing each open finding`;
+	return "open P0–P2 findings block ready: correct each one in the plan now, without asking the user, and log why per finding; a finding that needs a product decision becomes `- Dn (open): <question>` and is the only thing you ask. Then run the plan review again";
+}
+
+export type RecordOutcome = { recorded: true; receipt: string; blocking: number; streak: number } | { recorded: false; reason: string };
 
 /**
  * Record a finished review run into the plan at `path`, when the result is valid and the plan still has the fingerprint it had at the
@@ -121,7 +155,7 @@ export function recordReviewFile(path: string, launched: string, structured: unk
 	const out = recordPlanReview(text, date, launched, result.findings, runId);
 	writeFileAtomic(path, out);
 	const review = reviewOf(out)!;
-	return { recorded: true, receipt: out.split("\n").find((line) => REVIEWED_LINE.test(line.replace(/\r$/, "")))!.replace(/\r$/, ""), blocking: BLOCKING.reduce((sum, s) => sum + review.counts[s], 0) };
+	return { recorded: true, receipt: out.split("\n").find((line) => REVIEWED_LINE.test(line.replace(/\r$/, "")))!.replace(/\r$/, ""), blocking: BLOCKING.reduce((sum, s) => sum + review.counts[s], 0), streak: blockingStreak(out) };
 }
 
 export interface PreparedReview {

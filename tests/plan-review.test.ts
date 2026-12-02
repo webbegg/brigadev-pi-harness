@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { planFingerprint, reviewOf, reviewState } from "../lib/plan-gate.ts";
-import { parseReviewResult, PLAN_REVIEW_AGENT, planReviewTask, preparePlanReview, recordPlanReview, recordReviewFile, reviewFindings, type PlanFinding, type PreparedReview } from "../lib/plan-review.ts";
+import { blockingStreak, MAX_BLOCKING_REVIEWS, nextStepAfterReview, parseReviewResult, PLAN_REVIEW_AGENT, planReviewTask, preparePlanReview, recordPlanReview, recordReviewFile, reviewFindings, type PlanFinding, type PreparedReview } from "../lib/plan-review.ts";
 
 const PLAN = [
 	"# Feature",
@@ -92,6 +92,57 @@ describe("recordPlanReview and reviewFindings (S8)", () => {
 	});
 });
 
+describe("the review loop runs without the user (one-gesture S1)", () => {
+	// Each review of a new version: the plan text changes, so the next review is of another fingerprint.
+	const reviewedAgain = (text: string, round: number, findings: PlanFinding[]) => {
+		const edited = text.replace("Objective: x.", `Objective: x${round}.`);
+		return recordPlanReview(edited, "2026-12-01", planFingerprint(edited), findings);
+	};
+
+	it("counts the reviews in a row with open P0–P2 findings; a clean one resets the count", () => {
+		assert.equal(blockingStreak(PLAN), 0);
+		let text = reviewedAgain(PLAN, 1, [F()]);
+		assert.equal(blockingStreak(text), 1);
+		text = reviewedAgain(text, 2, [F({ severity: "P0" }), F({ id: "F2", severity: "P3" })]);
+		assert.equal(blockingStreak(text), 2);
+		text = reviewedAgain(text, 3, [F({ severity: "P3" })]);
+		assert.equal(blockingStreak(text), 0, "only P3: clean");
+		text = reviewedAgain(text, 4, [F({ severity: "P1" })]);
+		assert.equal(blockingStreak(text), 1);
+	});
+
+	it("recordReviewFile reports the streak with the blocking count", () => {
+		const path = planFile(reviewedAgain(PLAN, 1, [F()]));
+		const text = readFileSync(path, "utf8");
+		const outcome = recordReviewFile(path, planFingerprint(text), { findings: [F()], reviewed: "all" }, "2026-12-01");
+		assert.ok(outcome.recorded);
+		assert.deepEqual([outcome.blocking, outcome.streak], [1, 2]);
+	});
+
+	it("blocking findings: correct them now without asking the user, ask only for a product decision, then review again", () => {
+		const next = nextStepAfterReview(2, 1);
+		assert.match(next, /open P0–P2 findings block ready/);
+		assert.match(next, /without asking the user/);
+		assert.match(next, /\(open\)/);
+		assert.match(next, /run the plan review again/);
+	});
+
+	it(`after ${MAX_BLOCKING_REVIEWS} blocking reviews in a row the agent stops and asks the user`, () => {
+		assert.equal(MAX_BLOCKING_REVIEWS, 3);
+		const next = nextStepAfterReview(1, MAX_BLOCKING_REVIEWS);
+		assert.match(next, /stop/i);
+		assert.match(next, /ask the user/);
+		assert.doesNotMatch(next, /run the plan review again/);
+	});
+
+	it("clean: the agent ends its turn and Pi shows the user the approval card; the agent never approves", () => {
+		const next = nextStepAfterReview(0, 0);
+		assert.match(next, /no blocking findings/);
+		assert.match(next, /approval card/);
+		assert.match(next, /\/brigadev:ready/);
+	});
+});
+
 describe("parseReviewResult", () => {
 	it("accepts the agent's result and rejects an unknown severity or shape instead of treating it as clean", () => {
 		assert.deepEqual(parseReviewResult({ findings: [F()], reviewed: "read it" })?.findings, [F()]);
@@ -109,7 +160,7 @@ describe("recordReviewFile", () => {
 	it("records into the file when the plan still has the fingerprint from the launch", () => {
 		const path = planFile();
 		const outcome = recordReviewFile(path, planFingerprint(PLAN), { findings: [F({ severity: "P3" })], reviewed: "x" }, "2026-11-30", "run-2");
-		assert.deepEqual(outcome, { recorded: true, receipt: `Reviewed: ${planFingerprint(PLAN)} (2026-11-30) P0 0, P1 0, P2 0, P3 1`, blocking: 0 });
+		assert.deepEqual(outcome, { recorded: true, receipt: `Reviewed: ${planFingerprint(PLAN)} (2026-11-30) P0 0, P1 0, P2 0, P3 1`, blocking: 0, streak: 0 });
 		assert.equal(reviewState(readFileSync(path, "utf8")), "clean");
 	});
 

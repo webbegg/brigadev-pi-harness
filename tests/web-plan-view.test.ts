@@ -63,9 +63,21 @@ test("plan view: review findings sit at the anchors their location names (the fi
 
 test("plan view: Review asks the agent for a brigadev-plan-review run; the page never writes a review (S8)", () => {
 	// The absolute path: the launch takes ~/ too, but the agent gets the exact file (B1).
-	assert.match(page, /text: "Run the plan review: subagent brigadev-plan-review with featureDoc " \+ p\.path \+/);
+	assert.match(page, /text: "Run the plan review loop on " \+ p\.path \+ ": subagent brigadev-plan-review with that featureDoc, correct every P0–P2 finding without asking me, and review again until it is clean/);
+	assert.doesNotMatch(page, /Then tell me what it found/, "one-gesture S1: the loop runs without the user");
 	assert.doesNotMatch(page, /action: "review-plan"|Reviewed: sha256/, "no page action records a review");
 	assert.match(page, /current \|\| reviewed \|\| p\.tooLarge \? null : h\("button", \{ class: "btn", onclick: function \(\) \{ reviewPlan\(p\); \}/);
+});
+
+test("Plans panel: active plans by default, the rest under Finished behind Show all; the count names active plans (one-gesture S5)", () => {
+	assert.match(page, /var active = plans\.filter\(function \(p\) \{ return p\.active !== false; \}\)/);
+	assert.match(page, /"Show all \(" \+ plans\.length \+ "\)"/);
+	assert.match(page, /h\("div", \{ class: "sub", text: "Finished" \}\)/);
+	assert.match(page, /state\.plans\.forEach\(function \(p\) \{ if \(p\.active !== false\) activeCount\+\+; \}\);/);
+});
+
+test("plan view: a plan that passes the gate and is not approved shows the approval card's text above the plan (one-gesture S5)", () => {
+	assert.match(page, /ok && !current && p\.card \? h\("pre", \{ class: "plan-card", text: p\.card \}\) : null/);
 });
 
 test("the page's script parses", () => {

@@ -176,6 +176,7 @@ body.open .drawer { transform: none; }
 .plan-bar .chip { font-size: 11px; }
 .plan-bar .grow { flex: 1; }
 .plan-bar .hint { width: 100%; font-size: 11.5px; color: var(--faint); }
+.plan-card { font-family: var(--mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; margin: 0 0 16px; }
 .run-cmd { font-family: var(--mono); font-size: 11.5px; color: var(--muted); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; overflow-wrap: anywhere; }
 .anchor { display: flex; gap: 10px; align-items: flex-start; padding: 3px 6px; margin: 0 -6px; border-radius: 6px; }
 .anchor:hover { background: var(--card); }
@@ -578,11 +579,12 @@ body.open .drawer { transform: none; }
 		$("open-tasks").hidden = !todos.length;
 		$("n-tasks").textContent = todos.length ? todos.filter(function (t) { return /^(done|completed)$/.test(t.status); }).length + "/" + todos.length : "";
 		$("n-guard").textContent = state.guard.length ? String(state.guard.length) : "";
-		// Plans: the count is the ones ready and waiting for your approval, else how many there are.
+		// Plans: the count is the ones ready and waiting for your approval, else the active ones (open tickets or recent; one-gesture S5).
 		$("open-plans").hidden = runner || !state.plans.size;
-		var waiting = 0;
+		var waiting = 0, activeCount = 0;
 		state.plans.forEach(function (p) { if (awaitsApproval(p)) waiting++; });
-		$("n-plans").textContent = waiting ? waiting + " to approve" : state.plans.size ? String(state.plans.size) : "";
+		state.plans.forEach(function (p) { if (p.active !== false) activeCount++; });
+		$("n-plans").textContent = waiting ? waiting + " to approve" : activeCount ? String(activeCount) : "";
 		$("open-plans").className = "hbtn" + (waiting ? " waiting" : "");
 	}
 
@@ -907,17 +909,26 @@ body.open .drawer { transform: none; }
 	}
 	function plansDoc() {
 		var plans = Array.from(state.plans.values()).sort(function (a, b) { return (b.mtime || 0) - (a.mtime || 0); });
+		// One-gesture S5: plans with open tickets or recent unapproved ones by default; finished history behind Show all.
+		var active = plans.filter(function (p) { return p.active !== false; });
+		var finished = plans.filter(function (p) { return p.active === false; });
+		var all = !!view.all;
+		function row(p) {
+			return clickable(h("div", { class: "list-row click" },
+				h("span", { class: "txt" }, p.title, h("div", { class: "sub", text: [p.id, p.fingerprint].filter(Boolean).join(" · ") })),
+				h("span", { class: "spacer" }),
+				h("span", { class: "chips" }, gateChip(p), reviewChip(p), approvalChip(p))),
+				function () { openView({ kind: "plan", id: p.id }); });
+		}
 		return {
-			kind: "plans · " + plans.length + " in tasks/", title: "Plans", sig: [plans.map(function (p) { return [p.id, p.mtime, p.fingerprint, p.approval && p.approval.state, p.review && p.review.state, p.gate && p.gate.ok]; })],
+			kind: "plans · " + active.length + " active, " + plans.length + " in tasks/", title: "Plans", sig: [all, plans.map(function (p) { return [p.id, p.mtime, p.fingerprint, p.active, p.approval && p.approval.state, p.review && p.review.state, p.gate && p.gate.ok]; })],
 			build: function () {
 				if (!plans.length) return h("p", { class: "note", text: "No feature documents in tasks/." });
-				return h("div", null, plans.map(function (p) {
-					return clickable(h("div", { class: "list-row click" },
-						h("span", { class: "txt" }, p.title, h("div", { class: "sub", text: [p.id, p.fingerprint].filter(Boolean).join(" · ") })),
-						h("span", { class: "spacer" }),
-						h("span", { class: "chips" }, gateChip(p), reviewChip(p), approvalChip(p))),
-						function () { openView({ kind: "plan", id: p.id }); });
-				}));
+				var toggle = finished.length ? h("button", { class: "btn small", onclick: function () { openView({ kind: "plans", all: !all }); } }, all ? "Hide finished" : "Show all (" + plans.length + ")") : null;
+				return h("div", null,
+					active.length ? active.map(row) : h("p", { class: "note", text: "No active plans: every plan's tickets are finished." }),
+					all && finished.length ? h("div", null, h("div", { class: "sub", text: "Finished" }), finished.map(row)) : null,
+					toggle);
 			},
 		};
 	}
@@ -984,7 +995,7 @@ body.open .drawer { transform: none; }
 	}
 	/** Asks the agent for a plan review of the version on disk (only a brigadev-plan-review run records one; the agent cannot write it). */
 	function reviewPlan(p) {
-		var body = { action: "prompt", text: "Run the plan review: subagent brigadev-plan-review with featureDoc " + p.path + ". Then tell me what it found." };
+		var body = { action: "prompt", text: "Run the plan review loop on " + p.path + ": subagent brigadev-plan-review with that featureDoc, correct every P0–P2 finding without asking me, and review again until it is clean (odd-tracking.md, Ready and approval)." };
 		if (state.running) body.deliverAs = "followUp";
 		act(null, body);
 		toast("Asked the agent for a plan review.");
@@ -1032,7 +1043,8 @@ body.open .drawer { transform: none; }
 						: "Not ready: see the Ready gate tab. Ask the agent below to fix it." }));
 				if (tab === "gate") return h("div", { class: "md" }, bar, gateList(p), h("p", { class: "note", text: "Fingerprint " + p.fingerprint + ". The same checks run in /brigadev:ready and in brigadev-runner start." }));
 				if (p.tooLarge) return h("div", { class: "md" }, bar, h("p", { class: "note", text: "This document is too large to show here; open " + (p.display || p.path) + "." }));
-				return h("div", null, bar, planBody(p));
+				// One-gesture S5: the same card the terminal shows, above the plan it summarizes.
+				return h("div", null, bar, ok && !current && p.card ? h("pre", { class: "plan-card", text: p.card }) : null, planBody(p));
 			},
 		};
 	}

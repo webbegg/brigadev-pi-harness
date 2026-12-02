@@ -68,6 +68,31 @@ describe("planSnapshot", () => {
 		assert.deepEqual(edited.findings, [], "an earlier version's findings are history, not open");
 	});
 
+	it("is active with open tickets, or when not approved and changed in the last 14 days; finished history is not (one-gesture S5)", () => {
+		const now = Date.parse("2026-12-01T12:00:00Z");
+		const day = 24 * 3600 * 1000;
+		const done = approvePlan(READY, "2026-11-30").replace(" — pending", " — done abc123");
+		assert.equal(planSnapshot("x.md", "/d/x.md", READY, now - 400 * day, now).active, true, "an open ticket, however old");
+		assert.equal(planSnapshot("x.md", "/d/x.md", READY.replace(" — pending", " — blocked needs you"), now - 400 * day, now).active, true);
+		assert.equal(planSnapshot("x.md", "/d/x.md", done, now - 400 * day, now).active, false, "every ticket finished");
+		assert.equal(planSnapshot("x.md", "/d/x.md", done, now - day, now).active, false, "finished and approved, even when recent");
+		const unapprovedDone = READY.replace(" — pending", " — done abc123");
+		assert.equal(planSnapshot("x.md", "/d/x.md", unapprovedDone, now - day, now).active, true, "recent and not approved");
+		assert.equal(planSnapshot("x.md", "/d/x.md", unapprovedDone, now - 15 * day, now).active, false, "old, finished, never approved: history");
+		// B1: a ticket line with no status tail, or one the parser does not know, is not an open ticket (S5 names pending, in_progress, blocked).
+		for (const tail of ["", " — completed", " — credential lock"]) {
+			const old = READY.replace(" — pending", tail);
+			assert.equal(planSnapshot("x.md", "/d/x.md", old, now - 30 * day, now).active, false, JSON.stringify(tail));
+		}
+	});
+
+	it("carries the approval card's text when the gate passes, and none when it fails (one-gesture S5)", () => {
+		const card = planSnapshot("x.md", "/d/x.md", READY, 5).card;
+		assert.match(String(card), /Plan: Ready feature/);
+		assert.match(String(card), /S1: a thing\./);
+		assert.equal(planSnapshot("x.md", "/d/x.md", NOT_READY, 5).card, undefined);
+	});
+
 	it("shows the path with the home folder as ~", () => {
 		assert.equal(displayPath("/home/u/.brigadev/r/tasks/x.md", "/home/u"), "~/.brigadev/r/tasks/x.md");
 		assert.equal(displayPath("/home/user2/x.md", "/home/u"), "/home/user2/x.md");

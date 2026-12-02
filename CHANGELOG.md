@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Plan review and approval take one decision from you. The agent runs the plan review loop itself: it corrects each P0–P2 finding in the plan (logging why) and reviews again, asking you only for a product decision or after 3 blocking reviews in a row. When a clean review lands, Pi shows an approval card (objective, specs, decisions, tickets, what each review found and what was corrected, the findings left) with **Approve**, **Request changes** (your words go to the agent as `[plan <path>] …`), or **Not now**, once per version. `/brigadev:ready` shows the same card instead of a checklist and a confirm, and the web plan view shows it above the plan. Approval is still a receipt for one exact version, written only by code after your choice.
+- The web Plans panel lists the active plans (open tickets, or not approved and changed in the last 14 days); **Show all** adds the finished ones. Its **Review** button asks for the review loop instead of a single review.
+
+### Fixed
+
+- A plan review with open P0–P2 findings was summarized `Status: CLEAN` (the review-4r status line, which knows no P0–P3). It now reads `Status: BLOCKING (P0 n, P1 n, P2 n)`, or `Status: CLEAN (P3 n)` when nothing blocks.
+
 ## [0.30.1] - 2026-12-01
 
 ### Changed
