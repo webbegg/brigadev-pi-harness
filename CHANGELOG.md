@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-02
+
 ### Changed
 
 - Plan review and approval take one decision from you. The agent runs the plan review loop itself: it corrects each P0–P2 finding in the plan (logging why) and reviews again, asking you only for a product decision or after 3 blocking reviews in a row. When a clean review lands, Pi shows an approval card (objective, specs, decisions, tickets, what each review found and what was corrected, the findings left) with **Approve**, **Request changes** (your words go to the agent as `[plan <path>] …`), or **Not now**, once per version. `/brigadev:ready` shows the same card instead of a checklist and a confirm, and the web plan view shows it above the plan. Approval is still a receipt for one exact version, written only by code after your choice.
