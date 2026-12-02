@@ -35,7 +35,7 @@ export interface WebLogOptions {
 }
 
 /** UI-only event types the extension builds from Pi's core events, and the payload field that keys each. */
-export const CORE_KEYED_TYPES: Record<string, string> = { run: "id", tool: "id", assistant_live: "id", session: "id", plan: "id" };
+export const CORE_KEYED_TYPES: Record<string, string> = { run: "id", tool: "id", assistant_live: "id", session: "id" };
 /** Of those, the ones with one snapshot per session. */
 export const CORE_SINGLETON_TYPES: readonly string[] = ["run", "assistant_live", "session"];
 

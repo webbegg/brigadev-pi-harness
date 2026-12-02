@@ -7,10 +7,9 @@
 import { lstatSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import type { AgentDefinition } from "./agents.ts";
-import { isPlanName } from "./bus.ts";
 import type { LaunchRequest } from "./delegation.ts";
 import { canonicalPath, expandHome } from "./paths.ts";
-import { readPlanText } from "./plan-file.ts";
+import { isPlanName, readPlanText } from "./plan-file.ts";
 import { BLOCKING, planFingerprint, REVIEWED_LINE, reviewOf, SEVERITIES, type Severity, setHeaderLine } from "./plan-gate.ts";
 import { repoDocsDir } from "./repo-docs.ts";
 import { appendLogLine, sectionRange, writeFileAtomic } from "./ticket-list.ts";
@@ -125,10 +124,10 @@ export function blockingStreak(text: string): number {
 
 /**
  * What the agent does after a recorded review (one-gesture S1): it corrects and reviews again on its own, asks only for a product
- * decision or after MAX_BLOCKING_REVIEWS blocking reviews in a row, and never approves: on a clean review Pi shows the user the card.
+ * decision or after MAX_BLOCKING_REVIEWS blocking reviews in a row, and never approves: on a clean review it tells the user how to approve.
  */
 export function nextStepAfterReview(blocking: number, streak: number): string {
-	if (blocking === 0) return "no blocking findings: end your turn; in an interactive session Pi shows the user the approval card, otherwise tell them to run /brigadev:ready. Never approve it yourself";
+	if (blocking === 0) return "no blocking findings: end your turn and tell the user the plan is ready for their approval with /brigadev:ready <doc>. Never approve it yourself";
 	if (streak >= MAX_BLOCKING_REVIEWS)
 		return `open P0–P2 findings block ready, after ${streak} blocking reviews in a row: stop correcting alone and ask the user how to proceed, showing each open finding`;
 	return "open P0–P2 findings block ready: correct each one in the plan now, without asking the user, and log why per finding; a finding that needs a product decision becomes `- Dn (open): <question>` and is the only thing you ask. Then run the plan review again";

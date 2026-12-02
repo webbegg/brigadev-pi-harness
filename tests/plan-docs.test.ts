@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { approvePlanFile, createPlanScanner, displayPath, isPlanName, listPlans, MAX_PLAN_BYTES, PlanRefused, planSnapshot } from "../lib/plan-docs.ts";
+import { approvePlanFile, displayPath, isPlanName, MAX_PLAN_BYTES, PlanRefused } from "../lib/plan-docs.ts";
 import { approvalState, approvePlan, planFingerprint } from "../lib/plan-gate.ts";
 import { withReview } from "./helpers/plan.ts";
-import { recordPlanReview } from "../lib/plan-review.ts";
 
 const READY = withReview([
 	"# Ready feature",
@@ -41,134 +40,19 @@ describe("plan names", () => {
 	});
 });
 
-describe("planSnapshot", () => {
-	it("carries the text, the title, the gate, the fingerprint, and the approval state", () => {
-		const snap = planSnapshot("x.md", "/d/x.md", READY, 5);
-		assert.equal(snap.title, "Ready feature");
-		assert.equal(snap.text, READY);
-		assert.equal(snap.gate.ok, true);
-		assert.equal(snap.fingerprint, planFingerprint(READY));
-		assert.deepEqual(snap.approval, { state: "missing" });
-		const approved = planSnapshot("x.md", "/d/x.md", approvePlan(READY, "2026-11-30"), 5);
-		assert.deepEqual(approved.approval, { state: "current", fingerprint: planFingerprint(READY), date: "2026-11-30" });
-		const failing = planSnapshot("x.md", "/d/x.md", NOT_READY, 5);
-		assert.equal(failing.gate.ok, false);
-		assert.deepEqual(failing.gate.checks.find((c) => !c.ok)?.problems, ["S1 has no Check:"]);
-	});
-
-	it("carries the plan review's state and, for this version only, its findings (S8)", () => {
-		assert.deepEqual(planSnapshot("x.md", "/d/x.md", READY, 5).review, { state: "clean", fingerprint: planFingerprint(READY), date: "2026-11-30", counts: { P0: 0, P1: 0, P2: 0, P3: 0 } });
-		const finding = { id: "F1", severity: "P2" as const, location: "S1", problem: "two readings", impact: "wrong", correction: "pick one" };
-		const blocked = recordPlanReview(READY, "2026-12-01", planFingerprint(READY), [finding]);
-		const snap = planSnapshot("x.md", "/d/x.md", blocked, 5);
-		assert.equal(snap.review.state, "blocking");
-		assert.deepEqual(snap.findings, [finding]);
-		const edited = planSnapshot("x.md", "/d/x.md", blocked.replace("a thing", "a single thing"), 5);
-		assert.equal(edited.review.state, "stale");
-		assert.deepEqual(edited.findings, [], "an earlier version's findings are history, not open");
-	});
-
-	it("is active with open tickets, or when not approved and changed in the last 14 days; finished history is not (one-gesture S5)", () => {
-		const now = Date.parse("2026-12-01T12:00:00Z");
-		const day = 24 * 3600 * 1000;
-		const done = approvePlan(READY, "2026-11-30").replace(" — pending", " — done abc123");
-		assert.equal(planSnapshot("x.md", "/d/x.md", READY, now - 400 * day, now).active, true, "an open ticket, however old");
-		assert.equal(planSnapshot("x.md", "/d/x.md", READY.replace(" — pending", " — blocked needs you"), now - 400 * day, now).active, true);
-		assert.equal(planSnapshot("x.md", "/d/x.md", done, now - 400 * day, now).active, false, "every ticket finished");
-		assert.equal(planSnapshot("x.md", "/d/x.md", done, now - day, now).active, false, "finished and approved, even when recent");
-		const unapprovedDone = READY.replace(" — pending", " — done abc123");
-		assert.equal(planSnapshot("x.md", "/d/x.md", unapprovedDone, now - day, now).active, true, "recent and not approved");
-		assert.equal(planSnapshot("x.md", "/d/x.md", unapprovedDone, now - 15 * day, now).active, false, "old, finished, never approved: history");
-		// B1: a ticket line with no status tail, or one the parser does not know, is not an open ticket (S5 names pending, in_progress, blocked).
-		for (const tail of ["", " — completed", " — credential lock"]) {
-			const old = READY.replace(" — pending", tail);
-			assert.equal(planSnapshot("x.md", "/d/x.md", old, now - 30 * day, now).active, false, JSON.stringify(tail));
-		}
-	});
-
-	it("carries the approval card's text when the gate passes, and none when it fails (one-gesture S5)", () => {
-		const card = planSnapshot("x.md", "/d/x.md", READY, 5).card;
-		assert.match(String(card), /Plan: Ready feature/);
-		assert.match(String(card), /S1: a thing\./);
-		assert.equal(planSnapshot("x.md", "/d/x.md", NOT_READY, 5).card, undefined);
-	});
-
+describe("displayPath", () => {
 	it("shows the path with the home folder as ~", () => {
 		assert.equal(displayPath("/home/u/.brigadev/r/tasks/x.md", "/home/u"), "~/.brigadev/r/tasks/x.md");
 		assert.equal(displayPath("/home/user2/x.md", "/home/u"), "/home/user2/x.md");
 		assert.equal(displayPath("/tmp/x.md", "/home/u"), "/tmp/x.md");
 	});
-
-	it("a document over the size cap carries no text, no fingerprint, and a failing gate", () => {
-		const big = READY.replace("## Log", `${"x".repeat(MAX_PLAN_BYTES)}\n\n## Log`);
-		const snap = planSnapshot("big.md", "/d/big.md", big, 1);
-		assert.equal(snap.text, undefined);
-		assert.equal(snap.tooLarge, true);
-		assert.equal(snap.gate.ok, false);
-		assert.equal(snap.fingerprint, "");
-	});
 });
 
-describe("listPlans and the scanner", () => {
-	it("lists plan files newest first; a missing folder is empty", () => {
-		const dir = tasksDir({ "old.md": READY, "new.md": READY, "notes.txt": "x", ".draft.md": READY });
-		utimesSync(join(dir, "old.md"), 1000, 1000);
-		utimesSync(join(dir, "new.md"), 2000, 2000);
-		assert.deepEqual(listPlans(dir).map((p) => p.id), ["new.md", "old.md"]);
-		assert.deepEqual(listPlans(join(dir, "nope")), []);
-	});
-
-	it("reports new and changed plans once, and removed ones", () => {
-		const dir = tasksDir({ "a.md": READY });
-		const scanner = createPlanScanner(dir);
-		assert.deepEqual(scanner.scan().map((e) => e.id), ["a.md"]);
-		assert.deepEqual(scanner.scan(), [], "nothing changed");
-		writeFileSync(join(dir, "a.md"), NOT_READY);
-		utimesSync(join(dir, "a.md"), 3000, 3000);
-		const changed = scanner.scan();
-		assert.equal(changed.length, 1);
-		assert.equal((changed[0] as { gate: { ok: boolean } }).gate.ok, false);
-		rmSync(join(dir, "a.md"));
-		assert.deepEqual(scanner.scan(), [{ id: "a.md", removed: true }]);
-		assert.deepEqual(scanner.scan(), []);
-	});
-
-	it("sees an atomic rewrite that keeps the size and the mtime (a new inode)", () => {
-		const dir = tasksDir({ "a.md": READY });
-		const scanner = createPlanScanner(dir);
-		scanner.scan();
-		const before = statSync(join(dir, "a.md"));
-		const same = READY.replace("a thing", "b thing");
-		writeFileSync(join(dir, ".tmp"), same);
-		utimesSync(join(dir, ".tmp"), before.atime, before.mtime);
-		renameSync(join(dir, ".tmp"), join(dir, "a.md"));
-		const changed = scanner.scan();
-		assert.equal(changed.length, 1);
-		assert.match((changed[0] as { text: string }).text, /b thing/);
-	});
-
-	it("lists a plan over the size cap without reading it", () => {
-		const dir = tasksDir({ "big.md": "x".repeat(MAX_PLAN_BYTES + 1) });
-		const [snap] = createPlanScanner(dir).scan() as Array<{ tooLarge?: boolean; text?: string }>;
-		assert.equal(snap.tooLarge, true);
-		assert.equal(snap.text, undefined);
-	});
-
-	it("a symlink in tasks/ is not a plan: not listed, not read", () => {
-		const dir = tasksDir();
-		const outside = join(dir, "..", "outside.md");
-		writeFileSync(outside, READY);
-		symlinkSync(outside, join(dir, "link.md"));
-		assert.deepEqual(listPlans(dir), []);
-		assert.deepEqual(createPlanScanner(dir).scan(), []);
-	});
-
-	it("a tasks folder that is itself a symlink (docs kept elsewhere) works: listed, scanned, approved", () => {
+describe("approvePlanFile (approval by file name, for the grill's Approve: grill-planning D4)", () => {
+	it("a tasks folder that is itself a symlink (docs kept elsewhere) works", () => {
 		const real = tasksDir({ "a.md": READY });
 		const linked = join(root, `linked-${++n}`);
 		symlinkSync(real, linked);
-		assert.deepEqual(listPlans(linked).map((p) => p.id), ["a.md"]);
-		assert.equal(createPlanScanner(linked).scan().length, 1);
 		approvePlanFile(linked, "a.md", planFingerprint(READY), "2026-11-30");
 		assert.equal(approvalState(readFileSync(join(real, "a.md"), "utf8")), "current");
 	});
@@ -180,16 +64,6 @@ describe("listPlans and the scanner", () => {
 		assert.throws(() => approvePlanFile(dir, "a.md", planFingerprint(grown), "2026-11-30"), /too large/);
 	});
 
-	it("forget() removes every plan it reported, for a view that leaves the folder", () => {
-		const dir = tasksDir({ "a.md": READY, "b.md": READY });
-		const scanner = createPlanScanner(dir);
-		scanner.scan();
-		assert.deepEqual(scanner.forget().map((e) => e.id).sort(), ["a.md", "b.md"]);
-		assert.deepEqual(scanner.forget(), []);
-	});
-});
-
-describe("approvePlanFile (the web UI's Approve)", () => {
 	it("writes the receipt and a Log line naming the web UI when the fingerprint is the one shown", () => {
 		const dir = tasksDir({ "a.md": READY });
 		const result = approvePlanFile(dir, "a.md", planFingerprint(READY), "2026-11-30");

@@ -135,11 +135,12 @@ describe("the review loop runs without the user (one-gesture S1)", () => {
 		assert.doesNotMatch(next, /run the plan review again/);
 	});
 
-	it("clean: the agent ends its turn and Pi shows the user the approval card; the agent never approves", () => {
+	it("clean: the agent ends its turn and tells the user to approve with /brigadev:ready; the agent never approves (grill-planning S2)", () => {
 		const next = nextStepAfterReview(0, 0);
 		assert.match(next, /no blocking findings/);
-		assert.match(next, /approval card/);
-		assert.match(next, /\/brigadev:ready/);
+		assert.doesNotMatch(next, /approval card/);
+		assert.match(next, /ready for their approval with \/brigadev:ready <doc>/);
+		assert.match(next, /Never approve it yourself/);
 	});
 });
 
