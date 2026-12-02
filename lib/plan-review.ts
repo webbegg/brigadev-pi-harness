@@ -167,7 +167,7 @@ export interface PreparedReview {
  * A plan review launch as code runs it: the packaged agent only (an override's instructions are not the reviewer a receipt vouches for),
  * a `featureDoc` that is a plan file in the repo docs `tasks/` (code writes into it, so never any other file), its fingerprint now,
  * and the task written by code: the parent's task, reason, skills, and featureDoc section are dropped, so nothing of the author's
- * reaches the reviewer but the plan itself. The doc is named as the plan view and `/brigadev:ready` name it: a path (`~/` or
+ * reaches the reviewer but the plan itself. The doc is named as `/brigadev:ready` names it: a path (`~/` or
  * from `cwd`) or a bare file name in `tasks/`.
  */
 export function preparePlanReview(request: LaunchRequest, agent: AgentDefinition | undefined, cwd: string, tasksDir: string = join(repoDocsDir(cwd), "tasks")): PreparedReview | { problem: string } {

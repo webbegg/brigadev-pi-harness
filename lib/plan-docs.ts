@@ -2,7 +2,7 @@
 //
 // `approvePlanFile` is deterministic code, never the agent: a page sends the doc's file name and the fingerprint it showed, and the
 // receipt is written only when the plan still has that fingerprint and passes the gate (the same receipt `/brigadev:ready` writes).
-// It has no caller since the plan view was removed (grill-planning D4); the grill's Approve phase will call it.
+// It has no caller since the web plan UI was removed (grill-planning D4); the grill's Approve phase will call it.
 // Pi-free, so it can be tested without a session.
 
 import { lstatSync, readdirSync } from "node:fs";
