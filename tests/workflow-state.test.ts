@@ -20,8 +20,9 @@ test("bus: parseAction accepts well-formed actions only", () => {
 	assert.deepEqual(parseAction({ action: "prompt", text: "go", deliverAs: "steer" }), { action: "prompt", text: "go", deliverAs: "steer" });
 	assert.deepEqual(parseAction({ action: "abort", extra: 1 }), { action: "abort" });
 	assert.deepEqual(parseAction({ action: "cancel-agent", id: "l1:0" }), { action: "cancel-agent", id: "l1:0" });
-	assert.deepEqual(parseAction({ action: "approve-plan", doc: "plan.md", fingerprint: "sha256:0123456789abcdef", extra: 1 }), { action: "approve-plan", doc: "plan.md", fingerprint: "sha256:0123456789abcdef" });
+	// No page approves a plan (grill-planning S1): approve-plan is an unknown action.
 	for (const bad of [
+		{ action: "approve-plan", doc: "plan.md", fingerprint: "sha256:0123456789abcdef" },
 		{ action: "approve-plan", doc: "../plan.md", fingerprint: "sha256:0123456789abcdef" },
 		{ action: "approve-plan", doc: "/abs/plan.md", fingerprint: "sha256:0123456789abcdef" },
 		{ action: "approve-plan", doc: "plan.md", fingerprint: "sha256:0123" },

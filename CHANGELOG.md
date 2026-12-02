@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Removed
+
+- The plan UI: the `/brigadev:web` **Plans** panel and plan view (per-line Comment, Review, Approve, Build here, the card above a plan), its plan events and polling of `tasks/`, the page's `approve-plan` action, and the approval card Pi showed when the agent finished a clean plan review. A grill-style planning page will replace them. The plan engine is unchanged: the ready gate, the `Approved:` and `Reviewed:` receipts written only by code, the plan review and its loop, the guard's receipt rules, and the runner's refusal of an unapproved plan.
+
+### Changed
+
+- `/brigadev:ready [doc]` is the way to approve a plan: when the gate passes it shows one summary line of the exact version (title, path, fingerprint, spec and ticket counts, the review's counts) and each `(allow)` decision whole, then asks one confirm. Plan text and file names are shown with terminal controls as visible markers, in every message it prints. After a clean plan review, the agent tells you to run it.
+
 ## [0.31.0] - 2026-12-02
 
 ### Changed

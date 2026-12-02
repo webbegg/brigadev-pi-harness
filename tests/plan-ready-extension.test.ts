@@ -24,7 +24,7 @@ const READY = withReview([
 ].join("\n"));
 const NOT_READY = READY.replace("- T1 [S1]", "- T1 [S2]");
 
-describe("/brigadev:ready (S3)", () => {
+describe("/brigadev:ready (grill-planning S2, S3)", () => {
 	const saved = process.env.BRIGADEV_HOME;
 	const savedChild = process.env.BRIGADEV_CHILD;
 	let root: string;
@@ -55,32 +55,27 @@ describe("/brigadev:ready (S3)", () => {
 		writeFileSync(path, text);
 		return path;
 	};
-	const run = async (args: string, options: { hasUI?: boolean; confirm?: boolean | ((path: string) => boolean); pick?: (choices: string[]) => string | undefined } = {}) => {
+	const run = async (args: string, options: { hasUI?: boolean; confirm?: boolean | ((body: string) => boolean); pick?: (choices: string[]) => string | undefined } = {}) => {
 		const pi = createFakePi();
 		readyExtension(pi as never);
 		const ctx = createFakeCtx({ cwd, hasUI: options.hasUI ?? true });
 		const asked: Array<{ kind: string; title: string; body: unknown }> = [];
 		Object.assign(ctx.ui as object, {
-			// The doc pick list, or the approval card (one-gesture S4): its body is the notification shown just before the choice.
-			select: async (title: string, choices: string[]) => {
-				if (title === "Which plan?") return (asked.push({ kind: "select", title, body: choices }), options.pick?.(choices));
-				const card = ctx.notifications.at(-1)?.message ?? "";
-				asked.push({ kind: "card", title, body: card });
-				assert.deepEqual(choices, ["Approve", "Request changes", "Not now"]);
-				const yes = typeof options.confirm === "function" ? options.confirm(card) : (options.confirm ?? false);
-				return yes ? "Approve" : "Not now";
+			select: async (title: string, choices: string[]) => (asked.push({ kind: "select", title, body: choices }), options.pick?.(choices)),
+			confirm: async (title: string, body: string) => {
+				asked.push({ kind: "confirm", title, body });
+				return typeof options.confirm === "function" ? options.confirm(body) : (options.confirm ?? false);
 			},
-			confirm: async (title: string, body: string) => (asked.push({ kind: "confirm", title, body }), false),
 		});
 		await pi.commands.get("brigadev:ready").handler(args, ctx);
 		return { pi, asked, text: ctx.notifications.map((n) => n.message).join("\n"), types: ctx.notifications.map((n) => n.type) };
 	};
 
-	it("registers the command and the approval card's two hooks, and no tool the agent could call", async () => {
+	it("registers only the command: no event hook (no card after a review) and no tool the agent could call (S2)", async () => {
 		put("a.md", READY);
 		const { pi } = await run("a", { confirm: false });
 		assert.equal(pi.tools.size, 0);
-		assert.deepEqual([...pi.handlers.keys()].sort(), ["agent_settled", "session_start"]);
+		assert.equal(pi.handlers.size, 0);
 		assert.deepEqual([...pi.commands.keys()], ["brigadev:ready"]);
 	});
 
@@ -95,18 +90,24 @@ describe("/brigadev:ready (S3)", () => {
 		assert.equal(readFileSync(path, "utf8"), NOT_READY);
 	});
 
-	it("shows the approval card once, with the fingerprint and the specs; Not now writes nothing", async () => {
+	it("asks one confirm whose body is the one-line summary; no writes nothing (S3)", async () => {
 		const path = put("a.md", READY);
 		const { asked, text } = await run("a.md", { confirm: false });
 		assert.equal(asked.length, 1);
-		assert.equal(asked[0].kind, "card");
+		assert.equal(asked[0].kind, "confirm");
 		assert.equal(asked[0].title, 'Approve "Feature"?');
-		assert.match(String(asked[0].body), /S1: a thing\./);
-		assert.doesNotMatch(String(asked[0].body), /✓ runnable/, "a passing gate shows the card, not the checklist");
-		assert.match(String(asked[0].body), new RegExp(planFingerprint(READY)));
-		assert.match(String(asked[0].body), /brigadev-runner start/);
+		const body = String(asked[0].body);
+		assert.match(body, new RegExp(`^Plan: Feature · .*a\\.md · ${planFingerprint(READY)} · 1 specs?, 1 tickets? · review P0 0, P1 0, P2 0, P3 0`));
+		assert.match(body, /brigadev-runner start/);
+		assert.doesNotMatch(body, /✓ runnable/, "a passing gate shows the summary, not the checklist");
 		assert.match(text, /not approved/i);
 		assert.equal(readFileSync(path, "utf8"), READY);
+	});
+
+	it("shows each (allow) decision whole in the confirm", async () => {
+		put("a.md", withReview(READY.replace("## Tasks", "## Decisions\n- D1 (allow): `npm run db:reset` resets the test db.\n\n## Tasks")));
+		const { asked } = await run("a", { confirm: false });
+		assert.match(String(asked[0].body), /D1: `npm run db:reset` resets the test db\./);
 	});
 
 	it("approved: writes the receipt and a Log line, then shows how to run it", async () => {
@@ -153,14 +154,49 @@ describe("/brigadev:ready (S3)", () => {
 		assert.equal(readFileSync(path, "utf8"), READY);
 	});
 
-	it("without an argument offers the docs under tasks/, newest first", async () => {
+	it("without an argument offers the docs under tasks/, newest first, cleaned of terminal controls", async () => {
 		const old = put("old.md", READY);
 		put("new.md", NOT_READY);
 		utimesSync(old, new Date(2020, 0, 1), new Date(2020, 0, 1));
 		const { asked } = await run("", { pick: (choices) => choices[1], confirm: false });
 		assert.deepEqual(asked[0].body, ["new.md", "old.md"]);
-		assert.equal(asked[1].kind, "card");
+		assert.equal(asked[1].kind, "confirm");
 		assert.match(String(asked[1].body), /old\.md/);
+	});
+
+	it("a path or file name with terminal controls is shown as markers in every message", async () => {
+		const path = put("x\u001b]0;t\u0007.md", READY);
+		const shown = await run("", { pick: (choices) => choices[0], confirm: true });
+		assert.match(String(shown.asked[0].body), /x\\x1b\]0;t\\x07\.md/);
+		assert.doesNotMatch(shown.text + String(shown.asked[1].body) + String(shown.asked[1].title), /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
+		assert.equal(approvalState(readFileSync(path, "utf8")), "current");
+	});
+
+	it("two file names that clean to the same label are told apart in the picker, and each pick approves its own file (round 1, R4-001)", async () => {
+		const real = put("c\u001b.md", withReview(READY.replace("# Feature", "# REAL")));
+		const literal = put("c\\x1b.md", withReview(READY.replace("# Feature", "# LITERAL")));
+		utimesSync(literal, new Date(2020, 0, 1), new Date(2020, 0, 1));
+		const first = await run("", { pick: (choices) => choices[1], confirm: true });
+		const labels = first.asked[0].body as string[];
+		assert.equal(new Set(labels).size, 2, `distinct labels: ${JSON.stringify(labels)}`);
+		assert.equal(first.asked.length, 2, first.text);
+		assert.equal(first.asked[1].title, 'Approve "LITERAL"?');
+		assert.equal(approvalState(readFileSync(literal, "utf8")), "current");
+		assert.equal(approvalState(readFileSync(real, "utf8")), "missing");
+	});
+
+	it("a pick that is not one of the labels does nothing", async () => {
+		const path = put("a.md", READY);
+		const { asked } = await run("", { pick: () => "something else", confirm: true });
+		assert.equal(asked.length, 1);
+		assert.equal(readFileSync(path, "utf8"), READY);
+	});
+
+	it("a confirm dialog that fails approves nothing and says so (round 1)", async () => {
+		const path = put("a.md", READY);
+		const { text } = await run("a", { confirm: () => { throw new Error("dialog died"); } });
+		assert.match(text, /Not approved: the confirm failed \(dialog died\)/);
+		assert.equal(readFileSync(path, "utf8"), READY);
 	});
 
 	it("takes a path relative to the cwd", async () => {

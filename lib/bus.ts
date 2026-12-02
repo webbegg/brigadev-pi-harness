@@ -192,18 +192,11 @@ export type Action =
 	| { action: "answer"; id: string; value: boolean | string }
 	| { action: "cancel-agent"; id: string }
 	| { action: "prompt"; text: string; deliverAs?: "steer" | "followUp" }
-	| { action: "abort" }
-	/** The plan view's Approve: a feature document in the repo docs `tasks/` (its file name) and the fingerprint the page showed. */
-	| { action: "approve-plan"; doc: string; fingerprint: string };
+	| { action: "abort" };
 
 const MAX_TEXT = 20_000;
 const MAX_ID = 200;
 const shortString = (value: unknown, max = MAX_ID): value is string => typeof value === "string" && value.length > 0 && value.length <= max;
-
-/** A plan is named by its file name in the repo docs `tasks/`: no path, so a page can only ever name a file in that folder. */
-export const isPlanName = (name: unknown): name is string => typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,150}\.md$/.test(name);
-/** A plan fingerprint as the ready gate writes it (`sha256:<16 hex>`). */
-export const isFingerprint = (value: unknown): value is string => typeof value === "string" && /^sha256:[0-9a-f]{16}$/.test(value);
 
 /** The action, if `raw` is a well-formed one; anything else is undefined. */
 export function parseAction(raw: unknown): Action | undefined {
@@ -224,8 +217,6 @@ export function parseAction(raw: unknown): Action | undefined {
 		}
 		case "abort":
 			return { action: "abort" };
-		case "approve-plan":
-			return isPlanName(a.doc) && isFingerprint(a.fingerprint) ? { action: "approve-plan", doc: a.doc, fingerprint: a.fingerprint } : undefined;
 		default:
 			return undefined;
 	}

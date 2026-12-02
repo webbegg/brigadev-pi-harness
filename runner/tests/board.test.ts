@@ -221,8 +221,7 @@ describe("actions (R2): the board answers through the live runner", () => {
 		assert.equal(cancel.status, 409);
 		assert.match(cancel.body.error, /Pause/);
 		const approve = await act({ action: "approve-plan", doc: "plan.md", fingerprint: "sha256:0123456789abcdef" });
-		assert.equal(approve.status, 409, "the runner approves no plan");
-		assert.match(approve.body.error, /approve in Pi/);
+		assert.equal(approve.status, 400, "the runner approves no plan: approve-plan is no action at all");
 		const yes = await act({ action: "answer", id: prompt.id, value: true });
 		assert.equal(yes.status, 409);
 		assert.match(yes.body.error, /option|text/);

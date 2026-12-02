@@ -1,19 +1,13 @@
 // `/brigadev:web`: a local web UI for the parent session. The server starts only with the command (never in a
 // child, never on load), but the log is fed from load on, so state from before `start` is replayable. It observes
 // the brigadev bus (lib/bus.ts) and a few compact core events, and never changes what the agent does: the only
-// ways in are the validated actions of lib/web-server.ts (send a prompt, abort, answer, cancel a subagent, approve a plan).
-//
-// The plan view (plan-first-workflow S7): while the server runs, the feature documents in the repo docs `tasks/` are polled and
-// each new or changed one is published as a `plan` event (text, ready gate, fingerprint, approval). Approve is server code
-// (lib/plan-docs.ts): it writes the receipt only for the fingerprint the page showed, on a plan that passes the gate.
+// ways in are the validated actions of lib/web-server.ts (send a prompt, abort, answer, cancel a subagent).
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type Action, BUS, CHANNELS, publish } from "../lib/bus.ts";
-import { basename, join } from "node:path";
+import { basename } from "node:path";
 import { readCurrentBranch } from "../lib/commit-branch.ts";
-import { approvePlanFile, createPlanScanner, localDate, PlanRefused } from "../lib/plan-docs.ts";
 import { redact } from "../lib/redact.ts";
-import { repoDocsDir } from "../lib/repo-docs.ts";
 import { isChildSession } from "../lib/runtime.ts";
 import { createWebLog } from "../lib/web-log.ts";
 import { webPage } from "../lib/web-page.ts";
@@ -25,8 +19,6 @@ const LINK_HINT = "one-time link, valid 60 s; /brigadev:web open mints a new one
 const MAX_MESSAGE_CHARS = 20_000;
 const MAX_SUMMARY_CHARS = 200;
 const LIVE_THROTTLE_MS = 150;
-/** How often the plan view polls the tasks folder while the server runs (it also looks after each tool call and run). */
-const PLAN_POLL_MS = 2000;
 /** Tool argument fields worth a one-line summary, in order. Bodies (content, oldText, ...) are never forwarded. */
 const SUMMARY_FIELDS = ["path", "file_path", "command", "pattern", "agent", "question"] as const;
 
@@ -190,31 +182,6 @@ export default function (pi: ExtensionAPI) {
 		}),
 	);
 
-	// The plan view: polled only while the server runs. A scanner per tasks folder (the session's cwd decides it).
-	let planScanner: ({ dir: string } & ReturnType<typeof createPlanScanner>) | undefined;
-	let planPoll: NodeJS.Timeout | undefined;
-	// Memoized per cwd: repoDocsDir asks git, and the poll runs often.
-	let tasksFor: { cwd: string; dir: string } | undefined;
-	const tasksDir = () => {
-		const cwd = typeof ctx?.cwd === "string" ? ctx.cwd : process.cwd();
-		if (tasksFor?.cwd !== cwd) tasksFor = { cwd, dir: join(repoDocsDir(cwd), "tasks") };
-		return tasksFor.dir;
-	};
-	const publishPlans = () => {
-		if (!server && !starting) return;
-		try {
-			const dir = tasksDir();
-			if (planScanner?.dir !== dir) {
-				// Another folder (the session moved): the old one's plans leave the view.
-				for (const gone of planScanner?.forget() ?? []) log.append({ type: "plan", data: gone });
-				planScanner = { dir, ...createPlanScanner(dir) };
-			}
-			for (const plan of planScanner.scan()) log.append({ type: "plan", data: plan });
-		} catch {
-			// The view just lags; the next poll tries again.
-		}
-	};
-
 	const summaries = new Map<string, string>();
 	/** A call another tool made (a codemode script) names that tool's call, so the timeline can show where it came from. */
 	const parentOf = (event: { parentToolCallId?: string }) => (typeof event.parentToolCallId === "string" ? { parentId: event.parentToolCallId } : {});
@@ -233,8 +200,6 @@ export default function (pi: ExtensionAPI) {
 			summaries.delete(event.toolCallId);
 			const durationMs = typeof event.durationMs === "number" ? event.durationMs : undefined;
 			log.append({ type: "tool", data: { id: event.toolCallId, name: cap(String(event.toolName), 80), summary, ...parentOf(event), status: event.isError ? "error" : "done", durationMs, at: Date.now() } });
-			// An edit to a plan shows in the view without waiting for the poll.
-			publishPlans();
 		}),
 	);
 	pi.on("session_start", (_event: unknown, context: unknown) => {
@@ -269,24 +234,6 @@ export default function (pi: ExtensionAPI) {
 				// Other extensions own prompts and subagents; they listen on the bus.
 				publish(pi.events, BUS.action, action);
 				return;
-			case "approve-plan": {
-				// The user's click, decided here in code: never the bus, so no other listener (or the agent) can approve.
-				let approved: { path: string; fingerprint: string };
-				try {
-					approved = approvePlanFile(tasksDir(), action.doc, action.fingerprint, localDate());
-				} catch (error) {
-					if (error instanceof PlanRefused) throw new ActionRefused(error.message);
-					throw error;
-				} finally {
-					publishPlans();
-				}
-				try {
-					ctx?.ui?.notify(`Plan approved in the web UI: ${approved.path} (${approved.fingerprint}). brigadev-runner start ${approved.path} may now run it unattended.`, "info");
-				} catch {
-					// The receipt is written; the terminal just is not told.
-				}
-				return;
-			}
 		}
 	}
 
@@ -301,19 +248,12 @@ export default function (pi: ExtensionAPI) {
 		} finally {
 			starting = undefined;
 		}
-		publishPlans();
-		if (!planPoll) {
-			planPoll = setInterval(publishPlans, PLAN_POLL_MS);
-			planPoll.unref();
-		}
 		return server;
 	}
 
 	async function stop(): Promise<boolean> {
 		const running = server;
 		server = undefined;
-		if (planPoll) clearInterval(planPoll);
-		planPoll = undefined;
 		if (!running) return false;
 		await running.close();
 		return true;

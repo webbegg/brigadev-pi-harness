@@ -7,10 +7,9 @@
 import { lstatSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import type { AgentDefinition } from "./agents.ts";
-import { isPlanName } from "./bus.ts";
 import type { LaunchRequest } from "./delegation.ts";
 import { canonicalPath, expandHome } from "./paths.ts";
-import { readPlanText } from "./plan-file.ts";
+import { isPlanName, readPlanText } from "./plan-file.ts";
 import { BLOCKING, planFingerprint, REVIEWED_LINE, reviewOf, SEVERITIES, type Severity, setHeaderLine } from "./plan-gate.ts";
 import { repoDocsDir } from "./repo-docs.ts";
 import { appendLogLine, sectionRange, writeFileAtomic } from "./ticket-list.ts";
@@ -103,13 +102,6 @@ export function reviewFindings(text: string): PlanFinding[] {
 	return found;
 }
 
-/** How many reviews the plan's `## Log` records (any version): a new one means a review was recorded since. */
-export function reviewCount(text: string): number {
-	const lines = text.replace(/\r\n/g, "\n").split("\n");
-	const log = sectionRange(lines, "Log");
-	return log ? lines.slice(log.start, log.end).filter((line) => SUMMARY_LINE.test(line)).length : 0;
-}
-
 /** How many of the plan's last recorded reviews, in a row, had open P0–P2 findings (a review with none ends the count). */
 export function blockingStreak(text: string): number {
 	const lines = text.replace(/\r\n/g, "\n").split("\n");
@@ -125,10 +117,10 @@ export function blockingStreak(text: string): number {
 
 /**
  * What the agent does after a recorded review (one-gesture S1): it corrects and reviews again on its own, asks only for a product
- * decision or after MAX_BLOCKING_REVIEWS blocking reviews in a row, and never approves: on a clean review Pi shows the user the card.
+ * decision or after MAX_BLOCKING_REVIEWS blocking reviews in a row, and never approves: on a clean review it tells the user how to approve.
  */
 export function nextStepAfterReview(blocking: number, streak: number): string {
-	if (blocking === 0) return "no blocking findings: end your turn; in an interactive session Pi shows the user the approval card, otherwise tell them to run /brigadev:ready. Never approve it yourself";
+	if (blocking === 0) return "no blocking findings: end your turn and tell the user the plan is ready for their approval with /brigadev:ready <doc>. Never approve it yourself";
 	if (streak >= MAX_BLOCKING_REVIEWS)
 		return `open P0–P2 findings block ready, after ${streak} blocking reviews in a row: stop correcting alone and ask the user how to proceed, showing each open finding`;
 	return "open P0–P2 findings block ready: correct each one in the plan now, without asking the user, and log why per finding; a finding that needs a product decision becomes `- Dn (open): <question>` and is the only thing you ask. Then run the plan review again";
@@ -168,7 +160,7 @@ export interface PreparedReview {
  * A plan review launch as code runs it: the packaged agent only (an override's instructions are not the reviewer a receipt vouches for),
  * a `featureDoc` that is a plan file in the repo docs `tasks/` (code writes into it, so never any other file), its fingerprint now,
  * and the task written by code: the parent's task, reason, skills, and featureDoc section are dropped, so nothing of the author's
- * reaches the reviewer but the plan itself. The doc is named as the plan view and `/brigadev:ready` name it: a path (`~/` or
+ * reaches the reviewer but the plan itself. The doc is named as `/brigadev:ready` names it: a path (`~/` or
  * from `cwd`) or a bare file name in `tasks/`.
  */
 export function preparePlanReview(request: LaunchRequest, agent: AgentDefinition | undefined, cwd: string, tasksDir: string = join(repoDocsDir(cwd), "tasks")): PreparedReview | { problem: string } {

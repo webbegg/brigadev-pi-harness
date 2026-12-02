@@ -593,7 +593,7 @@ test("web-ui: session_shutdown removes every bus listener, so a reload on the sa
 	for (const channel of channels) assert.equal(counted.live(channel), 0, `${channel} after both shut down`);
 });
 
-// ---- the plan view (plan-first-workflow S7) ----
+// ---- no plan view (grill-planning S1): a plan in tasks/ never reaches the page ----
 
 const PLAN = withReview([
 	"# Web plan",
@@ -630,117 +630,18 @@ function planSetup(): { h: Harness; dir: string; cleanup: () => void } {
 	};
 }
 
-test("web-ui: publishes the tasks folder's plans with their gate, fingerprint, and approval once the server runs", async () => {
+test("web-ui: no plan view: a plan in tasks/ publishes no plan event, and an approve-plan POST is refused as unknown (grill-planning S1)", async () => {
 	const { h, dir, cleanup } = planSetup();
 	try {
 		await h.command("start");
 		const secret = await login(h);
-		const plans = (await snapshot(h.port(), secret)).filter((e) => e.type === "plan");
-		assert.equal(plans.length, 1);
-		assert.equal(plans[0].data.id, "plan.md");
-		assert.equal(plans[0].data.text, PLAN);
-		assert.equal(plans[0].data.gate.ok, true);
-		assert.equal(plans[0].data.fingerprint, planFingerprint(PLAN));
-		assert.deepEqual(plans[0].data.approval, { state: "missing" });
-		// An edit shows after the next tool call, without waiting for the poll.
-		writeFileSync(join(dir, "plan.md"), PLAN.replace("a thing", "another thing, longer"));
 		await h.pi.fire("tool_execution_end", { type: "tool_execution_end", toolCallId: "e1", toolName: "edit" }, h.ctx);
-		const latest = (await snapshot(h.port(), secret)).filter((e) => e.type === "plan");
-		assert.equal(latest.length, 1, "keyed: only the newest snapshot of a plan replays");
-		assert.match(latest[0].data.text, /another thing/);
-	} finally {
-		await stop(h);
-		cleanup();
-	}
-});
-
-test("web-ui: Approve writes the receipt for the fingerprint the page showed, and refuses a stale one with 409", async () => {
-	const { h, dir, cleanup } = planSetup();
-	try {
-		await h.command("start");
-		const secret = await login(h);
-		const stale = planFingerprint(PLAN.replace("a thing", "older text"));
-		assert.equal(await post(h.port(), secret, { action: "approve-plan", doc: "plan.md", fingerprint: stale }), 409);
-		assert.equal(approvalState(readFileSync(join(dir, "plan.md"), "utf8")), "missing");
-		assert.equal(await post(h.port(), secret, { action: "approve-plan", doc: "../plan.md", fingerprint: planFingerprint(PLAN) }), 400, "a path is not a plan name");
-		assert.equal(await post(h.port(), secret, { action: "approve-plan", doc: "plan.md", fingerprint: planFingerprint(PLAN) }), 202);
-		const text = readFileSync(join(dir, "plan.md"), "utf8");
-		assert.equal(approvalState(text), "current");
-		assert.match(text, /approved plan sha256:[0-9a-f]{16} \(web UI\)/);
-		assert.match(h.ctx.notifications.at(-1)!.message, /Plan approved in the web UI/);
-		const plans = (await snapshot(h.port(), secret)).filter((e) => e.type === "plan");
-		assert.equal(plans.at(-1)?.data.approval.state, "current", "the view shows the approval at once");
-		assert.equal(await post(h.port(), secret, { action: "approve-plan", doc: "plan.md", fingerprint: planFingerprint(PLAN) }), 409, "already approved");
-	} finally {
-		await stop(h);
-		cleanup();
-	}
-});
-
-test("web-ui: no plan events and no polling before the server starts", async () => {
-	const { h, cleanup } = planSetup();
-	try {
-		await h.pi.fire("tool_execution_end", { type: "tool_execution_end", toolCallId: "e1", toolName: "edit" }, h.ctx);
-		await h.command("start");
-		const plans = (await snapshot(h.port(), await login(h))).filter((e) => e.type === "plan");
-		assert.equal(plans.length, 1, "published once, at start");
-	} finally {
-		await stop(h);
-		cleanup();
-	}
-});
-
-test("web-ui: an approve-plan published on the bus approves nothing (only the page's action, handled in code, does)", async () => {
-	const { h, dir, cleanup } = planSetup();
-	try {
-		await h.command("start");
+		assert.deepEqual((await snapshot(h.port(), secret)).filter((e) => e.type === "plan"), []);
+		assert.equal(await post(h.port(), secret, { action: "approve-plan", doc: "plan.md", fingerprint: planFingerprint(PLAN) }), 400);
 		h.pi.events.emit(BUS.action, { action: "approve-plan", doc: "plan.md", fingerprint: planFingerprint(PLAN) });
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		assert.equal(readFileSync(join(dir, "plan.md"), "utf8"), PLAN);
-	} finally {
-		await stop(h);
-		cleanup();
-	}
-});
-
-test("web-ui: the plan poll runs while the server runs and stops with it", async () => {
-	const { h, cleanup } = planSetup();
-	const realSet = globalThis.setInterval;
-	const realClear = globalThis.clearInterval;
-	const live = new Set<unknown>();
-	(globalThis as any).setInterval = (fn: () => void, ms: number) => {
-		const handle = realSet(fn, ms);
-		if (ms === 2000) live.add(handle);
-		return handle;
-	};
-	(globalThis as any).clearInterval = (handle: any) => {
-		live.delete(handle);
-		return realClear(handle);
-	};
-	try {
-		await h.command("start");
-		assert.equal(live.size, 1, "one poll while running");
-		await h.command("start");
-		assert.equal(live.size, 1, "a second start adds none");
-		await h.command("stop");
-		assert.equal(live.size, 0, "stop clears it");
-	} finally {
-		globalThis.setInterval = realSet;
-		globalThis.clearInterval = realClear;
-		await stop(h);
-		cleanup();
-	}
-});
-
-test("web-ui: when the session's tasks folder changes, the old folder's plans leave the view", async () => {
-	const { h, cleanup } = planSetup();
-	try {
-		await h.command("start");
-		const secret = await login(h);
-		const other = createFakeCtx({ cwd: mkdtempSync(join(tmpdir(), "web-plan-other-")) });
-		await h.pi.fire("tool_execution_end", { type: "tool_execution_end", toolCallId: "e2", toolName: "bash" }, other);
-		const plans = (await snapshot(h.port(), secret)).filter((e) => e.type === "plan");
-		assert.deepEqual(plans.map((e) => e.data), [{ id: "plan.md", removed: true }]);
+		assert.equal(approvalState(readFileSync(join(dir, "plan.md"), "utf8")), "missing");
 	} finally {
 		await stop(h);
 		cleanup();

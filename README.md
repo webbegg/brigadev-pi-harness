@@ -80,7 +80,7 @@ Per field, a launch resolves: session profile, default profile, agent frontmatte
 | `/brigadev:stats [all\|<N>d]` | Cost by phase, context percentiles, cache rebuilds, gate blocks, outcomes (the close line's `Outcome:`, per workflow) and failed subagent runs per agent, from Pi's session logs |
 | `alt+g`, `/brigadev:changes` | Uncommitted files and diffs (read-only) |
 | `alt+a`, `/brigadev:runs` | Agents viewer: every subagent run with its thread (read-only) |
-| `/brigadev:ready [feature-doc]` | Ready gate of a plan (runnable tickets; specs resolved, checked, and covered; a clean `brigadev-plan-review` of this version). When it passes, the approval card (the plan's objective, specs, decisions, tickets, review rounds, and findings left) with Approve / Request changes / Not now; Approve writes the `Approved:` receipt for this exact version, which `brigadev-runner start` requires. The same card appears on its own when the agent finishes a clean plan review. Only you can approve: the guard blocks the agent from writing the line |
+| `/brigadev:ready [feature-doc]` | Ready gate of a plan (runnable tickets; specs resolved, checked, and covered; a clean `brigadev-plan-review` of this version). When it fails, the checklist. When it passes, one summary line of this exact version (title, path, fingerprint, spec and ticket counts, the review's counts) and each `(allow)` decision whole, then one confirm; yes writes the `Approved:` receipt, which `brigadev-runner start` requires. The agent tells you when a plan's review is clean. Only you can approve: the guard blocks the agent from writing the line |
 | `/brigadev:retro <runId>` | Close a subagent run with its outcome (success, flawed, blocked, manual); flawed drafts an eval case after a confirm |
 | `/brigadev:ps` | Background processes started with `bg_start` |
 | `/brigadev:web [start\|open\|stop\|status]` | Local web UI for this session: a board of the loop (subagents, checks, commits, your decisions, prompts waiting on you), detail panels, and a composer (send, steer, abort). `open` prints a new one-time link |
@@ -128,15 +128,7 @@ The page is a board with one column per loop step: Explore, Decide, Implement, C
 - Guard confirmations and `ask_user_choice` questions wait in **Needs you** and can be answered there.
 - Clicking a card opens a side panel: a subagent's output, recent tool calls, and full task; a check's counts; the conversation. The message box stays usable while the panel is open.
 
-**Plans** (header button, shown when the repo docs `tasks/` has feature documents) is where you review a plan before it runs unattended:
-
-- The list shows the active plans: open tickets, or not approved and changed in the last 14 days. **Show all** adds the finished ones. Each plan shows its ready gate (`ready`, or `not ready · N checks`) and its approval (`not approved`, `approved <date>`, or `changed since approved`). The count on the button is the plans that are ready and waiting for you, else the active ones.
-- A plan that passes the gate shows the approval card above it, the same summary the terminal shows.
-- A plan opens rendered. Each spec and ticket has a **Comment** button that starts a message in the box below with `[plan <path> · S3] `: ask a question or ask for a change, and the agent edits the plan and logs why in `## Log`. The view follows the file: it updates after each tool call and every 2 s.
-- **Review** asks the agent to run the review loop on the version on disk: `brigadev-plan-review`, correct every P0–P2 finding without asking you, review again. Its findings (P0–P3) show at the spec or ticket they name; open P0–P2 keep the gate failing until the plan is corrected and reviewed again.
-- **Approve** (enabled when the gate passes) asks once, then sends the plan's file name and the fingerprint the page shows. Pi writes the same `Approved:` receipt as `/brigadev:ready`, only if the plan still has that fingerprint and passes the gate; otherwise the page says why (for example, it changed since you read it). The `## Log` line says `(web UI)`, and the terminal is told.
-- An approved plan offers **Build here** (asks the agent to build it in this session) and the `brigadev-runner start <doc>` command with a copy button.
-- The runner's board has no plan view: approve in Pi.
+The page shows no plans and approves none: approve a plan in Pi with `/brigadev:ready`. A grill-style planning page is planned for it.
 
 The extensions publish their state as snapshots on the brigadev bus, which is typed `brigadev:*` channels on `pi.events` ([lib/bus.ts](lib/bus.ts)):
 
