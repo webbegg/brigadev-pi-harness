@@ -76,7 +76,7 @@ describe("approvePlanFile (approval by file name, for the grill's Approve: grill
 
 	it("refuses a plan that changed since it was shown, and writes nothing", () => {
 		const dir = tasksDir({ "a.md": READY.replace("a thing", "another thing") });
-		assert.throws(() => approvePlanFile(dir, "a.md", planFingerprint(READY), "2026-11-30"), (e: Error) => e instanceof PlanRefused && /changed since the page showed it/.test(e.message));
+		assert.throws(() => approvePlanFile(dir, "a.md", planFingerprint(READY), "2026-11-30"), (e: Error) => e instanceof PlanRefused && /changed since it was shown/.test(e.message));
 		assert.equal(approvalState(readFileSync(join(dir, "a.md"), "utf8")), "missing");
 	});
 

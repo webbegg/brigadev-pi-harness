@@ -172,6 +172,33 @@ describe("/brigadev:ready (grill-planning S2, S3)", () => {
 		assert.equal(approvalState(readFileSync(path, "utf8")), "current");
 	});
 
+	it("two file names that clean to the same label are told apart in the picker, and each pick approves its own file (round 1, R4-001)", async () => {
+		const real = put("c\u001b.md", withReview(READY.replace("# Feature", "# REAL")));
+		const literal = put("c\\x1b.md", withReview(READY.replace("# Feature", "# LITERAL")));
+		utimesSync(literal, new Date(2020, 0, 1), new Date(2020, 0, 1));
+		const first = await run("", { pick: (choices) => choices[1], confirm: true });
+		const labels = first.asked[0].body as string[];
+		assert.equal(new Set(labels).size, 2, `distinct labels: ${JSON.stringify(labels)}`);
+		assert.equal(first.asked.length, 2, first.text);
+		assert.equal(first.asked[1].title, 'Approve "LITERAL"?');
+		assert.equal(approvalState(readFileSync(literal, "utf8")), "current");
+		assert.equal(approvalState(readFileSync(real, "utf8")), "missing");
+	});
+
+	it("a pick that is not one of the labels does nothing", async () => {
+		const path = put("a.md", READY);
+		const { asked } = await run("", { pick: () => "something else", confirm: true });
+		assert.equal(asked.length, 1);
+		assert.equal(readFileSync(path, "utf8"), READY);
+	});
+
+	it("a confirm dialog that fails approves nothing and says so (round 1)", async () => {
+		const path = put("a.md", READY);
+		const { text } = await run("a", { confirm: () => { throw new Error("dialog died"); } });
+		assert.match(text, /Not approved: the confirm failed \(dialog died\)/);
+		assert.equal(readFileSync(path, "utf8"), READY);
+	});
+
 	it("takes a path relative to the cwd", async () => {
 		const elsewhere = join(cwd, "plan.md");
 		writeFileSync(elsewhere, READY);

@@ -102,13 +102,6 @@ export function reviewFindings(text: string): PlanFinding[] {
 	return found;
 }
 
-/** How many reviews the plan's `## Log` records (any version): a new one means a review was recorded since. */
-export function reviewCount(text: string): number {
-	const lines = text.replace(/\r\n/g, "\n").split("\n");
-	const log = sectionRange(lines, "Log");
-	return log ? lines.slice(log.start, log.end).filter((line) => SUMMARY_LINE.test(line)).length : 0;
-}
-
 /** How many of the plan's last recorded reviews, in a row, had open P0–P2 findings (a review with none ends the count). */
 export function blockingStreak(text: string): number {
 	const lines = text.replace(/\r\n/g, "\n").split("\n");

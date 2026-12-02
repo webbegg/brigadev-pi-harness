@@ -33,6 +33,17 @@ function checklist(shown: string, text: string): string {
 	return cleanText(lines.join("\n"));
 }
 
+/** `labels` with a repeat suffixed ` (2)`, ` (3)`, …, so that each label picks exactly one entry. */
+function uniqueLabels(labels: string[]): string[] {
+	const seen = new Set<string>();
+	return labels.map((label) => {
+		let out = label;
+		for (let n = 2; seen.has(out); n++) out = `${label} (${n})`;
+		seen.add(out);
+		return out;
+	});
+}
+
 /** The header's `Branch:` value, for the run hint. */
 function branchOf(text: string): string | undefined {
 	return /Branch: `([^`]+)`/.exec(text.split("\n## ")[0])?.[1];
@@ -79,12 +90,14 @@ export default function (pi: ExtensionAPI) {
 					// no tasks/ folder yet: same as empty
 				}
 				if (docs.length === 0) return ctx.ui.notify(cleanText(`No feature documents in ${tasksDir}.\n${USAGE}`), "warning");
-				// File names are agent-written: the list shows them cleaned, and the pick maps back to the name on disk.
-				const labels = docs.map(cleanText);
+				// File names are agent-written: the list shows them cleaned, and the pick maps back to the name on disk. Two names can clean
+				// to the same text (a real ESC and the literal `\x1b`): a repeat gets ` (2)`, so every label names one file.
+				const labels = uniqueLabels(docs.map(cleanText));
 				if (!ctx.hasUI) return ctx.ui.notify(`${USAGE}\nFeature documents: ${labels.join(", ")}`, "info");
 				const picked = await ctx.ui.select("Which plan?", labels);
-				if (!picked) return;
-				arg = docs[labels.indexOf(picked)];
+				const at = picked === undefined ? -1 : labels.indexOf(picked);
+				if (at === -1) return;
+				arg = docs[at];
 			}
 			const path = isAbsolute(expandHome(arg)) || arg.includes("/") ? resolve(ctx.cwd, expandHome(arg)) : join(tasksDir, arg.endsWith(".md") ? arg : `${arg}.md`);
 			const shown = cleanText(displayPath(path)).replace(/\n/g, " ");
@@ -103,7 +116,13 @@ export default function (pi: ExtensionAPI) {
 			const approval = approvalOf(text);
 			const stale = approval && approvalState(text) === "stale" ? `\nApproval: stale (approved ${approval.date} as ${approval.fingerprint}).` : "";
 			const body = `${planSummary(text, shown)}${stale}\nApproving lets \`brigadev-runner start ${shown}\` run it unattended; any later change to the header, Specs, Decisions, or Tasks needs a new approval.`;
-			if (await ctx.ui.confirm(`Approve "${title}"?`, body)) return approveAsShown(ctx, path, shown, text);
+			let yes: boolean;
+			try {
+				yes = await ctx.ui.confirm(`Approve "${title}"?`, body);
+			} catch (error) {
+				return ctx.ui.notify(cleanText(`Not approved: the confirm failed (${(error as Error).message}). Run /brigadev:ready ${shown} again.`), "warning");
+			}
+			if (yes) return approveAsShown(ctx, path, shown, text);
 			ctx.ui.notify(`Not approved. Approve it later with /brigadev:ready ${shown}.`, "info");
 		},
 	});

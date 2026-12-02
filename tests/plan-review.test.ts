@@ -199,7 +199,7 @@ describe("preparePlanReview", () => {
 		assert.deepEqual(prepared.request, { agent: PLAN_REVIEW_AGENT, task: planReviewTask(path, planFingerprint(PLAN)), reason: "plan review before approval" });
 	});
 
-	it("takes the doc as the plan view and /brigadev:ready name it: a ~/ path, a bare name in tasks/, or a path from cwd (B1)", () => {
+	it("takes the doc as /brigadev:ready names it: a ~/ path, a bare name in tasks/, or a path from cwd (B1)", () => {
 		const path = planFile();
 		const name = path.slice(root.length + 1);
 		assert.equal((prepare(name) as PreparedReview).docPath, path, "a bare name is in tasks/");
@@ -208,7 +208,7 @@ describe("preparePlanReview", () => {
 		process.env.HOME = join(root, "..");
 		try {
 			const tilde = `~/${path.slice(join(root, "..").length + 1)}`;
-			assert.equal((prepare(tilde) as PreparedReview).docPath, path, "the plan view's display path");
+			assert.equal((prepare(tilde) as PreparedReview).docPath, path, "a display path (home as ~)");
 		} finally {
 			process.env.HOME = home;
 		}
