@@ -46,8 +46,10 @@ The branch's changed paths (against its merge-base with the default branch — `
 | Tier | When | Before the PR |
 | --- | --- | --- |
 | T0 | only tests, fixtures, or plain docs | a passing full-suite run on HEAD (the PR gate); no review, disclosed in the PR Risk line |
-| T1 | other source or prompt files | an automatic `review-4r` pass (no scope question) with the fitting lenses: R3, plus R1 for security/delivery paths and R4 for data/concurrency paths; R2 only for prompt/docs diffs or on request |
+| T1 | other source or prompt files | an automatic `review-4r` pass (no scope question) with the fitting lenses: R3, plus R1 for security/delivery paths, R4 for data/concurrency paths, and R5 Rendering for UI files (`.vue`, `.tsx`, `.jsx`, `.svelte`, `.astro`, styles, `.html`); R2 only for prompt/docs diffs or on request |
 | T2 | a data, security, or contract path | automatic: one `brigadev-verify` for the whole branch plus the fitting lenses, in one parallel call |
+
+Besides its globs, the map names categories by words where a word starts in a path segment, so `jobQueue.ts` and `child-events.ts` are concurrency but `Clock.vue` is not: security `auth`, `permission`, `guard`, `secret`, `credential`, `crypto`, `sandbox`, `trust`, `sanitiz`, `payment`, `checkout`, `billing` (and `.env*` files); data `migration`, `storage`, `persist`, `retention`, `prune`, `backup`; concurrency `worker`, `queue`, `lock`, `semaphore`, `spawn`, `child`, `process`, `watchdog`, except in UI files. Framework build configs (`nuxt.config.*`, `vite.config.*`, ...) are delivery. Tests, fixtures, snapshots, stories, and `e2e/`, `cypress/`, `playwright/` folders never raise the tier.
 
 After a T1 or T2 review come at most `review.maxRounds` revise rounds (default 2). Each round fixes the introduced or worsened blockers plus at most five defect WARNINGs in the same files, proves each fix with a repro test that `check` sees fail, then pass, and re-reviews only the lenses whose findings were fixed. It stops when clean or out of rounds; what is left becomes one **Needs your decision** before the PR. Advisories never start a round, and nothing is reviewed per commit. You can skip the review by saying so (the PR's Risk line says it was skipped), and a review you ask for runs at any time.
 

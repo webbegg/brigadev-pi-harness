@@ -9,7 +9,7 @@ questions:
   - id: focus
     label: "Which lens matters most?"
     kind: choice
-    options: ["All fitting lenses", "Risk", "Reliability", "Readability", "Resilience"]
+    options: ["All fitting lenses", "Risk", "Reliability", "Readability", "Resilience", "Rendering (UI)"]
     default: "All fitting lenses"
   - id: notes
     label: "Anything to pay attention to?"

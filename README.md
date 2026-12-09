@@ -51,7 +51,7 @@ The `subagent` tool runs an agent in its own `pi --mode json` process, synchrono
 - `brigadev-worker`: bounded writer; needs narrow `allowedEditSurfaces`, parallel writers must be disjoint.
 - `brigadev-verify`: independent verifier for high-risk changes; needs `Risk: <category>`; works with or without a feature document.
 - `brigadev-plan-review`: independent review of one exact version of a plan before approval (spec, plan, and coverage lenses; P0–P3). Needs `featureDoc`, a plan in the repo docs `tasks/`; code writes its task and records its result as the plan's `Reviewed:` line.
-- `review-4r`: one pass over a frozen diff with the four lenses (Risk, Readability, Reliability, Resilience), plus side-effect, performance, and backward-compatibility ratings.
+- `review-4r`: one pass over a frozen diff with the four lenses (Risk, Readability, Reliability, Resilience) and R5 Rendering when UI files change, plus side-effect, performance, and backward-compatibility ratings.
 - `brigadev-reproduce`: bug lane; writes one failing test that shows the reported symptom (test paths only), or reports what was tried. Never fixes.
 - `brigadev-analyze`: feature lane, read-only; a probe that fails on the current code, numbered specs, docs scope, backward compatibility.
 

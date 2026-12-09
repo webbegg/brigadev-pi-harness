@@ -25,8 +25,9 @@ The user asks for a review (any time), or automatically before a PR on a T1 or T
 | R2 Readability | prompt/docs diffs or on request only |
 | R3 Reliability | behavior changes, contracts, tests, edge-case-heavy logic |
 | R4 Resilience | I/O, network, retries, migrations, long-running or concurrent code |
+| R5 Rendering | UI files: components, templates, styles (accessibility, loading/empty/error states, i18n, responsive, render cost, design-system reuse) |
 
-When the user asks for a full review, name all four.
+When the user asks for a full review, name all four, plus R5 when UI files changed.
 
 ## Execution
 
