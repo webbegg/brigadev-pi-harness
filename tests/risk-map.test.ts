@@ -152,6 +152,95 @@ describe("default name globs (W5)", () => {
 	});
 });
 
+describe("name words match at a word start (frontend fit)", () => {
+	it("a concurrency word inside another word does not count: Clock and Block are not locks", () => {
+		for (const path of ["src/components/Clock.vue", "src/components/Block.tsx", "src/blocklist.ts", "src/reprocessed.ts"]) {
+			assert.deepEqual(classify(path).categories, {}, path);
+		}
+	});
+	it("security and data words still match anywhere, fail closed: a missed one would skip verify", () => {
+		const table: Array<[string, string]> = [
+			["src/oauth.ts", "security"],
+			["src/oauth2/callback.ts", "security"],
+			["src/useauth.ts", "security"],
+			["lib/unsanitized.ts", "security"],
+			["src/untrusted.ts", "security"],
+			["src/OAUTH.ts", "security"],
+			["src/APISECRET.ts", "security"],
+			["src/localstorage.ts", "data"],
+			["src/dbbackup.ts", "data"],
+		];
+		for (const [path, category] of table) {
+			const c = classify(path);
+			assert.equal(c.tier, "T2", path);
+			assert.deepEqual(Object.keys(c.categories), [category], path);
+		}
+	});
+	it("concurrency words that start mid-word are not seen (a lost R4 lens, never a lost tier)", () => {
+		for (const path of ["src/deadlock.ts", "src/JOBQUEUE.ts"]) {
+			const c = classify(path);
+			assert.equal(c.tier, "T1", path);
+			assert.deepEqual(c.categories, {}, path);
+		}
+	});
+	it("environment files and source in a playwright folder are not test paths", () => {
+		assert.equal(classify("e2e/.env").tier, "T2");
+		assert.equal(classify("tests/fixtures/.env.test").tier, "T2");
+		assert.equal(classify("lib/playwright/driver.ts").tier, "T1");
+	});
+	it("a word still counts after a separator, a case change, or an acronym", () => {
+		const table: Array<[string, string]> = [
+			["src/composables/useLocalStorage.ts", "data"],
+			["src/OAuthClient.ts", "security"],
+			["src/jobQueue.ts", "concurrency"],
+			["lib/child-events.ts", "concurrency"],
+			["lib/bg-processes.ts", "concurrency"],
+			["src/v2auth/x.ts", "security"],
+			["src/Permissions/index.ts", "security"],
+		];
+		for (const [path, category] of table) assert.deepEqual(Object.keys(classify(path).categories), [category], path);
+	});
+	it("concurrency words do not apply to UI files: a ChildRow component spawns nothing", () => {
+		for (const path of ["src/components/ChildRow.vue", "src/components/ProcessList.tsx", "src/workers/Panel.svelte", "src/styles/queue.css"]) {
+			assert.equal(classify(path).categories.concurrency, undefined, path);
+		}
+		assert.deepEqual(Object.keys(classify("src/workers/sync.worker.ts").categories), ["concurrency"]);
+	});
+	it("payments and environment files are T2 security", () => {
+		for (const path of ["src/payments/stripe.ts", "src/pages/Checkout.vue", "src/billing-api.ts", ".env", ".env.local", "apps/web/.env.production"]) {
+			const c = classify(path);
+			assert.equal(c.tier, "T2", path);
+			assert.deepEqual(Object.keys(c.categories), ["security"], path);
+		}
+	});
+	it("framework build configs are delivery", () => {
+		for (const path of ["nuxt.config.ts", "vite.config.mts", "apps/web/next.config.mjs", "astro.config.mjs", "svelte.config.js"]) {
+			assert.deepEqual(Object.keys(classify(path).categories), ["delivery"], path);
+		}
+	});
+	it("stories, snapshots, and e2e suites are test paths", () => {
+		for (const path of ["src/components/Button.stories.tsx", "src/__snapshots__/auth.test.ts.snap", "e2e/checkout.ts", "cypress/e2e/login.cy.ts", "tests/playwright/auth.ts"]) {
+			assert.equal(classify(path).tier, "T0", path);
+		}
+	});
+});
+
+describe("the R5 Rendering lens (frontend fit)", () => {
+	it("is picked when a UI file changes", () => {
+		for (const path of ["src/components/Button.vue", "src/App.tsx", "src/Card.jsx", "src/Nav.svelte", "src/pages/index.astro", "src/styles/main.css", "src/theme.scss", "index.html"]) {
+			assert.deepEqual(classify(path).lenses, ["R3", "R5"], path);
+		}
+	});
+	it("joins the other lenses, after them", () => {
+		assert.deepEqual(classify("src/auth/LoginForm.vue").lenses, ["R1", "R3", "R5"]);
+		assert.equal(formatRiskLine(classify("src/components/Button.vue")), "risk T1 → before PR: review R3,R5, ≤2 revise rounds");
+	});
+	it("is not picked for logic files, tests, or stories", () => {
+		assert.deepEqual(classify("src/render.ts").lenses, ["R3"]);
+		assert.deepEqual(classify("src/Button.test.tsx", "src/Button.stories.tsx").lenses, []);
+	});
+});
+
 describe("branchRisk (S4)", () => {
 	let dir: string, repo: string;
 	const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
