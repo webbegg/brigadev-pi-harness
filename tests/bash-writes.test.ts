@@ -72,6 +72,27 @@ describe("bash write targets: commands", () => {
 		assert.deepEqual(targets("echo x | tee"), []);
 	});
 
+	it("an input redirection is read, not written: tee's < operand is no target", () => {
+		assert.deepEqual(targets("tee f < /dev/null"), ["/proj/f"]);
+		assert.deepEqual(targets("tee f <in.txt"), ["/proj/f"]);
+		assert.deepEqual(targets("tee f 0< in.txt"), ["/proj/f"]);
+		assert.deepEqual(targets("tee f <<< hello"), ["/proj/f"]);
+		assert.deepEqual(targets("tee f <> g"), ["/proj/g", "/proj/f"], "<> opens g for writing");
+		assert.deepEqual(targets("cp a b < /dev/null"), ["/proj/b"]);
+	});
+
+	it("an unquoted < ends the word before it: the file in front is written, under its own name", () => {
+		assert.deepEqual(targets("echo x >/etc/zz</dev/null"), ["/etc/zz"]);
+		assert.deepEqual(targets("echo x | tee /etc/zz</dev/null"), ["/etc/zz"]);
+		assert.deepEqual(targets("echo x | tee -a /etc/zz<<<y"), ["/etc/zz"]);
+	});
+
+	it("a quoted or escaped < is a file name, and the word after it is still written", () => {
+		assert.deepEqual(targets("echo x | tee '<' /etc/zz"), ["/proj/<", "/etc/zz"]);
+		assert.deepEqual(targets("echo x | tee \\< /etc/zz"), ["/proj/<", "/etc/zz"]);
+		assert.deepEqual(targets('echo x | tee "<in" /etc/zz'), ["/proj/<in", "/etc/zz"]);
+	});
+
 	it("sed in place: -i, -i.bak, --in-place, clustered flags, BSD empty suffix", () => {
 		assert.deepEqual(targets("sed -i 's/a/b/' src/a.ts src/b.ts"), ["/proj/src/a.ts", "/proj/src/b.ts"]);
 		assert.deepEqual(targets("sed -i.bak 's/a/b/' src/a.ts"), ["/proj/src/a.ts"]);

@@ -69,7 +69,15 @@ export interface Segment {
 	before: string;
 	/** Output redirections; only filled when tokenizing with `redirections`. */
 	redirects: Redirect[];
+	/**
+	 * Indexes in `argv` of the words of an input redirection: the operator (`<`, `0<`, `<<<`, or with its file attached: `<in`) and a
+	 * separate file after it. They stay in `argv`; only filled when tokenizing with `redirections`.
+	 */
+	inputs?: number[];
 }
+
+// An input operator with nothing attached: the next word is what it reads.
+const INPUT_OPERATOR_ONLY = /^\d*(?:<<<|<<-?|<&|<)$/;
 
 /** Characters that end a word for bash: blanks and operator characters. */
 const WORD_END = new Set([" ", "\t", "\n", ";", "&", "|", "(", ")", "<", ">"]);
@@ -600,34 +608,48 @@ function decodeAnsiC(body: string): string {
  * output operators (`>`, `>>`, `>|`, `>&`, `&>`, with an optional fd prefix)
  * and their target word are moved out of argv into `redirects`, and every
  * `(` or `)` is kept as the `before` of a segment, even an empty one, so the
- * scope of a subshell can be followed.
+ * scope of a subshell can be followed. An unquoted `<` ends the word before it (`f<in` is `f`, then `<in`), and the words of
+ * each input redirection are listed in `inputs`.
  */
 export function tokenize(command: string, options: { redirections?: boolean } = {}): Segment[] {
 	const redirections = options.redirections === true;
 	const segments: Segment[] = [];
 	let argv: string[] = [];
 	let redirects: Redirect[] = [];
+	let inputs: number[] = [];
 	let pendingOp: string | null = null;
 	let before = "";
 	let current = "";
 	let inToken = false;
+	// The current word started with an unquoted `<`; the next word is the file a bare input operator reads.
+	let inputWord = false;
+	let inputOperandNext = false;
 	let quote: "'" | '"' | null = null;
 
 	const pushToken = () => {
 		if (inToken) {
-			if (pendingOp !== null) redirects.push({ op: pendingOp, target: current });
-			else argv.push(current);
+			if (pendingOp !== null) {
+				redirects.push({ op: pendingOp, target: current });
+				inputOperandNext = false;
+			} else {
+				if (inputWord || inputOperandNext) inputs.push(argv.length);
+				inputOperandNext = inputWord && INPUT_OPERATOR_ONLY.test(current);
+				argv.push(current);
+			}
 			pendingOp = null;
 		}
 		current = "";
 		inToken = false;
+		inputWord = false;
 	};
 	const pushSegment = (separator: string) => {
 		pushToken();
 		const scopeMarker = redirections && (before === "(" || before === ")");
-		if (argv.length > 0 || redirects.length > 0 || scopeMarker) segments.push({ argv, before, redirects });
+		if (argv.length > 0 || redirects.length > 0 || scopeMarker) segments.push(redirections ? { argv, before, redirects, inputs } : { argv, before, redirects });
 		argv = [];
 		redirects = [];
+		inputs = [];
+		inputOperandNext = false;
 		pendingOp = null;
 		before = separator;
 	};
@@ -668,6 +690,14 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 				inToken = true;
 			}
 			i++;
+			continue;
+		}
+		if (redirections && ch === "<" && command[i + 1] !== "(") {
+			// An input operator ends the word before it, except a file descriptor (`0<`) or an operator being built (`<<<`).
+			if (!(inToken && (inputWord || /^\d+$/.test(current)))) pushToken();
+			current += ch;
+			inToken = true;
+			inputWord = true;
 			continue;
 		}
 		if (redirections && (ch === ">" || (ch === "&" && command[i + 1] === ">"))) {
