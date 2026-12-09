@@ -87,10 +87,18 @@ export interface FakeCtx {
 	notifications: Array<{ message: string; type?: string }>;
 	statuses: Array<{ key: string; text: string | undefined }>;
 	widgets: Array<{ key: string; content: unknown }>;
+	/** Every `ctx.ui.select` call, in order. */
+	selects: Array<{ title: string; options: string[] }>;
+	/** What the next `ctx.ui.select` calls answer, first first; an empty script answers undefined (dismissed). `ui.select` exists only when the test passed `selectAnswers`. */
+	selectAnswers: Array<string | undefined>;
 	[key: string]: unknown;
 }
 
-export function createFakeCtx(options: { cwd: string; hasUI?: boolean; idle?: boolean }): FakeCtx {
+/**
+ * `pi`, when given, links the session branch to it: `sessionManager.getBranch()` returns the entries `pi.appendEntry` recorded,
+ * as Pi's `{ type: "custom", customType, data }`. Without it the branch is empty.
+ */
+export function createFakeCtx(options: { cwd: string; hasUI?: boolean; idle?: boolean; pi?: FakePi; selectAnswers?: Array<string | undefined> }): FakeCtx {
 	const ctx: FakeCtx = {
 		hasUI: options.hasUI ?? true,
 		cwd: options.cwd,
@@ -98,13 +106,15 @@ export function createFakeCtx(options: { cwd: string; hasUI?: boolean; idle?: bo
 		notifications: [],
 		statuses: [],
 		widgets: [],
+		selects: [],
+		selectAnswers: [...(options.selectAnswers ?? [])],
 		mode: "print",
 		model: undefined,
 		thinkingLevel: "off",
 		isIdle: () => ctx.idle,
 		isProjectTrusted: () => false,
 		modelRegistry: { getAll: () => [], find: () => undefined },
-		sessionManager: { getBranch: () => [] },
+		sessionManager: { getBranch: () => (options.pi?.entries ?? []).map((entry) => ({ type: "custom", customType: entry.type, data: entry.data })) },
 		ui: {
 			notify: (message: string, type?: string) => void ctx.notifications.push({ message, type }),
 			setStatus: (key: string, text: string | undefined) => void ctx.statuses.push({ key, text }),
@@ -112,5 +122,12 @@ export function createFakeCtx(options: { cwd: string; hasUI?: boolean; idle?: bo
 			custom: async () => undefined,
 		},
 	};
+	// Only when the test scripts it: the guard's permission dialog prefers `select` over `confirm` when it exists.
+	if (options.selectAnswers) {
+		(ctx.ui as Record<string, unknown>).select = async (title: string, choices: string[]) => {
+			ctx.selects.push({ title, options: choices });
+			return ctx.selectAnswers.shift();
+		};
+	}
 	return ctx;
 }

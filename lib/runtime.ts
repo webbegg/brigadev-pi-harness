@@ -78,6 +78,8 @@ export interface BrigadevSettings {
 	review?: { maxRounds?: number };
 	/** Pi's codemode tool in the parent session; on unless false (/brigadev:codemode). */
 	codemode?: boolean;
+	/** Plan approval (lib/plan-auto-approve.ts): `autoApprove` true approves clean plans in every session, false never offers it. */
+	plans?: { autoApprove?: boolean };
 	/** Automatic compaction (lib/context-control.ts). */
 	context?: { enabled?: boolean; compactAt?: number; idleCompactMinutes?: number; idleCompactMin?: number };
 }
