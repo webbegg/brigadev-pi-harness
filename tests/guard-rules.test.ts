@@ -322,9 +322,12 @@ describe("secure-yolo folders", () => {
 		});
 	}
 
-	it("refuses a differently-cased credential or agent folder on a case-insensitive platform", { skip: process.platform !== "darwin" && process.platform !== "win32" }, () => {
-		for (const rel of [".AWS", ".SSH", ".Config", join(".config", "GH"), ".Docker", ".PI"]) assert.equal(checkSecureDir(join(home, rel), guard()).ok, false, rel);
+	it("refuses a differently-cased credential or agent folder, on every platform, Unicode case folding included (the same fold as isProtectedPath)", () => {
+		for (const rel of [".AWS", ".SSH", ".Config", join(".config", "GH"), ".Docker", ".PI", ".ſſh", join(".ſſh", "keys"), ".awſ"]) assert.equal(checkSecureDir(join(home, rel), guard()).ok, false, rel);
 		assert.equal(checkSecureDir(home.toUpperCase(), guard()).ok, false);
+		assert.equal(checkSecureDir(home.replace(/s/g, "ſ"), guard()).ok, false, "a long-s spelling of the home folder");
+		assert.equal(checkSecureDir(agentDir.replace(/s/g, "ſ").toUpperCase(), guard()).ok, false, "a folded spelling of the agent folder");
+		assert.equal(checkSecureDir(join(home, "Scratch"), guard()).ok, true, "a plain folder is still accepted");
 	});
 
 	it("refuses a folder that overlaps the harness docs home or the install root", () => {
