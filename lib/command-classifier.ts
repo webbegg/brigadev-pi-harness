@@ -74,6 +74,13 @@ export interface Segment {
 	 * separate file after it. They stay in `argv`; only filled when tokenizing with `redirections`.
 	 */
 	inputs?: number[];
+	/**
+	 * This segment starts at the `)` of a substitution (`$(…)`, `<(…)`, `>(…)`): its words go on with the command the substitution
+	 * interrupted (`tee <(true) f` writes f). Only set when tokenizing with `redirections`.
+	 */
+	continues?: true;
+	/** With `continues`: `argv[0]` is the rest of the substitution's word (`$(pwd)/x`), not a word of its own. */
+	joined?: true;
 }
 
 // An input operator with nothing attached: the next word is what it reads.
@@ -627,6 +634,12 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 	// Part of the current word was quoted or escaped: `'1'<in` is the file 1, not descriptor 1.
 	let quotedWord = false;
 	const descriptor = () => inToken && !quotedWord && /^\d+$/.test(current);
+	// Each open `(`: true when it opened a substitution, whose `)` lets the interrupted command go on.
+	const parens: boolean[] = [];
+	let continues = false;
+	// A substitution's `)` with a word right after it: that word's first token belongs to the substitution's word.
+	let joinNext = false;
+	let joined = false;
 	let quote: "'" | '"' | null = null;
 
 	const pushToken = () => {
@@ -635,11 +648,13 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 				redirects.push({ op: pendingOp, target: current });
 				inputOperandNext = false;
 			} else {
+				if (joinNext) joined = true;
 				if (inputWord || inputOperandNext) inputs.push(argv.length);
 				inputOperandNext = inputWord && INPUT_OPERATOR_ONLY.test(current);
 				argv.push(current);
 			}
 			pendingOp = null;
+			joinNext = false;
 		}
 		current = "";
 		inToken = false;
@@ -649,7 +664,10 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 	const pushSegment = (separator: string) => {
 		pushToken();
 		const scopeMarker = redirections && (before === "(" || before === ")");
-		if (argv.length > 0 || redirects.length > 0 || scopeMarker) segments.push(redirections ? { argv, before, redirects, inputs } : { argv, before, redirects });
+		if (argv.length > 0 || redirects.length > 0 || scopeMarker) segments.push(redirections ? { argv, before, redirects, inputs, ...(continues ? { continues } : {}), ...(joined ? { joined } : {}) } : { argv, before, redirects });
+		continues = false;
+		joined = false;
+		joinNext = false;
 		argv = [];
 		redirects = [];
 		inputs = [];
@@ -699,7 +717,14 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 			i++;
 			continue;
 		}
-		if (redirections && ch === "<" && command[i + 1] !== "(") {
+		if (redirections && (ch === "<" || ch === ">") && command[i + 1] === "(") {
+			// A process substitution: a scope like `(`, and the command goes on after its `)`.
+			parens.push(true);
+			pushSegment("(");
+			i++;
+			continue;
+		}
+		if (redirections && ch === "<") {
 			// An input operator ends the word before it, except a file descriptor (`0<`) or an operator being built (`<<<`).
 			if (!((inToken && inputWord) || descriptor())) pushToken();
 			current += ch;
@@ -714,6 +739,7 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 			if (ch === ">" && descriptor()) {
 				current = "";
 				inToken = false;
+				joinNext = false;
 			} else pushToken();
 			let op = ch;
 			let next = i + 1;
@@ -739,7 +765,15 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 			continue;
 		}
 		if (SEPARATORS.has(ch)) {
+			// `$(`: the `$` just went into the word unquoted (a quoted `"$(…)"` is read whole above).
+			const opensSubstitution = ch === "(" && inToken && command[i - 1] === "$" && command[i - 2] !== "\\";
+			const closesSubstitution = ch === ")" && (parens.pop() ?? false);
+			if (redirections && ch === "(") parens.push(opensSubstitution);
 			pushSegment(ch);
+			if (redirections && closesSubstitution) {
+				continues = true;
+				joinNext = i + 1 < command.length && !/[\s;&|()<>]/.test(command[i + 1]);
+			}
 			continue;
 		}
 		if (ch === " " || ch === "\t") {

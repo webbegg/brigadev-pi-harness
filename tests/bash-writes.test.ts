@@ -94,6 +94,19 @@ describe("bash write targets: commands", () => {
 		assert.deepEqual(targets("echo x | tee '1'</dev/null"), ["/proj/1"], "a quoted digit is a file, not a descriptor");
 	});
 
+	it("a substitution does not end the command: the words after its ) are still its targets", () => {
+		assert.deepEqual(targets("echo x | tee <(true) /etc/zz"), ["/etc/zz"]);
+		assert.deepEqual(targets("echo x | tee >(cat) /etc/zz"), ["/etc/zz"]);
+		assert.deepEqual(targets("echo x | tee $(echo a) /etc/zz"), ["/etc/zz"]);
+		assert.deepEqual(targets("echo x | tee <(a) b <(c) d"), ["/proj/b", "/proj/d"]);
+		assert.deepEqual(targets("echo x | tee $(echo $(x)) /etc/zz"), ["/etc/zz"]);
+		assert.deepEqual(targets("cp a $(x) /etc/zz"), ["/etc/zz"]);
+		assert.deepEqual(targets("echo x | tee >(cat > /etc/a) /etc/b"), ["/etc/a", "/etc/b"], "what the substitution writes counts too");
+		assert.deepEqual(targets("cd /etc && tee <(cd /tmp) zz"), ["/etc/zz"], "a cd inside the substitution ends at its )");
+		assert.deepEqual(targets("tee $(pwd)/x /etc/zz"), ["/etc/zz"], "the rest of the substitution's word is not a target of its own");
+		assert.deepEqual(targets("(cd /tmp; ls) && tee zz"), ["/proj/zz"], "a subshell is not a substitution");
+	});
+
 	it("<& duplicates a descriptor: the word after it is still a target (verify advisory)", () => {
 		assert.deepEqual(targets("echo x | tee <&0 /etc/zz"), ["/etc/zz"]);
 		assert.deepEqual(targets("echo x | tee 0<&- /etc/zz"), ["/etc/zz"]);

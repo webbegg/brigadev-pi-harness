@@ -18,6 +18,7 @@
 
 - The guard asks before a `bash`, `bg_start`, or `check` command that writes a protected path by name (`~/.pi` with `brigadev.json`, shell startup files, credentials, the harness, git hooks), in both modes, with no session yes; a subagent's is blocked. Before, only `write`/`edit` asked, so a shell redirect could change `brigadev.json` (and turn auto-approve on) unasked in YOLO.
 - The guard reads an unquoted `<` as the end of a word, so `echo x >~/.zshrc</dev/null` is a write to `~/.zshrc` and asks; a file an input redirection reads is no longer counted as written (`tee f < /dev/null`).
+- A substitution no longer ends the command for the guard: in `tee <(cmd) ~/.zshrc`, `tee >(cmd) ~/.zshrc`, or `tee $(cmd) ~/.zshrc`, the file after the `)` is still a write target and asks.
 - `/brigadev:yolo-dir` compares folders like a case-insensitive disk on every platform, Unicode case included (`~/.ſſh` is `~/.ssh`), as the protected-path check does.
 - `/brigadev:ready [doc]` is the way to approve a plan: when the gate passes it shows one summary line of the exact version (title, path, fingerprint, spec and ticket counts, the review's counts) and each `(allow)` decision whole, then asks one confirm. Plan text and file names are shown with terminal controls as visible markers, in every message it prints. After a clean plan review, the agent tells you to run it.
 

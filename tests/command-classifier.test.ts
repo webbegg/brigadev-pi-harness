@@ -914,6 +914,22 @@ describe("tokenize with redirections: input redirections (guard follow-up)", () 
 		assert.deepEqual(seg("cat < ; tee f"), [{ argv: ["cat", "<"], redirects: [], inputs: [1] }, { argv: ["tee", "f"], redirects: [], inputs: [] }]);
 	});
 
+	it("the words after a substitution's ) continue the command it interrupted: $(…), <(…), >(…), nested, arithmetic", () => {
+		const cont = (command: string) => tokenize(command, { redirections: true }).map(({ argv, before, continues }) => ({ argv, before, ...(continues ? { continues } : {}) }));
+		assert.deepEqual(cont("tee <(true) f"), [{ argv: ["tee"], before: "" }, { argv: ["true"], before: "(" }, { argv: ["f"], before: ")", continues: true }]);
+		assert.deepEqual(cont("tee >(cat) f"), [{ argv: ["tee"], before: "" }, { argv: ["cat"], before: "(" }, { argv: ["f"], before: ")", continues: true }]);
+		assert.deepEqual(cont("tee $(x) f"), [{ argv: ["tee", "$"], before: "" }, { argv: ["x"], before: "(" }, { argv: ["f"], before: ")", continues: true }]);
+		assert.deepEqual(cont("tee $(echo $(x)) f"), [{ argv: ["tee", "$"], before: "" }, { argv: ["echo", "$"], before: "(" }, { argv: ["x"], before: "(" }, { argv: [], before: ")", continues: true }, { argv: ["f"], before: ")", continues: true }]);
+		assert.deepEqual(cont("echo $((1+2)) f").at(-1), { argv: ["f"], before: ")", continues: true });
+		assert.deepEqual(cont("(cd a; ls) > f").at(-1), { argv: [], before: ")" }, "a subshell's ) ends a command");
+		assert.equal(tokenize("tee <(true) f").some((s) => "continues" in s), false, "only with redirections");
+		const joined = (command: string) => tokenize(command, { redirections: true }).at(-1);
+		assert.equal(joined("tee $(pwd)/x g")?.joined, true, "a word right after ) is the rest of the substitution's word");
+		assert.equal(joined("tee $(pwd) /x")?.joined, undefined);
+		assert.equal(joined("tee $(pwd)>f g")?.joined, undefined, "a redirect after ) is not part of the word");
+		assert.deepEqual(joined("tee $(x)2>f g"), { argv: ["g"], before: ")", redirects: [{ op: ">", target: "f" }], inputs: [], continues: true }, "an fd prefix is not the joined word");
+	});
+
 	it("without redirections a < is an ordinary character and no inputs are listed", () => {
 		assert.deepEqual(tokenize("tee f<in"), [{ argv: ["tee", "f<in"], before: "", redirects: [] }]);
 	});
