@@ -1,8 +1,7 @@
 // The brigadev bus: typed `brigadev:*` channels on Pi's shared event bus (`pi.events`), the one contract between
-// the harness extensions that produce workflow state and the UIs that show it (the brigadev web UI, the
-// pi-agent-dashboard adapter). Every outbound payload is a full, idempotent snapshot of one keyed thing, so a
-// consumer that drops or reorders a frame only ever shows a stale value, never a corrupt one.
-// Inbound actions (answers, cancels) arrive on one channel and are validated here: they come from a browser.
+// the harness extensions that produce workflow state and what shows it (the pi-agent-dashboard adapter, the T3 add-on).
+// Every payload is a full, idempotent snapshot of one keyed thing, so a consumer that drops or reorders a frame only
+// ever shows a stale value, never a corrupt one. The bus is outbound only: nothing on it changes what the harness does.
 
 /** The subset of Pi's `EventBus` the harness uses. */
 export interface Bus {
@@ -19,14 +18,10 @@ export const BUS = {
 	check: "brigadev:check",
 	/** One subagent task. stream, key `id`. */
 	agent: "brigadev:agent",
-	/** One human prompt (guard confirm, ask_user_choice), from open to settled. latest, key `id`. */
-	prompt: "brigadev:prompt",
 	/** One guard decision on a tool call. live. */
 	guard: "brigadev:guard",
 	/** The guard's permission mode. latest, key `scope`. */
 	mode: "brigadev:mode",
-	/** Inbound: a UI asks the harness to do something. */
-	action: "brigadev:action",
 } as const;
 export type Channel = (typeof BUS)[keyof typeof BUS];
 
@@ -41,13 +36,12 @@ export interface ChannelSpec {
 	singleton?: boolean;
 }
 
-/** Outbound channels and how a consumer should keep them. */
-export const CHANNELS: Record<Exclude<Channel, typeof BUS.action>, ChannelSpec> = {
+/** The channels and how a consumer should keep them. */
+export const CHANNELS: Record<Channel, ChannelSpec> = {
 	[BUS.phase]: { as: "brigadev_phase", delivery: "latest", key: "scope", singleton: true },
 	[BUS.todo]: { as: "brigadev_todo", delivery: "latest", key: "scope", singleton: true },
 	[BUS.check]: { as: "brigadev_check", delivery: "live" },
 	[BUS.agent]: { as: "brigadev_agent", delivery: "stream", key: "id" },
-	[BUS.prompt]: { as: "brigadev_prompt", delivery: "latest", key: "id" },
 	[BUS.guard]: { as: "brigadev_guard", delivery: "live" },
 	[BUS.mode]: { as: "brigadev_mode", delivery: "latest", key: "scope", singleton: true },
 };
@@ -68,19 +62,6 @@ export interface PhaseState {
 	source: "inferred";
 	/** What moved it there, e.g. `edit lib/bus.ts`. */
 	detail?: string;
-}
-
-/**
- * The web page's `session` snapshot (a core UI event, not a bus channel; key `id`): where the session works, for the page header. The Pi extension sends
- * `project` and `branch`. The brigadev runner's board (`brigadev-runner start --web`) adds `kind: "runner"`, which switches the page to runner mode (no composer,
- * Abort reads Pause, no cancel buttons), and `doc`, the feature document's file name for the page title. Both are optional: a snapshot without them is a Pi session.
- */
-export interface SessionState {
-	id: "session";
-	project?: string;
-	branch?: string | null;
-	kind?: "runner";
-	doc?: string;
 }
 
 export interface TodoItem {
@@ -132,44 +113,12 @@ export interface AgentState {
 	runId?: string;
 	startedAt?: number;
 	endedAt?: number;
-	/** A UI may offer cancel. */
-	cancellable: boolean;
 }
 
 export interface AgentStep {
 	tool: string;
 	/** Path, command or pattern of the call, capped. */
 	summary: string;
-}
-
-export type PromptStatus = "open" | "answered" | "dismissed";
-export interface PromptState {
-	id: string;
-	kind: "confirm" | "choice";
-	/** Who asked: `guard`, `ask`, `subagents`. */
-	source: string;
-	title: string;
-	body?: string;
-	/** confirm only: more text the page folds away (the guard's full risk sections). */
-	details?: string;
-	/** confirm only: the guard's risk level, for the card's color. */
-	level?: "Low" | "Medium" | "High";
-	/** confirm only: the label of a third answer, yes for the rest of the session (the page answers it with the value `"session"`). */
-	sessionLabel?: string;
-	/** answered only: the yes was for the rest of the session. */
-	forSession?: true;
-	/** choice only. */
-	options?: Array<{ label: string; description?: string }>;
-	/** choice only, 1-based. */
-	recommended?: number;
-	allowOther?: boolean;
-	status: PromptStatus;
-	/** confirm: boolean; choice: the label or free text. */
-	answer?: boolean | string;
-	/** dismissed only: why it closed, shown in place of "dismissed" (the runner board: `no longer current`, the loop moved on). */
-	reason?: string;
-	by?: "tui" | "web";
-	at: number;
 }
 
 export interface GuardDecision {
@@ -188,62 +137,14 @@ export interface ModeState {
 	mode: string;
 }
 
-export type Action =
-	| { action: "answer"; id: string; value: boolean | string }
-	| { action: "cancel-agent"; id: string }
-	| { action: "prompt"; text: string; deliverAs?: "steer" | "followUp" }
-	| { action: "abort" };
-
-const MAX_TEXT = 20_000;
-const MAX_ID = 200;
-const shortString = (value: unknown, max = MAX_ID): value is string => typeof value === "string" && value.length > 0 && value.length <= max;
-
-/** The action, if `raw` is a well-formed one; anything else is undefined. */
-export function parseAction(raw: unknown): Action | undefined {
-	if (!raw || typeof raw !== "object") return undefined;
-	const a = raw as Record<string, unknown>;
-	switch (a.action) {
-		case "answer":
-			if (!shortString(a.id)) return undefined;
-			if (typeof a.value === "boolean") return { action: "answer", id: a.id, value: a.value };
-			if (shortString(a.value, MAX_TEXT)) return { action: "answer", id: a.id, value: a.value };
-			return undefined;
-		case "cancel-agent":
-			return shortString(a.id) ? { action: "cancel-agent", id: a.id } : undefined;
-		case "prompt": {
-			if (!shortString(a.text, MAX_TEXT) || !a.text.trim()) return undefined;
-			if (a.deliverAs !== undefined && a.deliverAs !== "steer" && a.deliverAs !== "followUp") return undefined;
-			return a.deliverAs ? { action: "prompt", text: a.text, deliverAs: a.deliverAs } : { action: "prompt", text: a.text };
-		}
-		case "abort":
-			return { action: "abort" };
-		default:
-			return undefined;
-	}
-}
-
 /** Publishes one snapshot; a failing listener never breaks the producer. */
 export function publish(bus: Bus | undefined, channel: Channel, data: unknown): void {
 	if (!bus) return;
 	try {
 		bus.emit(channel, data);
 	} catch {
-		// A UI is an observer: its failure must not change what the harness does.
+		// A consumer is an observer: its failure must not change what the harness does.
 	}
-}
-
-/** Calls `handler` for every valid inbound action of `kind`; returns the unsubscribe. */
-export function onAction<K extends Action["action"]>(bus: Bus | undefined, kind: K, handler: (action: Extract<Action, { action: K }>) => void): () => void {
-	if (!bus) return () => {};
-	return bus.on(BUS.action, (raw) => {
-		const action = parseAction(raw);
-		if (action?.action !== kind) return;
-		try {
-			handler(action as Extract<Action, { action: K }>);
-		} catch {
-			// One bad action must not take the bus down.
-		}
-	});
 }
 
 /** The tail of `text`, at most `max` characters, for live previews. */

@@ -1,4 +1,4 @@
-// Publishes workflow state on the brigadev bus (lib/bus.ts) for the web UI and the dashboard adapter: the
+// Publishes workflow state on the brigadev bus (lib/bus.ts) for the dashboard adapter and the T3 add-on: the
 // inferred loop phase, the todo list, and finished check runs. Read-only: it never changes what the agent does.
 // It also installs the pi-agent-dashboard adapter (lib/dashboard-adapter.ts), inert without the dashboard.
 

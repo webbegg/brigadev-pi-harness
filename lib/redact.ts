@@ -1,5 +1,5 @@
-// Masks credentials in text that leaves the process for a UI or another consumer of the brigadev bus (the web page,
-// the dashboard): command lines, guard subjects, phase details, subagent tasks and output. It is a best-effort filter
+// Masks credentials in text that leaves the process for a consumer of the brigadev bus (the dashboard, the T3 add-on)
+// and other places it is shown: command lines, guard subjects, phase details, subagent tasks and output. It is a best-effort filter
 // for the common shapes, not a guarantee: a secret in an unusual shape still passes. Every pattern is bounded, so a
 // long hostile string costs time linear in its length. Idempotent.
 

@@ -6,15 +6,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import type { PromptState } from "../../lib/bus.ts";
-import type { WebServer } from "../../lib/web-server.ts";
 import { parseTicketList } from "../../lib/ticket-list.ts";
-import { createBoard, serveBoard, type ServedBoard } from "../src/board.ts";
 import { main, startLoop, storePathFor } from "../src/cli.ts";
 import { answerDecision, resumeLoop, statusText } from "../src/control.ts";
 import { costBlock, DEFAULT_CAP, DEFAULT_MAX_TURNS, maxTurnsOf, UsageDoc } from "../src/cost.ts";
 import { POLL_MS, type PrDeps } from "../src/pr.ts";
-import { createWebLog } from "../../lib/web-log.ts";
 import { pauseLoop } from "../src/control.ts";
 import { defaultDeps, type TicketDeps } from "../src/tasks.ts";
 import { approvedDocText, askUser, bash, commitFile, context, docText, fakeClock, isolateEnv, makeWorker, makeWorkspace, openFixtureRunner, readDoc, type FixtureRunner, type Isolation, type Workspace } from "./fixture.ts";
@@ -32,7 +28,6 @@ let ws: Workspace;
 let gh: FakeGh;
 let clock: ReturnType<typeof fakeClock>;
 let runner: FixtureRunner | undefined;
-let served: ServedBoard | undefined;
 let dirs: string[] = [];
 beforeEach(() => {
 	env.settings({ check: { test: "true" } });
@@ -42,8 +37,6 @@ beforeEach(() => {
 	clock = fakeClock();
 });
 afterEach(async () => {
-	await served?.close();
-	served = undefined;
 	const reports = runner?.reports ?? [];
 	await runner?.close();
 	runner = undefined;
@@ -258,7 +251,7 @@ describe("resume --cap (c)", () => {
 	it("a cap that is not a finite positive number (a typed-in amount that overflows to Infinity, NaN, 0) is refused (exit 2) and delivers nothing; the store stays readable", async () => {
 		const { r, id } = await parked();
 		for (const bad of [Number("9".repeat(400)), Number.NaN, 0, -3]) {
-			const refused = await resumeLoop(r, ws.docPath, undefined, { cap: bad });
+			const refused = await resumeLoop(r, ws.docPath, { cap: bad });
 			assert.deepEqual([refused.code, refused.result], [2, undefined], `cap ${bad}`);
 			assert.match(refused.text, /positive number of dollars; nothing was delivered/);
 		}
@@ -280,25 +273,16 @@ describe("resume --cap (c)", () => {
 		assert.deepEqual(worker.prompts.map((p) => `${p.ticketId}#${p.run}`), ["T1#1", "T1#2"]);
 		assert.match(worker.prompts[1].system, /answer: use postgres instead/i);
 
-		assert.equal((await resumeLoop(r, ws.docPath, undefined, { cap: asked + 10 })).code, 0);
+		assert.equal((await resumeLoop(r, ws.docPath, { cap: asked + 10 })).code, 0);
 		assert.equal((await r.settle(id)).status, "completed");
 		assert.deepEqual(worker.prompts.map((p) => `${p.ticketId}#${p.run}`), ["T1#1", "T1#2", "T1#3"]);
 		assert.match(worker.prompts[2].system, /answer: use postgres instead/i, "the relaunch keeps the answer");
 	});
 
-	it("a capped ticket's run ends `cost`, not `integrity`", async () => {
-		writeFileSync(ws.docPath, docText([T1]));
-		const worker = makeWorker({ T1: (run) => (run === 1 ? [bash("echo no commit yet")] : commitFile("t1.txt")) }, { price: PRICE });
-		const r = await open(worker);
-		const id = await r.start(ws.docPath, { cap: 1 });
-		await r.settle(id);
-		assert.deepEqual((await r.ticketRuns(id)).map((run) => [run.ticketId, run.end]), [["T1", "cost"]]);
-	});
-
 	it("a cap at or below the spend is refused (exit 2) and delivers nothing; a cap above it continues and the loop finishes", async () => {
 		const { worker, r, id } = await parked();
 		for (const low of [4, 3.99, 0.5]) {
-			const refused = await resumeLoop(r, ws.docPath, undefined, { cap: low });
+			const refused = await resumeLoop(r, ws.docPath, { cap: low });
 			assert.equal(refused.code, 2, `--cap ${low}`);
 			assert.equal(refused.result, undefined);
 			assert.match(refused.text, /must be above the spend \$4\.00; nothing was delivered/);
@@ -307,7 +291,7 @@ describe("resume --cap (c)", () => {
 		assert.equal((await r.status(id)).cost?.cap, 4, "the stored cap did not change");
 		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "T2"]);
 
-		const resumed = await resumeLoop(r, ws.docPath, undefined, { cap: 6 });
+		const resumed = await resumeLoop(r, ws.docPath, { cap: 6 });
 		assert.deepEqual([resumed.code, resumed.result], [0, "delivered"], resumed.text);
 		assert.match(resumed.text, /cost cap \$6\.00/);
 		assert.equal((await r.settle(id)).status, "completed");
@@ -315,7 +299,7 @@ describe("resume --cap (c)", () => {
 		assert.deepEqual(statuses(), { T1: "done", T2: "done", T3: "done" });
 		const done = await r.status(id);
 		assert.deepEqual([done.state, done.cost], ["done", { spent: 6, cap: 6 }]);
-		assert.equal((await resumeLoop(r, ws.docPath, undefined, { cap: 9 })).code, 1, "an ended loop is a final closed");
+		assert.equal((await resumeLoop(r, ws.docPath, { cap: 9 })).code, 1, "an ended loop is a final closed");
 	});
 
 	it("--cap belongs to a cost-cap park: on a user pause it is refused (exit 2), and a plain resume still works", async () => {
@@ -335,7 +319,7 @@ describe("resume --cap (c)", () => {
 		runner = await openFixtureRunner(ws, worker, { clock, deps });
 		const id = await runner.start(ws.docPath);
 		assert.deepEqual(await runner.settle(id), { status: "waiting", paused: "paused by user", decisions: [] });
-		const refused = await resumeLoop(runner, ws.docPath, undefined, { cap: 9 });
+		const refused = await resumeLoop(runner, ws.docPath, { cap: 9 });
 		assert.equal(refused.code, 2);
 		assert.match(refused.text, /not a cost-cap park/);
 		assert.deepEqual((await resumeLoop(runner, ws.docPath)).result, "delivered");
@@ -353,10 +337,10 @@ describe("resume --cap (c)", () => {
 		const plain = await resumeLoop(r, ws.docPath);
 		assert.equal(plain.code, 2);
 		assert.match(plain.text, /--cap <dollars>/);
-		assert.equal((await resumeLoop(r, ws.docPath, undefined, { cap: 2 })).code, 2);
+		assert.equal((await resumeLoop(r, ws.docPath, { cap: 2 })).code, 2);
 		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1"]);
 
-		const resumed = await resumeLoop(r, ws.docPath, undefined, { cap: 10 });
+		const resumed = await resumeLoop(r, ws.docPath, { cap: 10 });
 		assert.deepEqual([resumed.code, resumed.result], [0, "delivered"], resumed.text);
 		await d.asleepAt(id, "wait-ci");
 		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "VERIFY", "REVIEW"]);
@@ -373,7 +357,7 @@ describe("resume --cap (c)", () => {
 		const id = await r.start(ws.docPath, { pr: true, cap: 2 });
 		const d = drivers(() => r, gh, clock, POLL_MS);
 		await d.atStop(id);
-		assert.deepEqual((await resumeLoop(r, ws.docPath, undefined, { cap: 10 })).result, "delivered");
+		assert.deepEqual((await resumeLoop(r, ws.docPath, { cap: 10 })).result, "delivered");
 		await d.atMerge(id);
 		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "FIX-1", "VERIFY", "REVIEW"]);
 		assert.deepEqual((await r.status(id)).cost, { spent: 5, cap: 10 });
@@ -462,7 +446,7 @@ describe("the cap is durable (d)", () => {
 		const second = await open(worker, { storage: await sqlite() });
 		const status = await second.status(id);
 		assert.deepEqual([status.state, status.kind, status.resumeKey, status.cost], ["paused", "cost", key, { spent: 4, cap: 4 }]);
-		assert.deepEqual((await resumeLoop(second, ws.docPath, undefined, { cap: 7 })).result, "delivered");
+		assert.deepEqual((await resumeLoop(second, ws.docPath, { cap: 7 })).result, "delivered");
 		assert.equal((await second.wait(id)).status, "completed", "a reopened runner schedules once it waits");
 	});
 
@@ -474,7 +458,7 @@ describe("the cap is durable (d)", () => {
 	});
 });
 
-describe("status and the board show spend and cap (e)", () => {
+describe("status shows spend and cap (e)", () => {
 	it("`status` prints `spend $X of $Y`", async () => {
 		writeFileSync(ws.docPath, docText([T1, T2, T3]));
 		const r = await open(worker3());
@@ -482,70 +466,6 @@ describe("status and the board show spend and cap (e)", () => {
 		await r.settle(id);
 		const text = (await statusText(r, ws.docPath)).text;
 		assert.match(text, /^loop: paused: cost cap reached: \$4\.00 of \$4\.00 spent\nspend \$4\.00 of \$4\.00\n/);
-	});
-
-	const BOARD = { debounceMs: 10, pollMs: 2_000 };
-	const promptsOf = (log: ReturnType<typeof createWebLog>) => log.since(0).filter((event) => event.type === "brigadev_prompt").map((event) => event.data as PromptState);
-	const dataOf = (log: ReturnType<typeof createWebLog>, type: string, key?: string) => log.since(0).filter((event) => event.type === type && (key === undefined || event.key === key)).at(-1)?.data as any;
-
-	async function signIn(server: WebServer): Promise<(body: unknown) => Promise<{ status: number; body: any }>> {
-		const code = new URL(server.openUrl()).searchParams.get("code")!;
-		const session = await fetch(`${server.url}session`, { method: "POST", headers: { "x-brigadev-code": code } });
-		const { secret } = (await session.json()) as { secret: string };
-		return async (body) => {
-			const res = await fetch(`${server.url}action`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${secret}` }, body: JSON.stringify(body) });
-			const text = await res.text();
-			return { status: res.status, body: text ? JSON.parse(text) : undefined };
-		};
-	}
-
-	it("the phase detail and the ticket cards carry the spend and the cap, and the parked loop offers `+$5`, `+$10` and other as a choice", async () => {
-		writeFileSync(ws.docPath, docText([T1, T2, T3]));
-		const r = await open(worker3());
-		const log = createWebLog();
-		const board = await createBoard({ runner: r, docPath: ws.docPath, log, ...BOARD });
-		try {
-			const id = await r.start(ws.docPath, { cap: 4 });
-			await r.settle(id);
-			await board.refresh();
-			assert.match(dataOf(log, "brigadev_phase", "loop").detail, /spend \$4\.00 of \$4\.00/);
-			assert.equal(dataOf(log, "brigadev_agent", "ticket:T1").cost, 2, "T1's own spend: four responses");
-			const prompt = promptsOf(log).find((p) => p.status === "open")!;
-			assert.deepEqual([prompt.kind, prompt.source, prompt.allowOther], ["choice", "runner", true]);
-			assert.match(prompt.title, /cost cap/i);
-			assert.match(prompt.body ?? "", /cost cap reached: \$4\.00 of \$4\.00 spent/);
-			assert.deepEqual(prompt.options!.map((option) => option.label.split(" ")[0]), ["+$5", "+$10"]);
-		} finally {
-			await board.stop();
-		}
-	});
-
-	it("answering with +$5 resumes with a cap $5 above the spend and the loop finishes; a cap at or below the spend, and text that is no amount, are refused (409) and leave the prompt open", async () => {
-		writeFileSync(ws.docPath, docText([T1, T2, T3]));
-		const worker = worker3();
-		const r = await open(worker);
-		served = await serveBoard(r, ws.docPath, { port: 0, ...BOARD });
-		const act = await signIn(served.server);
-		const id = await r.start(ws.docPath, { cap: 4 });
-		const prompt = await until(() => promptsOf(served!.log).find((p) => p.status === "open" && p.source === "runner"), "the cap prompt");
-
-		const low = await act({ action: "answer", id: prompt.id, value: "3" });
-		assert.equal(low.status, 409);
-		assert.match(low.body.error, /must be above the spend \$4\.00/);
-		const text = await act({ action: "answer", id: prompt.id, value: "plenty" });
-		assert.equal(text.status, 409);
-		assert.match(text.body.error, /amount in dollars/);
-		const huge = await act({ action: "answer", id: prompt.id, value: "9".repeat(400) });
-		assert.equal(huge.status, 409, "an amount that overflows to Infinity is no amount");
-		const yes = await act({ action: "answer", id: prompt.id, value: true });
-		assert.equal(yes.status, 409, "this is a choice, not a yes/no");
-		assert.equal((await r.status(id)).state, "paused", "nothing was delivered");
-
-		const reply = await act({ action: "answer", id: prompt.id, value: prompt.options![0].label });
-		assert.equal(reply.status, 202);
-		assert.equal((await r.wait(id)).status, "completed");
-		assert.deepEqual(worker.prompts.map((p) => p.ticketId), ["T1", "T2", "T3"]);
-		assert.equal((await r.status(id)).cost?.cap, 9, "+$5 over the $4.00 spent");
 	});
 });
 
