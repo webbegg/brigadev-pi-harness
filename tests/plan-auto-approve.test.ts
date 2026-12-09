@@ -1,7 +1,12 @@
 // S1: what happens after a clean plan review, from the session's choice, the saved default, and the plan's (allow) decisions.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { autoApproveDecision, PLAN_AUTO_ENTRY, savedAutoApprove, sessionAutoApprove } from "../lib/plan-auto-approve.ts";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterCleanReview, autoApproveDecision, PLAN_AUTO_ENTRY, savedAutoApprove, sessionAutoApprove, type AfterReviewIo } from "../lib/plan-auto-approve.ts";
+import { approvalState, planFingerprint } from "../lib/plan-gate.ts";
+import { withReview } from "./helpers/plan.ts";
 
 const PLAN = "# P\nObjective: x\n\n## Specs\n- S1 [D1]: x. Check: `npm test`\n\n## Decisions\n- D1: y\n\n## Tasks\n- T1 [S1] inline: x deps: none done: `npm test` — pending\n\n## Log\n";
 const ALLOW_PLAN = PLAN.replace("- D1: y\n", "- D1: y\n- D2 (allow): `npm publish` the release\n");
@@ -41,6 +46,78 @@ describe("sessionAutoApprove (S1)", () => {
 
 	it("ignores an entry without a boolean", () => {
 		assert.equal(sessionAutoApprove([entry({ on: true }), entry({ on: "yes" }), entry(undefined)]), "on");
+	});
+});
+
+describe("afterCleanReview: the failure paths (S2, S3; review R3-001)", () => {
+	const READY = withReview(PLAN);
+	const setup = () => {
+		const dir = mkdtempSync(join(tmpdir(), "auto-approve-"));
+		const path = join(dir, "plan.md");
+		writeFileSync(path, READY);
+		return { dir, path, fingerprint: planFingerprint(READY) };
+	};
+	const io = (over: Partial<AfterReviewIo> = {}) => {
+		const calls = { selects: 0, appended: [] as boolean[], saved: [] as boolean[] };
+		const value: AfterReviewIo = {
+			entries: () => [],
+			saved: () => undefined,
+			select: async () => (calls.selects++, "This session"),
+			append: (on) => void calls.appended.push(on),
+			saveDefault: (on) => void calls.saved.push(on),
+			date: () => "2026-12-09",
+			...over,
+		};
+		return { value, calls };
+	};
+
+	it("the fixture passes the ready gate and is approved on This session", async () => {
+		const { dir, path, fingerprint } = setup();
+		try {
+			const { value, calls } = io();
+			assert.match(await afterCleanReview(path, "plan.md", fingerprint, value), /approved automatically/);
+			assert.equal(calls.selects, 1);
+			assert.equal(approvalState(readFileSync(path, "utf8")), "current");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("a plan changed before the offer is neither offered nor approved", async () => {
+		const { dir, path, fingerprint } = setup();
+		try {
+			writeFileSync(path, READY.replace("Objective: x", "Objective: y"));
+			const { value, calls } = io();
+			assert.match(await afterCleanReview(path, "plan.md", fingerprint, value), /ready for their approval with \/brigadev:ready/);
+			assert.equal(calls.selects, 0);
+			assert.equal(approvalState(readFileSync(path, "utf8")), "missing");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("a select that throws is no answer: nothing appended or approved", async () => {
+		const { dir, path, fingerprint } = setup();
+		try {
+			const { value, calls } = io({ select: async () => { throw new Error("dialog closed"); } });
+			assert.match(await afterCleanReview(path, "plan.md", fingerprint, value), /ready for their approval with \/brigadev:ready/);
+			assert.deepEqual(calls.appended, []);
+			assert.equal(approvalState(readFileSync(path, "utf8")), "missing");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("Always whose save fails approves nothing and appends nothing (the caller reports the error)", async () => {
+		const { dir, path, fingerprint } = setup();
+		try {
+			const { value, calls } = io({ select: async () => "Always", saveDefault: () => { throw new Error("EACCES"); } });
+			await assert.rejects(afterCleanReview(path, "plan.md", fingerprint, value), /EACCES/);
+			assert.deepEqual(calls.appended, []);
+			assert.equal(approvalState(readFileSync(path, "utf8")), "missing");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
 

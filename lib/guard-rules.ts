@@ -363,14 +363,17 @@ const PROTECTED_HOME_FILES = [".gitconfig", ".netrc", ".npmrc", ".git-credential
  * the home git, gh, fish and credential folders, `~/.gitconfig`, shell startup files, and `.git` config and hooks.
  */
 export function isProtectedPath(absolute: string, ctx: ProtectedPathContext): boolean {
-	const path = canonicalPath(absolute);
-	const home = canonicalPath(ctx.home);
-	const folders = [canonicalPath(ctx.agentDir), ...PROTECTED_HOME_FOLDERS.map((folder) => join(home, folder))];
+	// Compared without letter case on every platform: macOS and Windows disks ignore it by default (`~/.PI/agent/brigadev.json` is
+	// brigadev.json there), and asking about a case variant on a case-sensitive disk costs one question.
+	const lower = (path: string) => canonicalPath(path).toLowerCase();
+	const path = lower(absolute);
+	const home = lower(ctx.home);
+	const folders = [lower(ctx.agentDir), ...PROTECTED_HOME_FOLDERS.map((folder) => join(home, folder.toLowerCase()))];
 	// A session working on the harness itself edits its own checkout: that is the project, not an installed copy.
-	const installRoot = canonicalPath(ctx.installRoot);
-	if (!isInside(installRoot, canonicalPath(ctx.projectRoot))) folders.push(installRoot);
+	const installRoot = lower(ctx.installRoot);
+	if (!isInside(installRoot, lower(ctx.projectRoot))) folders.push(installRoot);
 	if (folders.some((folder) => isInside(folder, path))) return true;
-	if (PROTECTED_HOME_FILES.some((name) => path === join(home, name))) return true;
+	if (PROTECTED_HOME_FILES.some((name) => path === join(home, name.toLowerCase()))) return true;
 	return isGitConfigOrHooksPath(path);
 }
 

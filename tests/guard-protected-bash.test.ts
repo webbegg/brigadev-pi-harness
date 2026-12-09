@@ -128,6 +128,34 @@ describe("shell writes to protected paths (S7)", () => {
 		assert.deepEqual(s.dialogs, []);
 	});
 
+	// Verify B1: macOS and Windows disks ignore letter case, so `~/.PI/agent/brigadev.json` is brigadev.json there.
+	for (const command of ["echo '{}' > ~/.PI/agent/brigadev.json", "echo x >> ~/.ZSHRC", `echo x > ${join(agentDir.toUpperCase(), "BRIGADEV.JSON")}`]) {
+		it(`a case variant of a protected path asks too: ${command.slice(0, 48)}`, async () => {
+			const s = await session({ mode: "yolo" });
+			assert.match(String(await s.call("bash", { command })), /declined a write to a protected path/);
+			assert.equal(s.dialogs[0]?.title, PROTECTED_TITLE);
+			const child = await session({ child: true, answer: true });
+			assert.match(String(await child.call("bash", { command })), /subagents may not write a protected path/);
+		});
+	}
+
+	// Verify advisory 2: `$HOME/…` is the common spelling of `~/…`.
+	for (const command of ["echo x > $HOME/.pi/agent/brigadev.json", 'echo x >> "${HOME}/.zshrc"']) {
+		it(`a $HOME target asks: ${command}`, async () => {
+			const s = await session({ mode: "yolo" });
+			assert.match(String(await s.call("bash", { command })), /declined a write to a protected path/);
+		});
+	}
+
+	// Verify advisory 1: a yes to an outside write in the agent folder grants the folder, but never its protected files.
+	it("an outside-write grant does not cover a protected path (write tool)", async () => {
+		const s = await session({ answer: true });
+		assert.equal(await s.call("write", { path: join(agentDir, "notes.md"), content: "x" }), undefined);
+		assert.equal(s.dialogs.length, 1, "the outside write asks, and the yes grants the agent folder");
+		assert.equal(await s.call("write", { path: join(agentDir, "brigadev.json"), content: "{}" }), undefined);
+		assert.equal(s.dialogs.length, 2, "brigadev.json asks again despite the grant on its folder");
+	});
+
 	it("a write in the project is decided as before: no question", async () => {
 		const s = await session();
 		assert.equal(await s.call("bash", { command: "echo x > out.txt" }), undefined);

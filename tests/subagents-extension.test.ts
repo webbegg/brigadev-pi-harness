@@ -849,6 +849,71 @@ line({ type: "agent_settled", aborted: false });
 			);
 		});
 
+		it("an offer that throws releases the lock: the next clean review is offered and approved (review R4-002)", { timeout: 60_000 }, async () => {
+			await withReviewer(
+				async (review, h) => {
+					const ui = h.ctx.ui as { select: (title: string, options: string[], opts?: { signal?: AbortSignal }) => Promise<string | undefined> };
+					const original = ui.select;
+					const signals: unknown[] = [];
+					let calls = 0;
+					ui.select = async (title, options, opts) => {
+						signals.push(opts?.signal);
+						if (++calls === 1) throw new Error("dialog failed");
+						return original(title, options);
+					};
+					const first = planFile(PLAN());
+					assert.match(text(await review({ featureDoc: first, task: "" })), MANUAL_NOTE);
+					const second = planFile(PLAN());
+					assert.match(text(await review({ featureDoc: second, task: "" })), APPROVED_NOTE);
+					assert.equal(calls, 2);
+				},
+				{ selectAnswers: ["This session"] },
+			);
+		});
+
+		it("the offer closes with the run: it gets the tool call's abort signal (verify advisory 3)", { timeout: 60_000 }, async () => {
+			await withReviewer(
+				async (_review, h) => {
+					const ui = h.ctx.ui as { select: (title: string, options: string[], opts?: { signal?: AbortSignal }) => Promise<string | undefined> };
+					const seen: Array<AbortSignal | undefined> = [];
+					ui.select = async (_title, _options, opts) => (seen.push(opts?.signal), undefined);
+					const controller = new AbortController();
+					const file = planFile(PLAN());
+					await h.pi.tool("subagent").execute("t", { agent: "brigadev-plan-review", reason: "review", featureDoc: file, task: "" }, controller.signal, undefined, h.ctx);
+					assert.equal(seen.length, 1);
+					assert.equal(seen[0], controller.signal);
+				},
+				{ selectAnswers: [] },
+			);
+		});
+
+		it("a failure after the review was recorded says so: recorded, auto-approve failed, nothing approved (review R4-001)", { timeout: 60_000 }, async () => {
+			const agentDir = process.env.PI_CODING_AGENT_DIR;
+			// brigadev.json cannot be written: its folder is under a regular file.
+			const blocker = path.join(root, "not-a-dir");
+			fs.writeFileSync(blocker, "");
+			process.env.PI_CODING_AGENT_DIR = path.join(blocker, "agent");
+			try {
+				await withReviewer(
+					async (review, h) => {
+						const file = planFile(PLAN());
+						const result = text(await review({ featureDoc: file, task: "" }));
+						assert.match(result, /Plan review recorded in .*Reviewed: sha256:/);
+						assert.match(result, MANUAL_NOTE);
+						assert.match(result, /Auto-approve failed \(.+\): nothing was approved/);
+						assert.doesNotMatch(result, /NOT recorded/);
+						assert.equal(gate.reviewState(fs.readFileSync(file, "utf8")), "clean");
+						assert.equal(gate.approvalState(fs.readFileSync(file, "utf8")), "missing");
+						assert.deepEqual(autoEntries(h.pi), []);
+					},
+					{ selectAnswers: ["Always"] },
+				);
+			} finally {
+				process.env.PI_CODING_AGENT_DIR = agentDir;
+				fs.rmSync(blocker, { force: true });
+			}
+		});
+
 		it("two concurrent calls: one offer, the second follows its answer", { timeout: 60_000 }, async () => {
 			await withReviewer(
 				async (review, h) => {

@@ -214,12 +214,12 @@ function verifyRecordFor(request: LaunchRequest, log: VerifyLog, result: { faile
  */
 const autoApproveLock = createSemaphore(1);
 
-/** What a review note may read and change for auto-approve: the session branch, the saved default, and the offer dialog. */
-function autoApproveIo(pi: ExtensionAPI, ctx: ExtensionContext): AfterReviewIo {
+/** What a review note may read and change for auto-approve: the session branch, the saved default, and the offer dialog (closed by `signal`). */
+function autoApproveIo(pi: ExtensionAPI, ctx: ExtensionContext, signal: AbortSignal | undefined): AfterReviewIo {
 	return {
 		entries: () => ctx.sessionManager.getBranch() as readonly BranchEntry[],
 		saved: () => savedAutoApprove(readSettings()),
-		select: ctx.hasUI ? (title, options) => ctx.ui.select(title, options) : undefined,
+		select: ctx.hasUI ? (title, options) => ctx.ui.select(title, options, { signal }) : undefined,
 		append: (on) => pi.appendEntry(PLAN_AUTO_ENTRY, { on }),
 		saveDefault: (on) => writeSettings({ plans: { ...readSettings().plans, autoApprove: on } }),
 		date: localDate,
@@ -230,16 +230,29 @@ function autoApproveIo(pi: ExtensionAPI, ctx: ExtensionContext): AfterReviewIo {
  * Records a finished plan review into its plan (code writes the receipt, never the agent) and says what happened, for the parent. After
  * a clean review, code may approve the plan (auto-approve, S2) or offer it first (S3).
  */
-async function planReviewNote(review: PreparedReview, result: RunResult, io: AfterReviewIo): Promise<string> {
+async function planReviewNote(review: PreparedReview, result: RunResult, io: AfterReviewIo, signal: AbortSignal | undefined): Promise<string> {
 	if (runStatus(result) !== "done") return `Plan review NOT recorded in ${review.docPath}: the run did not finish. Run it again.`;
-	const release = await autoApproveLock.acquire();
+	let outcome: ReturnType<typeof recordReviewFile>;
 	try {
-		const outcome = recordReviewFile(review.docPath, review.fingerprint, result.structured, localDate(), result.runId);
-		if (!outcome.recorded) return `Plan review NOT recorded in ${review.docPath}: ${outcome.reason}.`;
-		const next = outcome.blocking > 0 ? nextStepAfterReview(outcome.blocking, outcome.streak) : await afterCleanReview(review.docPath, cleanText(displayPath(review.docPath)), review.fingerprint, io);
-		return `Plan review recorded in ${review.docPath}: ${outcome.receipt}. ${next}.`;
+		outcome = recordReviewFile(review.docPath, review.fingerprint, result.structured, localDate(), result.runId);
 	} catch (error) {
 		return `Plan review NOT recorded in ${review.docPath}: ${(error as Error).message}.`;
+	}
+	if (!outcome.recorded) return `Plan review NOT recorded in ${review.docPath}: ${outcome.reason}.`;
+	const recorded = `Plan review recorded in ${review.docPath}: ${outcome.receipt}.`;
+	if (outcome.blocking > 0) return `${recorded} ${nextStepAfterReview(outcome.blocking, outcome.streak)}.`;
+	const manual = `${recorded} ${nextStepAfterReview(0, 0)}.`;
+	// The review is recorded; what follows only decides whether code approves it. A run aborted while waiting for the lock leaves it to the user.
+	let release: () => void;
+	try {
+		release = await autoApproveLock.acquire(signal);
+	} catch {
+		return manual;
+	}
+	try {
+		return `${recorded} ${await afterCleanReview(review.docPath, cleanText(displayPath(review.docPath)), review.fingerprint, io)}.`;
+	} catch (error) {
+		return `${manual} Auto-approve failed (${cleanText(String((error as Error)?.message ?? error)).split("\n")[0].slice(0, 200)}): nothing was approved.`;
 	} finally {
 		release();
 	}
@@ -592,7 +605,7 @@ export default function (pi: ExtensionAPI) {
 				);
 			const result = toResult(mode, launched);
 			const notes: string[] = [];
-			for (const [index, review] of planReviews) notes.push(await planReviewNote(review, launched.details.results[index], autoApproveIo(pi, ctx)));
+			for (const [index, review] of planReviews) notes.push(await planReviewNote(review, launched.details.results[index], autoApproveIo(pi, ctx, signal), signal));
 			if (notes.length > 0) result.content.push({ type: "text", text: notes.join("\n") });
 			return result;
 		} finally {

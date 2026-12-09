@@ -334,7 +334,8 @@ export default function (pi: ExtensionAPI) {
 
 		if (verdict.action === "block") return { block: true, reason: verdict.reason };
 		if (verdict.action === "ask") {
-			if ([...outsideGrants].some((granted) => isInside(granted, absolute))) return undefined;
+			// A grant covers a folder's plain files, never its protected ones (brigadev.json in a granted agent folder asks every time).
+			if (!protectedPath && [...outsideGrants].some((granted) => isInside(granted, absolute))) return undefined;
 			const target = isDirectory ? absolute : verdict.target;
 			const dialog = outsideWriteDialog(toolName, absolute, root, target, why);
 			const ok = await confirm(ctx, dialog, "brigadev: write outside project");

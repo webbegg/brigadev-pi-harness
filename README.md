@@ -137,7 +137,7 @@ Pure logic lives in `lib/` and is covered by `tests/`; extensions in `extensions
 
 ## Known limits
 
-- The guard recognizes executable command forms; it is not a sandbox. Aliases, scripts, and obfuscated commands can slip past the classifier and the PR gate, and a shell write to a protected path is seen only when the command names the file (not through a variable, a script, or `node -e`).
+- The guard recognizes executable command forms; it is not a sandbox. Aliases, scripts, and obfuscated commands can slip past the classifier and the PR gate, and a shell write to a protected path is seen only when the command names the file (`~/` or `$HOME/` included; not through another variable, a script, or `node -e`).
 - Edit surfaces for `bash` are best effort (literal paths only); a writer's changes outside its surfaces are reported after the call, not reverted.
 - A read-only child can still write through `bash`.
 - Subagent runs live in the running Pi process: a finished run cannot be resumed, only read from its saved folder (kept 14 days, at most 200).
