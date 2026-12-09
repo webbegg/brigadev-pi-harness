@@ -362,6 +362,27 @@ describe("secure-yolo folders", () => {
 		assert.equal(isProtectedPath(join(installRoot, "a.ts"), { ...ctx, projectRoot: installRoot }), false, "the install root is the project");
 	});
 
+	it("compares like a case-insensitive disk on every platform: letter case and Unicode case folding (plan-auto-approve verify B1)", () => {
+		const installRoot = join(scratch, "install");
+		const ctx = { home, agentDir, installRoot, projectRoot: join(scratch, "project") };
+		const longS = (path: string) => path.replace(/s/g, "ſ");
+		for (const path of [
+			join(agentDir.toUpperCase(), "BRIGADEV.JSON"),
+			join(home, ".PI", "Agent", "brigadev.json"),
+			join(home, ".ZSHRC"),
+			join(home, ".SSH", "id"),
+			longS(join(home, ".zshrc")),
+			longS(join(home, ".ssh", "authorized_keys")),
+			longS(join(agentDir, "brigadev.json")),
+			join(installRoot.toUpperCase(), "extensions", "guard.ts"),
+			join(scratch, "repo", ".GIT", "HOOKS", "pre-commit"),
+		]) {
+			assert.equal(isProtectedPath(path, ctx), true, path);
+		}
+		assert.equal(isProtectedPath(join(scratch, "Plain.TXT"), ctx), false);
+		assert.equal(isProtectedPath(join(installRoot, "a.ts"), { ...ctx, projectRoot: installRoot.toUpperCase() }), false, "a case variant of the project is still the project");
+	});
+
 	describe("/brigadev:yolo-dir", () => {
 		const store = () => {
 			let settings: BrigadevSettings = {};

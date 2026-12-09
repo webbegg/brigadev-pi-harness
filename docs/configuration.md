@@ -12,6 +12,7 @@ All keys are optional; `PI_CODING_AGENT_DIR` relocates the agent folder.
   "ui": { "footer": true, "compactTools": true },
   "check": { "test": "npm test" },
   "review": { "maxRounds": 2 },
+  "plans": { "autoApprove": false },
   "context": { "enabled": true, "compactAt": 160000, "idleCompactMinutes": 60, "idleCompactMin": 100000 },
   "risk": { "paths": { "data": ["db/**"] }, "repos": { "my-repo": { "security": ["src/policy/**"] } } }
 }
@@ -23,6 +24,7 @@ All keys are optional; `PI_CODING_AGENT_DIR` relocates the agent folder.
 - `ui.footer` (`/brigadev:ui footer on|off`) and `ui.compactTools` (one-line rows for built-in tools; read at startup, `/reload` applies it).
 - `check.test`: the test command the `check` tool runs; when absent it is detected (`npm test`, `pytest`, `cargo test`, `go test`). The tool also takes `command`, `focus` (appended, for example one test file) and `timeoutSeconds` (default 600).
 - `review.maxRounds`: the revise rounds after the review before the PR (see Review tiers), an integer from 0 to 5, default 2. The `check` risk line names it (`≤2 revise rounds`, or `no revise rounds` for 0). Anything else falls back to 2, and `/brigadev:doctor` lists it.
+- `plans.autoApprove`: auto-approve of clean plans. `true` approves every plan whose review is clean, in every session (code writes the `Approved:` line with an `auto-approve` Log line, and the agent builds it); `false` never offers it; absent, the first clean plan of a session offers This session / Always / No. Plans with `(allow)` decisions always wait for `/brigadev:ready`. `/brigadev:autoapprove always|never` writes it, `on|off` sets one session. Anything but a boolean counts as absent.
 - `context`: automatic compaction through Pi's `ctx.compact`. At a turn boundary it compacts when context reaches `compactAt` tokens (`0` turns that rule off); before a request that arrives after `idleCompactMinutes` idle minutes (`0` turns it off) it compacts if context holds at least `idleCompactMin` tokens, then continues. `enabled: false` disables both. It adds no text to the model's context; `/brigadev:doctor` shows the settings and the last compaction.
 - `risk`: extra globs for the risk map (see Review tiers), per category (`data`, `security`, `contract`, `concurrency`, `delivery`) for every repository (`paths`) or one repository by its top-level folder name (`repos`). Additive only: entries raise a tier, never lower it; invalid entries are ignored and `/brigadev:doctor` lists them.
 

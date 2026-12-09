@@ -212,9 +212,28 @@ describe("package workflows composed", () => {
 			["issue", compose("issue", { issue: "7", size: "Plan first" })],
 		] as const;
 		for (const [name, text] of plans) {
-			for (const needle of ["grill it following `grill.md` in the assets root named in the orchestrator prompt", "the grill's feature document stands in for the `Analysis:` block", "stop for the user's approval before the first source write"]) {
+			for (const needle of ["the grill's feature document stands in for the `Analysis:` block", "stop for the user's approval before the first source write"]) {
 				assert.ok(text.includes(needle), `${name}: ${needle}`);
 			}
+		}
+	});
+
+	it("Plan first runs the quick grill: no accept asks, and an auto-approved plan is built (plan-auto-approve S5)", () => {
+		const plans = [
+			["feature", compose("feature", { what: "w", size: "Plan first" })],
+			["ticket", compose("ticket", { key: "PROJ-1", text: "t", size: "Plan first" })],
+			["issue", compose("issue", { issue: "7", size: "Plan first" })],
+		] as const;
+		for (const [name, text] of plans) {
+			for (const needle of [
+				"run the quick grill following `grill.md` in the assets root named in the orchestrator prompt",
+				"ask only the forks you cannot settle",
+				"without accept asks",
+				"unless the review note says the plan was approved automatically, in which case build it",
+			]) {
+				assert.ok(text.includes(needle), `${name}: ${needle}`);
+			}
+			assert.ok(!text.includes("the specs and the tasks the user accepts"), `${name}: the full grill's accept asks are gone`);
 		}
 	});
 

@@ -77,6 +77,27 @@ describe("assets/grill.md (terminal-grill S2)", () => {
 	});
 });
 
+describe("the quick grill for Plan first (plan-auto-approve S5)", () => {
+	it("sits after Tickets and before Then", () => {
+		const at = ["## 3. Tickets", "## Quick grill", "## Then"].map((h) => grill.indexOf(h));
+		assert.ok(at.every((i) => i !== -1), `headings: ${at.join(", ")}`);
+		assert.deepEqual([...at].sort((a, b) => a - b), at, "in order");
+	});
+
+	it("keeps every rule of the phases but the accept asks: the probe, the reproduction, the reproduce task first", () => {
+		has(section("Quick grill"), ["\"Plan first\"", "Grill step 1", "its reproduction", "reproduce task first", "`(open)` decisions", "dismissals", "no UI"], "Quick grill");
+	});
+
+	it("settles what it can, asks only the rest (zero questions is fine), writes specs and tasks without the accept asks", () => {
+		has(section("Quick grill"), ["`- Dn: <decision> (settled: <reason>)`", "only the forks", "zero questions", "without the accept asks", "`Quick grill done (<n> questions)`", "`Specs written`", "`Tasks written`", '"Then"'], "Quick grill");
+	});
+
+	it("resume reads either set of end lines, and /brigadev:grill keeps the full grill", () => {
+		has(section("Start or resume"), ["either set of end lines"], "resume");
+		has(grill.slice(0, grill.indexOf("\n## ")), ["`Quick grill done (<n> questions)`", "`/brigadev:grill` runs the full grill"], "intro");
+	});
+});
+
 describe("the grill costs no prompt text (terminal-grill S6)", () => {
 	it("orchestrator.md does not mention the grill, and no skill does: the command and the workflows name grill.md", () => {
 		assert.doesNotMatch(readFileSync(join(ASSETS_ROOT, "orchestrator.md"), "utf8"), /grill/i);
@@ -101,6 +122,22 @@ describe("the docs name the grill (terminal-grill S5)", () => {
 		const readme = read(PACKAGE_ROOT, "README.md");
 		assert.match(readme, /^\| `\/brigadev:grill <topic>` \|/m);
 		has(readme, ["mattpocock/skills", "grill-with-docs", "jasonku09/grill-with-ui", "with \"Plan first\", the grill's feature document stands in for it"], "README.md");
+	});
+
+	it("auto-approve and the quick grill are documented where they apply (plan-auto-approve S6)", () => {
+		const tracking = read(ASSETS_ROOT, "odd-tracking.md");
+		const ready = tracking.slice(tracking.indexOf("## Ready and approval"), tracking.indexOf("\n## ", tracking.indexOf("## Ready and approval") + 1));
+		has(ready, ["approved automatically", "`/brigadev:autoapprove`", "Only code writes the header's `Approved:` line"], "odd-tracking.md Ready and approval");
+		const readme = read(PACKAGE_ROOT, "README.md");
+		assert.match(readme, /^\| `\/brigadev:autoapprove \[on\\\|off\\\|always\\\|never\\\|status\]` \|/m);
+		assert.match(readme, /^\| `plans\.autoApprove` \|/m);
+		has(readme, ["quick grill", "writes a protected path by name", "not a sandbox"], "README.md");
+		has(read(PACKAGE_ROOT, "docs", "configuration.md"), ['"plans": { "autoApprove": false }', "- `plans.autoApprove`"], "docs/configuration.md");
+		const changelog = read(PACKAGE_ROOT, "CHANGELOG.md");
+		const unreleased = changelog.slice(changelog.indexOf("## [Unreleased]"), changelog.indexOf("\n## [", changelog.indexOf("## [Unreleased]") + 1));
+		const added = unreleased.slice(unreleased.indexOf("### Added"), unreleased.indexOf("\n### ", unreleased.indexOf("### Added") + 1));
+		has(added, ["`/brigadev:autoapprove [on|off|always|never|status]`", "quick grill"], "CHANGELOG Added");
+		has(unreleased, ["writes a protected path"], "CHANGELOG");
 	});
 
 	it("CHANGELOG: an Unreleased Added entry", () => {

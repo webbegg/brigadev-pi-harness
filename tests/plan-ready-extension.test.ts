@@ -76,7 +76,7 @@ describe("/brigadev:ready (grill-planning S2, S3)", () => {
 		const { pi } = await run("a", { confirm: false });
 		assert.equal(pi.tools.size, 0);
 		assert.equal(pi.handlers.size, 0);
-		assert.deepEqual([...pi.commands.keys()], ["brigadev:ready"]);
+		assert.deepEqual([...pi.commands.keys()], ["brigadev:ready", "brigadev:autoapprove"]);
 	});
 
 	it("a failing gate shows the checklist and writes nothing", async () => {
@@ -211,5 +211,82 @@ describe("/brigadev:ready (grill-planning S2, S3)", () => {
 		assert.match(missing.text, /cannot read/);
 		const none = await run("");
 		assert.match(none.text, /no feature documents/i);
+	});
+});
+
+describe("/brigadev:autoapprove (plan-auto-approve S4)", () => {
+	const savedDir = process.env.PI_CODING_AGENT_DIR;
+	const savedChild = process.env.BRIGADEV_CHILD;
+	let root: string;
+	let settingsFile: string;
+
+	before(() => {
+		root = mkdtempSync(join(tmpdir(), "brigadev-autoapprove-"));
+		process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+		settingsFile = join(root, "agent", "brigadev.json");
+		delete process.env.BRIGADEV_CHILD;
+	});
+	after(() => {
+		if (savedDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = savedDir;
+		if (savedChild !== undefined) process.env.BRIGADEV_CHILD = savedChild;
+		rmSync(root, { recursive: true, force: true });
+	});
+	beforeEach(() => {
+		mkdirSync(join(root, "agent"), { recursive: true });
+		writeFileSync(settingsFile, JSON.stringify({ defaultMode: "yolo" }));
+	});
+
+	const saved = () => JSON.parse(readFileSync(settingsFile, "utf8"));
+	const run = async (args: string, entries: Array<{ type: string; data: unknown }> = []) => {
+		const pi = createFakePi();
+		readyExtension(pi as never);
+		pi.entries.push(...entries);
+		const ctx = createFakeCtx({ cwd: root, pi });
+		const before = pi.entries.length;
+		await pi.commands.get("brigadev:autoapprove").handler(args, ctx);
+		return { appended: pi.entries.slice(before), text: ctx.notifications.map((n) => n.message).join("\n"), types: ctx.notifications.map((n) => n.type) };
+	};
+	const entry = (on: boolean) => ({ type: "brigadev-plan-auto", data: { on } });
+
+	it("on and off set only this session", async () => {
+		const on = await run("on");
+		assert.deepEqual(on.appended, [entry(true)]);
+		assert.match(on.text, /on for this session/);
+		const off = await run(" off ");
+		assert.deepEqual(off.appended, [entry(false)]);
+		assert.match(off.text, /off for this session/);
+		assert.deepEqual(saved(), { defaultMode: "yolo" });
+	});
+
+	it("always and never save plans.autoApprove, keep the other settings, and set this session the same way", async () => {
+		const always = await run("always");
+		assert.deepEqual(saved(), { defaultMode: "yolo", plans: { autoApprove: true } });
+		assert.deepEqual(always.appended, [entry(true)]);
+		assert.match(always.text, /every session/);
+		const never = await run("never");
+		assert.deepEqual(saved(), { defaultMode: "yolo", plans: { autoApprove: false } });
+		assert.deepEqual(never.appended, [entry(false)]);
+		assert.match(never.text, /never offered/);
+	});
+
+	it("status (and no argument) shows this session's choice and the saved default, and changes nothing", async () => {
+		const fresh = await run("");
+		assert.deepEqual(fresh.appended, []);
+		assert.match(fresh.text, /This session: not chosen/);
+		assert.match(fresh.text, /Saved default: not set \(offered on the first clean plan\)/);
+		await run("always");
+		const status = await run("status", [entry(true), entry(false)]);
+		assert.deepEqual(status.appended, []);
+		assert.match(status.text, /This session: off/);
+		assert.match(status.text, /Saved default: always/);
+	});
+
+	it("any other argument shows the usage and changes nothing", async () => {
+		const bad = await run("yes please");
+		assert.deepEqual(bad.appended, []);
+		assert.match(bad.text, /Usage: \/brigadev:autoapprove \[on\|off\|always\|never\|status\]/);
+		assert.ok(bad.types.includes("warning"));
+		assert.deepEqual(saved(), { defaultMode: "yolo" });
 	});
 });

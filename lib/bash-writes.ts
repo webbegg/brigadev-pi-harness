@@ -13,6 +13,7 @@ const LEADING_KEYWORDS = new Set(["then", "do", "else", "elif", "if", "while", "
 const DEVICE_SINKS = /^\/dev\//;
 // Anything the shell would expand before opening the file.
 const UNRESOLVABLE = /[$`*?[\]{}]/;
+const HOME_VARIABLE = /^(?:\$HOME|\$\{HOME\})(?=\/|$)/;
 
 interface OptionSpec {
 	/** Short options that take a value (attached or as the next word). */
@@ -116,7 +117,9 @@ export function extractWriteTargets(command: string, cwd: string): string[] {
 	const found: string[] = [];
 	let dir: string | undefined = cwd;
 
-	const add = (raw: string) => {
+	const add = (word: string) => {
+		// `$HOME/…` and `${HOME}/…` are the common spellings of `~/…`: resolved like it, the one variable that is.
+		const raw = word.replace(HOME_VARIABLE, "~");
 		if (raw === "" || raw === "-" || UNRESOLVABLE.test(raw)) return;
 		const expanded = expandHome(raw);
 		if (DEVICE_SINKS.test(expanded)) return;
@@ -152,7 +155,7 @@ export function extractWriteTargets(command: string, cwd: string): string[] {
 			const args = argv.slice(1);
 
 			if (name === "cd") {
-				const target = args.find((a) => !a.startsWith("-"));
+				const target = args.find((a) => !a.startsWith("-"))?.replace(HOME_VARIABLE, "~");
 				dir = target !== undefined && target !== "-" && !UNRESOLVABLE.test(target) && dir !== undefined ? resolve(dir, expandHome(target)) : undefined;
 			} else if (SHELLS.has(name) || name === "eval") {
 				const scriptIndex = name === "eval" ? -1 : args.findIndex((a) => /^-[a-z]*c[a-z]*$/.test(a));

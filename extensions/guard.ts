@@ -12,7 +12,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { isToolCallEventType, type ExtensionAPI, type ExtensionContext, type ToolCallEvent, type ToolCallEventResult } from "@earendil-works/pi-coding-agent";
-import { writesOutsideSurfaces } from "../lib/bash-writes.ts";
+import { extractWriteTargets, writesOutsideSurfaces } from "../lib/bash-writes.ts";
 import { BUS, publish, type GuardDecision, type ModeState } from "../lib/bus.ts";
 import { classifyCommand, COMMAND_KIND, type CommandMatch } from "../lib/command-classifier.ts";
 import { onFeatureBranch, readBranchFacts } from "../lib/commit-branch.ts";
@@ -20,7 +20,7 @@ import { branchSlug, evidenceFile, readEvidence } from "../lib/evidence.ts";
 import { checkRefusal, resolveCommand } from "../lib/check.ts";
 import { askPermission } from "../lib/human-prompt.ts";
 import { showPermissionCard, type CardHost } from "../lib/permission-card.ts";
-import { actionsOf, commandDialog, grantable, outsideWriteDialog, sensitiveFileDialog, toolDialog, whyNote, type PermissionDialog } from "../lib/permission-dialog.ts";
+import { actionsOf, commandDialog, grantable, outsideWriteDialog, protectedWriteDialog, sensitiveFileDialog, toolDialog, whyNote, type PermissionDialog } from "../lib/permission-dialog.ts";
 import { classifyMcpTool, mcpInputPreview } from "../lib/mcp-tools.ts";
 import { bashWritesEvidence, CHECK_TOOL, decideBashCommand, decideFileAccess, EVIDENCE_BLOCK, hideSensitiveResults, isProtectedPath, PLAN_APPROVAL_BLOCK, bashWritesPlanApproval, writesPlanApproval, runYoloDirCommand, secureYoloDirs, sensitiveWords, shellCallOf, tempRoots, trustedTempRoots, type PathVerdict } from "../lib/guard-rules.ts";
 import { decideCommand, isPermissionMode, isSensitivePath, MODE_PROMPT, PERMISSION_MODE, type PermissionMode } from "../lib/permission-policy.ts";
@@ -334,7 +334,8 @@ export default function (pi: ExtensionAPI) {
 
 		if (verdict.action === "block") return { block: true, reason: verdict.reason };
 		if (verdict.action === "ask") {
-			if ([...outsideGrants].some((granted) => isInside(granted, absolute))) return undefined;
+			// A grant covers a folder's plain files, never its protected ones (brigadev.json in a granted agent folder asks every time).
+			if (!protectedPath && [...outsideGrants].some((granted) => isInside(granted, absolute))) return undefined;
 			const target = isDirectory ? absolute : verdict.target;
 			const dialog = outsideWriteDialog(toolName, absolute, root, target, why);
 			const ok = await confirm(ctx, dialog, "brigadev: write outside project");
@@ -388,6 +389,12 @@ export default function (pi: ExtensionAPI) {
 		} catch (error) {
 			return prFactsError(error);
 		}
+	};
+
+	/** The protected paths a shell command writes by literal name (resolved from `commandCwd`, `~` expanded), in order. */
+	const protectedWriteTargets = (command: string, commandCwd: string, ctx: ExtensionContext): string[] => {
+		const context = { home: homedir(), agentDir: agentDir(), installRoot: PACKAGE_ROOT, projectRoot: projectRoot(ctx) };
+		return extractWriteTargets(command, commandCwd).filter((target) => isProtectedPath(target, context));
 	};
 
 	/** The command a `check` call will run (explicit, else the configured or detected one, plus the focus); undefined when none resolves, where check only errors. */
@@ -445,10 +452,20 @@ export default function (pi: ExtensionAPI) {
 			// Nor approves a plan: feature documents change through edit/write, where the receipt rule applies. (Textual, like the evidence rule.)
 			const planBlock = bashWritesPlanApproval(command, join(repoDocsDir(ctx.cwd), "tasks"), undefined, shell.cwd === undefined ? undefined : commandCwd);
 			if (planBlock) return { block: true, reason: planBlock };
+			// A test tool never delivers, deletes, or publishes (even in YOLO).
+			const refusal = event.toolName === CHECK_TOOL ? checkRefusal(command) : undefined;
+			if (refusal) return { block: true, reason: `Blocked by brigadev guard: ${refusal}` };
+			// A write to a protected path (brigadev.json with auto-approve and the mode, ~/.pi, shell startup files, ...) asks first, on its own,
+			// in every mode, and no session grant skips it (S7). Literal targets only: the guard is not a sandbox.
+			const guardedTargets = protectedWriteTargets(command, commandCwd, ctx);
+			if (guardedTargets.length > 0) {
+				const shown = guardedTargets.join(", ");
+				if (isChild) return { block: true, reason: `Blocked by brigadev guard: subagents may not write a protected path (${shown}). Report it to the parent instead.` };
+				const ok = await confirm(ctx, protectedWriteDialog(command, guardedTargets), "brigadev: write to a protected path");
+				if (!ok) return { block: true, reason: `User declined a write to a protected path: ${shown}` };
+			}
 			if (event.toolName === CHECK_TOOL) {
-				// A test tool never delivers, deletes, or publishes (even in YOLO); and it reads no secret without the sensitive-path question.
-				const refusal = checkRefusal(command);
-				if (refusal) return { block: true, reason: `Blocked by brigadev guard: ${refusal}` };
+				// And it reads no secret without the sensitive-path question.
 				for (const { word, absolute } of sensitiveWords(command, commandCwd)) {
 					const blocked = await checkPath(event.toolName, word, absolute, false, ctx, true, whyNote(command));
 					if (blocked) return blocked;

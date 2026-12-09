@@ -545,6 +545,28 @@ export function sensitiveFileDialog(toolName: string, rawPath: string, isWrite: 
 	return permissionDialog({ items: [{ profile: sensitiveProfile(isWrite, isDirectory) }], subject: [`${toolName} ${visible(rawPath)}`], why, whyMissing: WHY_NOT_ATTACHED, question: "Allow?" });
 }
 
+/** A shell write to a protected path: the agent folder (brigadev.json), ~/.pi, the harness, credential or shell startup files, git hooks. */
+export function protectedProfile(targets: readonly string[]): RiskProfile {
+	const listed = targets.join(", ");
+	return {
+		action: "change a protected file",
+		what: `Writes ${listed}: harness settings, credentials, shell startup files, or code that runs later.`,
+		level: "High",
+		risk: "These files change what the harness allows (auto-approve, permission mode), what your shell runs, or which keys are used; the agent must not change them without you.",
+		undo: "Only if the file has a backup.",
+		affects: "The harness and your shell, in every session.",
+		undoBrief: "undone only from a backup",
+		affectsBrief: "every session",
+	};
+}
+
+/** The dialog before a shell command that writes a protected path (S7): asked every time, never granted for the session. */
+export function protectedWriteDialog(command: string, targets: readonly string[]): PermissionDialog {
+	const lines = commandPreview(withoutLeadingWhy(command)).split("\n");
+	const subject = lines.map((line, index) => `${index === 0 ? "$ " : "  "}${visible(line)}`);
+	return permissionDialog({ items: [{ profile: protectedProfile(targets.map(visible)) }], subject, why: whyNote(command), whyMissing: WHY_MISSING, question: "Run it?" });
+}
+
 /** The dialog before a write outside the project root; a yes grants writes under `target` for the session. */
 export function outsideWriteDialog(toolName: string, absolute: string, projectRoot: string, target: string, why?: string): PermissionDialog {
 	const shown = visible(target);
