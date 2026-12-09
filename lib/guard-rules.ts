@@ -358,15 +358,21 @@ const PROTECTED_HOME_FOLDERS = [".pi", ".ssh", ".aws", ".docker", ".gnupg", ".ku
 const PROTECTED_HOME_FILES = [".gitconfig", ".netrc", ".npmrc", ".git-credentials", ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zlogout"];
 
 /**
+ * A path as a case-insensitive disk compares it, on every platform: macOS and Windows ignore letter case by default (`~/.PI/agent`
+ * is `~/.pi/agent` there), and macOS folds Unicode case too (`/Uſers`, with a long s, is `/Users`). NFKC maps those compatibility
+ * letters to their plain form before lowercasing. On a case-sensitive disk a variant only costs a question or a refusal.
+ */
+export function foldPath(path: string): string {
+	return path.normalize("NFKC").toLowerCase().normalize("NFKC");
+}
+
+/**
  * True for a path a parent write must always ask about, even under the system temp dir or a secure-yolo folder: the agent folder
  * (brigadev.json holds the trusted folders and the default mode), `~/.pi`, the installed harness (unless it is the project),
  * the home git, gh, fish and credential folders, `~/.gitconfig`, shell startup files, and `.git` config and hooks.
  */
 export function isProtectedPath(absolute: string, ctx: ProtectedPathContext): boolean {
-	// Compared like a case-insensitive disk, on every platform: macOS and Windows ignore letter case by default (`~/.PI/agent/brigadev.json`
-	// is brigadev.json there), and macOS folds Unicode case too (`/Uſers`, with a long s, is `/Users`). NFKC maps those compatibility
-	// letters to their plain form before lowercasing. Asking about a variant on a case-sensitive disk costs one question.
-	const lower = (path: string) => canonicalPath(path).normalize("NFKC").toLowerCase().normalize("NFKC");
+	const lower = (path: string) => foldPath(canonicalPath(path));
 	const path = lower(absolute);
 	const home = lower(ctx.home);
 	const folders = [lower(ctx.agentDir), ...PROTECTED_HOME_FOLDERS.map((folder) => join(home, folder.toLowerCase()))];
@@ -390,9 +396,9 @@ export interface SecureDirGuard {
 // Folders in the home directory that hold credentials or tool config.
 const HOME_SECRET_FOLDERS = [".ssh", ".aws", ".docker", ".gnupg", ".kube", join(".config", "gh"), join(".config", "git"), join(".config", "fish")];
 
-// macOS and Windows disks ignore letter case by default, so `~/.AWS` is `~/.aws` there: fold case before comparing.
-const foldCase = process.platform === "darwin" || process.platform === "win32";
-const fold = (path: string) => (foldCase ? path.toLowerCase() : path);
+const fold = foldPath;
+// Disks that ignore letter case by default: the sensitive-name patterns see the folded path only there (`~/.SSH` is `~/.ssh` on macOS, not on Linux).
+const caseInsensitiveDisk = process.platform === "darwin" || process.platform === "win32";
 const overlaps = (a: string, b: string) => isInside(fold(a), fold(b)) || isInside(fold(b), fold(a));
 
 export type SecureDirCheck = { ok: true; path: string } | { ok: false; reason: string };
@@ -413,7 +419,7 @@ export function checkSecureDir(raw: string, guard: SecureDirGuard): SecureDirChe
 	if (path === "/" || isInside(fold(path), fold(home))) return { ok: false, reason: `${path} is the root, your home folder, or holds it: too broad` };
 	if (overlaps(path, agent)) return { ok: false, reason: `${path} overlaps the agent settings folder ${agent}` };
 	const secret = HOME_SECRET_FOLDERS.map((rel) => join(home, rel)).find((dir) => overlaps(path, dir));
-	if (secret || isSensitivePath(`${path}/`)) return { ok: false, reason: `${path} is, holds, or sits in a folder that holds credentials (${secret ?? path})` };
+	if (secret || isSensitivePath(`${caseInsensitiveDisk ? fold(path) : path}/`)) return { ok: false, reason: `${path} is, holds, or sits in a folder that holds credentials (${secret ?? path})` };
 	const guarded = (guard.protectedDirs ?? []).map((dir) => canonicalPath(dir)).find((dir) => overlaps(path, dir));
 	if (guarded) return { ok: false, reason: `${path} overlaps ${guarded}, which the harness protects` };
 	return { ok: true, path };

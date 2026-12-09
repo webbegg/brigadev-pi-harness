@@ -143,8 +143,11 @@ describe("the docs name the grill (terminal-grill S5)", () => {
 	it("CHANGELOG: an Unreleased Added entry", () => {
 		const changelog = read(PACKAGE_ROOT, "CHANGELOG.md");
 		const unreleased = changelog.slice(changelog.indexOf("## [Unreleased]"), changelog.indexOf("\n## [", changelog.indexOf("## [Unreleased]") + 1));
-		const added = unreleased.slice(unreleased.indexOf("### Added"));
 		assert.ok(unreleased.includes("### Added"), "no ### Added under [Unreleased]");
+		// Only the Added section: the slice ends at the next ### heading, so an entry under ### Removed does not count.
+		const start = unreleased.indexOf("### Added");
+		const end = unreleased.indexOf("\n### ", start + 1);
+		const added = unreleased.slice(start, end === -1 ? undefined : end);
 		assert.match(added, /`\/brigadev:grill <topic>`/);
 	});
 });

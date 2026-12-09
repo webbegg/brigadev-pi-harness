@@ -140,7 +140,7 @@ describe("shell writes to protected paths (S7)", () => {
 	}
 
 	// Verify advisory 2: `$HOME/…` is the common spelling of `~/…`.
-	for (const command of ["echo x > $HOME/.pi/agent/brigadev.json", 'echo x >> "${HOME}/.zshrc"', "cd $HOME/.pi/agent && echo '{}' > brigadev.json", 'cd "${HOME}" && echo x >> .zshrc', "echo x >> ~/.zſhrc"]) {
+	for (const command of ["echo x > $HOME/.pi/agent/brigadev.json", 'echo x >> "${HOME}/.zshrc"', "cd $HOME/.pi/agent && echo '{}' > brigadev.json", 'cd "${HOME}" && echo x >> .zshrc', "echo x >> ~/.zſhrc", "echo x >~/.zshrc</dev/null", "echo x | tee '<' ~/.zshrc", "echo x | tee <&0 ~/.zshrc", "cd ~/.ssh && echo x | tee '1'</dev/null"]) {
 		it(`a $HOME target asks: ${command}`, async () => {
 			const s = await session({ mode: "yolo" });
 			assert.match(String(await s.call("bash", { command })), /declined a write to a protected path/);

@@ -145,7 +145,8 @@ export function extractWriteTargets(command: string, cwd: string): string[] {
 				if (!isDescriptorDuplication(redirect.op, redirect.target)) add(redirect.target);
 			}
 
-			let words = segment.argv;
+			// A file an input redirection reads (`< in`, `<in`, `0< in`, `<<< text`) is not one the command writes.
+			let words = segment.argv.filter((_, index) => !segment.inputs?.includes(index));
 			while (words.length > 0 && LEADING_KEYWORDS.has(words[0])) words = words.slice(1);
 			const { argv } = unwrap(words);
 			if (argv.length === 0) continue;
