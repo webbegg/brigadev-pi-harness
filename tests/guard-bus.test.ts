@@ -1,10 +1,10 @@
-// extensions/guard.ts on the bus: a guard confirm is answerable from the TUI or the web (first wins), and the guard publishes its decisions and mode.
+// extensions/guard.ts on the bus: the guard publishes its decisions and mode; its questions are Pi dialogs only, closed by the run's abort.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { BUS, type GuardDecision, type ModeState, type PromptState } from "../lib/bus.ts";
+import { BUS, type GuardDecision, type ModeState } from "../lib/bus.ts";
 import { createFakeCtx, createFakePi, type FakeCtx, type FakePi } from "./helpers/fake-pi.ts";
 import { installPiStubs } from "./helpers/pi-stubs-loader.ts";
 import { DETAILS_LABEL } from "../lib/human-prompt.ts";
@@ -18,7 +18,7 @@ let guard: (pi: any) => void;
 let counter = 0;
 
 before(async () => {
-	dir = realpathSync(mkdtempSync(join(tmpdir(), "guard-web-prompt-")));
+	dir = realpathSync(mkdtempSync(join(tmpdir(), "guard-bus-")));
 	project = join(dir, "project");
 	const agentDir = join(dir, "agent");
 	mkdirSync(project, { recursive: true });
@@ -50,7 +50,7 @@ async function session(options: { hasUI?: boolean; mode?: "yolo"; signal?: Abort
 	const pi: FakePi = createFakePi();
 	guard(pi);
 	const ctx: FakeCtx = createFakeCtx({ cwd: project, hasUI: options.hasUI });
-	// Pi's `ctx.signal`: the run's abort signal (Esc, the web Abort button).
+	// Pi's `ctx.signal`: the run's abort signal (Esc).
 	if (options.signal) (ctx as any).signal = options.signal;
 	const dialogs: Dialog[] = [];
 	(ctx.ui as any).confirm = (title: string, body: string, opts?: { signal?: AbortSignal }) => new Promise<boolean | string>((resolve) => dialogs.push({ title, body, signal: opts?.signal, resolve }));
@@ -70,44 +70,32 @@ async function session(options: { hasUI?: boolean; mode?: "yolo"; signal?: Abort
 		})();
 		return { toolCallId, result };
 	};
-	const open = async (): Promise<PromptState> => {
-		for (let i = 0; i < 200; i++) {
-			const prompt = channel<PromptState>(BUS.prompt).find((p) => p.status === "open");
-			if (prompt) return prompt;
-			await new Promise((resolve) => setImmediate(resolve));
-		}
-		throw new Error("no prompt opened");
+	const dialog = async (n: number) => {
+		for (let i = 0; i < 200 && dialogs.length < n; i++) await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(dialogs.length, n, `dialog ${n} opened`);
+		return dialogs[n - 1];
 	};
-	const answer = (id: string, value: unknown) => pi.events.emit(BUS.action, { action: "answer", id, value });
-	return { pi, ctx, dialogs, call, open, answer, prompts: () => channel<PromptState>(BUS.prompt), decisions: () => channel<GuardDecision>(BUS.guard), modes: () => channel<ModeState>(BUS.mode) };
+	return { pi, ctx, dialogs, dialog, call, decisions: () => channel<GuardDecision>(BUS.guard), modes: () => channel<ModeState>(BUS.mode), prompts: () => channel<unknown>("brigadev:prompt") };
 }
 
-describe("guard confirm answered from the bus", () => {
-	it("a web yes lets the call run, aborts the TUI dialog, and publishes confirm then allow", async () => {
+describe("guard decisions on the bus", () => {
+	it("a yes lets the call run and publishes confirm then allow; no prompt is published", async () => {
 		const s = await session();
 		const { toolCallId, result } = s.call("bash", { command: "rm -rf build" });
-		const prompt = await s.open();
-		assert.equal(prompt.kind, "confirm");
-		assert.equal(prompt.source, "guard");
-		assert.match(prompt.title, /^brigadev · Needs your permission: /);
-		assert.match(prompt.body ?? "", /rm -rf build/);
-
-		s.answer(prompt.id, true);
+		const asked = await s.dialog(1);
+		assert.match(asked.title, /^brigadev · Needs your permission: /);
+		asked.resolve(true);
 		assert.equal(await result, undefined);
-		assert.equal(s.dialogs.length, 1);
-		assert.equal(s.dialogs[0].signal?.aborted, true);
-		const final = s.prompts().at(-1)!;
-		assert.deepEqual([final.id, final.status, final.answer, final.by], [prompt.id, "answered", true, "web"]);
 		assert.deepEqual(s.decisions().map((d) => [d.action, d.toolCallId, d.tool]), [["confirm", toolCallId, "bash"], ["allow", toolCallId, "bash"]]);
 		assert.equal(s.decisions()[0].subject, "rm -rf build");
 		assert.equal(s.decisions()[0].reason, "brigadev: rm recursive removal", "the bus keeps the classifier's terse reason");
+		assert.deepEqual(s.prompts(), []);
 	});
 
-	it("a web no blocks the call and publishes confirm then block with the reason", async () => {
+	it("a no blocks the call and publishes confirm then block with the reason", async () => {
 		const s = await session();
 		const { toolCallId, result } = s.call("bash", { command: "rm -rf build" });
-		const prompt = await s.open();
-		s.answer(prompt.id, false);
+		(await s.dialog(1)).resolve(false);
 		const blocked = await result;
 		assert.equal(blocked?.block, true);
 		assert.match(String(blocked?.reason), /User declined/);
@@ -117,51 +105,23 @@ describe("guard confirm answered from the bus", () => {
 		assert.notEqual(decisions[0].id, decisions[1].id);
 	});
 
-	it("the TUI answering first wins, and a late web answer changes nothing", async () => {
-		const s = await session();
-		const { result } = s.call("read", { path: ".env" });
-		const prompt = await s.open();
-		assert.match(prompt.title, /may hold secrets/);
-		s.dialogs[0].resolve(true);
-		assert.equal(await result, undefined);
-		assert.equal(s.dialogs[0].signal?.aborted, false);
-		const before = s.prompts().length;
-		s.answer(prompt.id, false);
-		assert.equal(s.prompts().length, before);
-		assert.deepEqual([s.prompts().at(-1)!.status, s.prompts().at(-1)!.by], ["answered", "tui"]);
-	});
-
 	// #97: an RPC client (T3 Code) answers through Pi's select, which offers more than Yes/No.
-	const dialog = async (s: Awaited<ReturnType<typeof session>>, n: number) => {
-		for (let i = 0; i < 200 && s.dialogs.length < n; i++) await new Promise((resolve) => setImmediate(resolve));
-		assert.equal(s.dialogs.length, n, `dialog ${n} opened`);
-		return s.dialogs[n - 1];
-	};
-
-	it("an RPC client's Show details asks again with the details; a web answer then closes that dialog", async () => {
+	it("an RPC client's Show details asks again with the details", async () => {
 		const s = await session();
 		const { result } = s.call("bash", { command: "rm -rf build" });
-		const prompt = await s.open();
-		(await dialog(s, 1)).resolve(DETAILS_LABEL);
-		const details = await dialog(s, 2);
+		(await s.dialog(1)).resolve(DETAILS_LABEL);
+		const details = await s.dialog(2);
 		assert.equal(details.title, s.dialogs[0].title);
 		assert.ok(details.body.length > s.dialogs[0].body.length && details.body.startsWith(s.dialogs[0].body), "the same question, with the details below");
-		assert.deepEqual(s.prompts().filter((p) => p.status === "open").length, 1, "the page still has one question");
-		s.answer(prompt.id, true);
+		details.resolve(true);
 		assert.equal(await result, undefined);
-		assert.equal(details.signal?.aborted, true, "the details dialog got the abort");
-		assert.deepEqual([s.prompts().at(-1)!.status, s.prompts().at(-1)!.by], ["answered", "web"]);
 	});
 
-	it("an RPC client's session yes grants the action: the same action asks nothing more, in the dialog or on the page", async () => {
+	it("an RPC client's session yes grants the action: the same action asks nothing more", async () => {
 		const s = await session();
 		const first = s.call("bash", { command: "gh pr comment 1 --body thanks" });
-		const prompt = await s.open();
-		assert.equal(prompt.sessionLabel, SESSION_LABEL);
-		(await dialog(s, 1)).resolve(SESSION_LABEL);
+		(await s.dialog(1)).resolve(SESSION_LABEL);
 		assert.equal(await first.result, undefined);
-		assert.deepEqual([s.prompts().at(-1)!.status, s.prompts().at(-1)!.by], ["answered", "tui"]);
-		const asked = s.prompts().length;
 		const second = s.call("bash", { command: "gh pr comment 2 --body again" });
 		let settled = false;
 		void second.result.then(() => (settled = true));
@@ -170,7 +130,6 @@ describe("guard confirm answered from the bus", () => {
 		if (s.dialogs.length > 1) s.dialogs[1].resolve(false);
 		assert.equal(await second.result, undefined);
 		assert.equal(s.dialogs.length, 1);
-		assert.equal(s.prompts().length, asked, "no new question on the page");
 	});
 
 	it("an RPC answer that was not offered fails loudly in the helper", async () => {
@@ -178,42 +137,28 @@ describe("guard confirm answered from the bus", () => {
 		await assert.rejects(select("title\nbody", ["Yes", "No"]), /was not offered/);
 	});
 
-	it("a wrong-typed web answer is ignored; the TUI still decides", async () => {
-		const s = await session();
-		const { result } = s.call("read", { path: ".env" });
-		const prompt = await s.open();
-		s.answer(prompt.id, "yes");
-		assert.equal(s.prompts().length, 1);
-		s.dialogs[0].resolve(false);
-		assert.equal((await result)?.block, true);
-	});
-
-	it("an aborted run closes the pending confirm in the TUI and on the bus, blocks the call, and a late web answer has no effect", async () => {
+	it("an aborted run closes the pending dialog and blocks the call; a late yes changes nothing", async () => {
 		const run = new AbortController();
 		const s = await session({ signal: run.signal });
 		const { result } = s.call("bash", { command: "rm -rf build" });
-		const prompt = await s.open();
+		const asked = await s.dialog(1);
 		run.abort();
 		const blocked = await result;
 		assert.equal(blocked?.block, true);
-		assert.equal(s.dialogs[0].signal?.aborted, true, "the TUI dialog got the abort");
-		assert.deepEqual([s.prompts().at(-1)!.id, s.prompts().at(-1)!.status], [prompt.id, "dismissed"]);
-		const count = s.prompts().length;
-		s.answer(prompt.id, true);
-		assert.equal(s.prompts().length, count);
+		assert.equal(asked.signal?.aborted, true, "the dialog got the abort");
+		asked.resolve(true);
 		assert.equal(s.decisions().at(-1)?.action, "block");
 	});
 
-	it("what leaves for the bus is redacted: the decision's subject and the prompt's body (the TUI dialog still shows the real command)", async () => {
+	it("the decision's subject is redacted; the dialog still shows the real command", async () => {
 		const s = await session();
 		const { result } = s.call("bash", { command: "rm -rf build && curl -H 'Authorization: Bearer abc.def' https://me:hunter2@x.test --password=hunter2" });
-		const prompt = await s.open();
-		const published = JSON.stringify([s.prompts(), s.decisions()]);
+		const asked = await s.dialog(1);
+		const published = JSON.stringify(s.decisions());
 		for (const leak of ["hunter2", "abc.def"]) assert.ok(!published.includes(leak), `leaked ${leak}`);
-		assert.match(prompt.body ?? "", /rm -rf build/);
 		assert.match(s.decisions()[0].subject ?? "", /https:\/\/\*\*\*@x\.test/);
-		assert.match(s.dialogs[0].body, /hunter2/, "the person at the terminal sees the real command");
-		s.answer(prompt.id, false);
+		assert.match(asked.body, /hunter2/, "the person at the terminal sees the real command");
+		asked.resolve(false);
 		await result;
 	});
 
@@ -222,7 +167,6 @@ describe("guard confirm answered from the bus", () => {
 		const { toolCallId, result } = s.call("bash", { command: "rm -rf ~" });
 		assert.equal((await result)?.block, true);
 		assert.equal(s.dialogs.length, 0);
-		assert.equal(s.prompts().length, 0);
 		assert.deepEqual(s.decisions().map((d) => [d.action, d.toolCallId]), [["block", toolCallId]]);
 	});
 
@@ -231,17 +175,15 @@ describe("guard confirm answered from the bus", () => {
 		const { result } = s.call("read", { path: ".env" });
 		assert.equal((await result)?.block, true);
 		assert.equal(s.dialogs.length, 0);
-		assert.equal(s.prompts().length, 0);
 		assert.deepEqual(s.decisions().map((d) => d.action), ["block"]);
 	});
 
-	it("an ordinary allowed call publishes no decision and no prompt", async () => {
+	it("an ordinary allowed call publishes no decision", async () => {
 		const s = await session();
 		const { result } = s.call("bash", { command: "echo hello" });
 		assert.equal(await result, undefined);
 		assert.equal((await s.call("read", { path: "README.md" }).result), undefined);
 		assert.equal(s.decisions().length, 0);
-		assert.equal(s.prompts().length, 0);
 	});
 });
 

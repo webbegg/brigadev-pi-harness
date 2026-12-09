@@ -34,8 +34,7 @@
 			"./extensions/retro.ts",
 			"./extensions/plan-ready.ts",
 			"./extensions/context-control.ts",
-			"./extensions/workflow-state.ts",
-			"./extensions/web-ui.ts"
+			"./extensions/workflow-state.ts"
 		],
 		"skills": [
 			"./skills"
