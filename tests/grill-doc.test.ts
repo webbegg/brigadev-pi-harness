@@ -124,6 +124,22 @@ describe("the docs name the grill (terminal-grill S5)", () => {
 		has(readme, ["mattpocock/skills", "grill-with-docs", "jasonku09/grill-with-ui", "with \"Plan first\", the grill's feature document stands in for it"], "README.md");
 	});
 
+	it("auto-approve and the quick grill are documented where they apply (plan-auto-approve S6)", () => {
+		const tracking = read(ASSETS_ROOT, "odd-tracking.md");
+		const ready = tracking.slice(tracking.indexOf("## Ready and approval"), tracking.indexOf("\n## ", tracking.indexOf("## Ready and approval") + 1));
+		has(ready, ["approved automatically", "`/brigadev:autoapprove`", "Only code writes the header's `Approved:` line"], "odd-tracking.md Ready and approval");
+		const readme = read(PACKAGE_ROOT, "README.md");
+		assert.match(readme, /^\| `\/brigadev:autoapprove \[on\\\|off\\\|always\\\|never\\\|status\]` \|/m);
+		assert.match(readme, /^\| `plans\.autoApprove` \|/m);
+		has(readme, ["quick grill", "writes a protected path by name", "not a sandbox"], "README.md");
+		has(read(PACKAGE_ROOT, "docs", "configuration.md"), ['"plans": { "autoApprove": false }', "- `plans.autoApprove`"], "docs/configuration.md");
+		const changelog = read(PACKAGE_ROOT, "CHANGELOG.md");
+		const unreleased = changelog.slice(changelog.indexOf("## [Unreleased]"), changelog.indexOf("\n## [", changelog.indexOf("## [Unreleased]") + 1));
+		const added = unreleased.slice(unreleased.indexOf("### Added"), unreleased.indexOf("\n### ", unreleased.indexOf("### Added") + 1));
+		has(added, ["`/brigadev:autoapprove [on|off|always|never|status]`", "quick grill"], "CHANGELOG Added");
+		has(unreleased, ["writes a protected path"], "CHANGELOG");
+	});
+
 	it("CHANGELOG: an Unreleased Added entry", () => {
 		const changelog = read(PACKAGE_ROOT, "CHANGELOG.md");
 		const unreleased = changelog.slice(changelog.indexOf("## [Unreleased]"), changelog.indexOf("\n## [", changelog.indexOf("## [Unreleased]") + 1));

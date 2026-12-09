@@ -5,6 +5,8 @@
 ### Added
 
 - The terminal grill: `/brigadev:grill <topic>` plans a feature by interviewing you, one `ask_user_choice` question at a time (options with their tradeoffs, one recommended), writing each answer into the feature document as a decision that cites its question (`- D3: … (q3, q4)`), then proposing the specs and the tasks for you to accept or change, before the plan review loop and `/brigadev:ready`. "Plan first" in the feature, issue, and ticket workflows starts one too; its feature document stands in for the `Analysis:` block, and for a bug the reproduce test becomes the plan's first task. The feature document is the grill's only state (no tool, no state file): `/brigadev:grill <doc>` resumes one at its first unfinished phase. Defined in `assets/grill.md`; ideas from mattpocock/skills `grill-with-docs` and jasonku09/grill-with-ui.
+- Auto-approve of clean plans: on the first clean plan review of a session, brigadev offers This session / Always / No; with it on, code writes the `Approved:` line of a plan whose review is clean (its Log line says `auto-approve`) and the agent builds it in the session. Plans with `(allow)` decisions still wait for `/brigadev:ready`. `/brigadev:autoapprove [on|off|always|never|status]` changes it; `plans.autoApprove` in `brigadev.json` saves it (`false`: never offered).
+- "Plan first" runs the quick grill: the agent settles what the code, docs, and request answer (`- Dn: … (settled: <reason>)`), asks only the forks it cannot settle, and writes the specs and tasks without accept asks. `/brigadev:grill` keeps the full grill.
 
 ### Removed
 
@@ -14,6 +16,7 @@
 
 ### Changed
 
+- The guard asks before a `bash`, `bg_start`, or `check` command that writes a protected path by name (`~/.pi` with `brigadev.json`, shell startup files, credentials, the harness, git hooks), in both modes, with no session yes; a subagent's is blocked. Before, only `write`/`edit` asked, so a shell redirect could change `brigadev.json` (and turn auto-approve on) unasked in YOLO.
 - `/brigadev:ready [doc]` is the way to approve a plan: when the gate passes it shows one summary line of the exact version (title, path, fingerprint, spec and ticket counts, the review's counts) and each `(allow)` decision whole, then asks one confirm. Plan text and file names are shown with terminal controls as visible markers, in every message it prints. After a clean plan review, the agent tells you to run it.
 
 ## [0.31.0] - 2026-12-02
