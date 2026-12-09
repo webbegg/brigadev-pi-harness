@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- The terminal grill: `/brigadev:grill <topic>` plans a feature by interviewing you, one `ask_user_choice` question at a time (options with their tradeoffs, one recommended), writing each answer into the feature document as a decision that cites its question (`- D3: … (q3, q4)`), then proposing the specs and the tasks for you to accept or change, before the plan review loop and `/brigadev:ready`. "Plan first" in the feature, issue, and ticket workflows starts one too; its feature document stands in for the `Analysis:` block, and for a bug the reproduce test becomes the plan's first task. The feature document is the grill's only state (no tool, no state file): `/brigadev:grill <doc>` resumes one at its first unfinished phase. Defined in `assets/grill.md`; ideas from mattpocock/skills `grill-with-docs` and jasonku09/grill-with-ui.
+
 ### Removed
 
 - The web UI. `/brigadev:web` is gone, and so is answering prompts from a browser: guard confirmations and `ask_user_choice` are answered in Pi's own dialogs (the terminal, or an RPC client such as T3 Code), and the run's abort still closes them as no answer. Cancelling one subagent task (only the page offered it) goes too. The runner's board goes with it: `brigadev-runner start` no longer takes `--web`, `--port`, or `--web-in-multiplexer` (they are usage errors now), and `BRIGADEV_WEB_PORT` is no longer read. Answer, pause, resume, and approve a merge with the runner's CLI. The brigadev bus is outbound only: `brigadev:prompt` and `brigadev:action` are gone, and subagent snapshots no longer carry `cancellable`; the phase, todo, check, agent, guard, and mode channels are unchanged for pi-agent-dashboard and the T3 add-on.

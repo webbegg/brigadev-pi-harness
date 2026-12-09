@@ -2,10 +2,10 @@
 // "Plan first". These tests pin the rules the plan settled, so a rewrite that drops one fails here.
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { ASSETS_ROOT } from "../lib/runtime.ts";
+import { ASSETS_ROOT, PACKAGE_ROOT } from "../lib/runtime.ts";
 
 const grill = readFileSync(join(ASSETS_ROOT, "grill.md"), "utf8");
 const has = (text: string, needles: string[], where: string) => {
@@ -63,5 +63,40 @@ describe("assets/grill.md (terminal-grill S2)", () => {
 
 	it("Tickets: thin slices at the highest seam, accept or change, two options", () => {
 		has(section("3. Tickets"), ["`## Tasks`", "`odd-tracking.md`", "thin end-to-end slices", "highest seam", "`deps:`", "`done:`", '"Accept the tasks" (recommended)', '"Change a task"'], "tickets");
+	});
+});
+
+describe("the grill costs no prompt text (terminal-grill S6)", () => {
+	it("orchestrator.md does not mention the grill, and no skill does: the command and the workflows name grill.md", () => {
+		assert.doesNotMatch(readFileSync(join(ASSETS_ROOT, "orchestrator.md"), "utf8"), /grill/i);
+		for (const entry of readdirSync(join(PACKAGE_ROOT, "skills"), { withFileTypes: true }).filter((e) => e.isDirectory())) {
+			assert.doesNotMatch(entry.name, /grill/i, entry.name);
+			const head = readFileSync(join(PACKAGE_ROOT, "skills", entry.name, "SKILL.md"), "utf8").split(/\n---\n/)[0];
+			assert.doesNotMatch(head, /grill/i, `${entry.name}: name or description`);
+		}
+	});
+});
+
+describe("the docs name the grill (terminal-grill S5)", () => {
+	const read = (...parts: string[]) => readFileSync(join(...parts), "utf8");
+
+	it("odd-tracking.md: the optional ## Terms section after Decisions, and decisions a grill settled cite (qN) at the end of the line", () => {
+		const tracking = read(ASSETS_ROOT, "odd-tracking.md");
+		const feature = tracking.slice(tracking.indexOf("## Feature document"), tracking.indexOf("## Ready and approval"));
+		has(feature, ["`## Terms` (optional", "after `## Decisions`", "`(qN)` at the end of the line", "`grill.md`"], "odd-tracking.md");
+	});
+
+	it("README: the command row, the grill described and credited, and the Analysis sentence names Plan first", () => {
+		const readme = read(PACKAGE_ROOT, "README.md");
+		assert.match(readme, /^\| `\/brigadev:grill <topic>` \|/m);
+		has(readme, ["mattpocock/skills", "grill-with-docs", "jasonku09/grill-with-ui", "with \"Plan first\", the grill's feature document stands in for it"], "README.md");
+	});
+
+	it("CHANGELOG: an Unreleased Added entry", () => {
+		const changelog = read(PACKAGE_ROOT, "CHANGELOG.md");
+		const unreleased = changelog.slice(changelog.indexOf("## [Unreleased]"), changelog.indexOf("\n## [", changelog.indexOf("## [Unreleased]") + 1));
+		const added = unreleased.slice(unreleased.indexOf("### Added"));
+		assert.ok(unreleased.includes("### Added"), "no ### Added under [Unreleased]");
+		assert.match(added, /`\/brigadev:grill <topic>`/);
 	});
 });

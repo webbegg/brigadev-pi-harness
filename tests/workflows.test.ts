@@ -205,6 +205,28 @@ describe("package workflows composed", () => {
 		assert.ok(text.includes("the whole request above (key, kind, ticket text, and link) as L1 verbatim"));
 	});
 
+	it("Plan first grills the request following grill.md, and the feature document stands in for the Analysis block (terminal-grill S4)", () => {
+		const plans = [
+			["feature", compose("feature", { what: "w", size: "Plan first" })],
+			["ticket", compose("ticket", { key: "PROJ-1", text: "t", size: "Plan first" })],
+			["issue", compose("issue", { issue: "7", size: "Plan first" })],
+		] as const;
+		for (const [name, text] of plans) {
+			for (const needle of ["grill it following `grill.md` in the assets root named in the orchestrator prompt", "the grill's feature document stands in for the `Analysis:` block", "stop for the user's approval before the first source write"]) {
+				assert.ok(text.includes(needle), `${name}: ${needle}`);
+			}
+		}
+	});
+
+	it("Plan first on a bug: the grill runs the reproduction, and the reproduce test is the plan's first task (terminal-grill S4)", () => {
+		const ticket = compose("ticket", { key: "PROJ-2", text: "Crash on save", kind: "Bug", size: "Plan first" });
+		const issue = compose("issue", { issue: "7", size: "Plan first" });
+		for (const [name, text] of [["ticket", ticket], ["issue", issue]] as const) {
+			assert.ok(text.includes('except "Plan first", where the grill runs the reproduction and the reproduce test is the plan\'s first task'), name);
+		}
+		assert.ok(ticket.includes("failing test that reproduces it comes first, whatever the size"));
+	});
+
 	it("Work on a ticket, Bug + Quick change: a failing test that reproduces it comes first, whatever the size", () => {
 		const text = compose("ticket", { key: "PROJ-2", text: "Crash on save", kind: "Bug", size: "Quick change" });
 		for (const needle of ["Kind: Bug", "Size: Quick change", "bug-fix flow", "failing test that reproduces it comes first, whatever the size", "one work unit", "fix/<KEY>-<short-slug>"]) assert.ok(text.includes(needle), needle);
