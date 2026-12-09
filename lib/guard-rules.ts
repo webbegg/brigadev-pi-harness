@@ -363,9 +363,10 @@ const PROTECTED_HOME_FILES = [".gitconfig", ".netrc", ".npmrc", ".git-credential
  * the home git, gh, fish and credential folders, `~/.gitconfig`, shell startup files, and `.git` config and hooks.
  */
 export function isProtectedPath(absolute: string, ctx: ProtectedPathContext): boolean {
-	// Compared without letter case on every platform: macOS and Windows disks ignore it by default (`~/.PI/agent/brigadev.json` is
-	// brigadev.json there), and asking about a case variant on a case-sensitive disk costs one question.
-	const lower = (path: string) => canonicalPath(path).toLowerCase();
+	// Compared like a case-insensitive disk, on every platform: macOS and Windows ignore letter case by default (`~/.PI/agent/brigadev.json`
+	// is brigadev.json there), and macOS folds Unicode case too (`/Uſers`, with a long s, is `/Users`). NFKC maps those compatibility
+	// letters to their plain form before lowercasing. Asking about a variant on a case-sensitive disk costs one question.
+	const lower = (path: string) => canonicalPath(path).normalize("NFKC").toLowerCase().normalize("NFKC");
 	const path = lower(absolute);
 	const home = lower(ctx.home);
 	const folders = [lower(ctx.agentDir), ...PROTECTED_HOME_FOLDERS.map((folder) => join(home, folder.toLowerCase()))];

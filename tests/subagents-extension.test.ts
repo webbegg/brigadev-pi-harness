@@ -909,7 +909,8 @@ line({ type: "agent_settled", aborted: false });
 					{ selectAnswers: ["Always"] },
 				);
 			} finally {
-				process.env.PI_CODING_AGENT_DIR = agentDir;
+				if (agentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+				else process.env.PI_CODING_AGENT_DIR = agentDir;
 				fs.rmSync(blocker, { force: true });
 			}
 		});

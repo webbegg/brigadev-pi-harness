@@ -155,7 +155,7 @@ export function extractWriteTargets(command: string, cwd: string): string[] {
 			const args = argv.slice(1);
 
 			if (name === "cd") {
-				const target = args.find((a) => !a.startsWith("-"));
+				const target = args.find((a) => !a.startsWith("-"))?.replace(HOME_VARIABLE, "~");
 				dir = target !== undefined && target !== "-" && !UNRESOLVABLE.test(target) && dir !== undefined ? resolve(dir, expandHome(target)) : undefined;
 			} else if (SHELLS.has(name) || name === "eval") {
 				const scriptIndex = name === "eval" ? -1 : args.findIndex((a) => /^-[a-z]*c[a-z]*$/.test(a));
