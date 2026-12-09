@@ -640,6 +640,10 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 	// A substitution's `)` with a word right after it: that word's first token belongs to the substitution's word.
 	let joinNext = false;
 	let joined = false;
+	// Where the last unquoted `$` was read: `$(` opens a substitution only right after one (`\\$(` does, `\$(` does not).
+	let plainDollarAt = -1;
+	// The paren depth of each open `case`: there, a `)` with no `(` of its own ends a pattern, not a substitution.
+	const caseDepths: number[] = [];
 	let quote: "'" | '"' | null = null;
 
 	const pushToken = () => {
@@ -649,6 +653,10 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 				inputOperandNext = false;
 			} else {
 				if (joinNext) joined = true;
+				if (redirections && !quotedWord && argv.every((word) => RESERVED_WORDS.has(word))) {
+					if (current === "case") caseDepths.push(parens.length);
+					else if (current === "esac") caseDepths.pop();
+				}
 				if (inputWord || inputOperandNext) inputs.push(argv.length);
 				inputOperandNext = inputWord && INPUT_OPERATOR_ONLY.test(current);
 				argv.push(current);
@@ -766,8 +774,11 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 		}
 		if (SEPARATORS.has(ch)) {
 			// `$(`: the `$` just went into the word unquoted (a quoted `"$(…)"` is read whole above).
-			const opensSubstitution = ch === "(" && inToken && command[i - 1] === "$" && command[i - 2] !== "\\";
-			const closesSubstitution = ch === ")" && (parens.pop() ?? false);
+			const opensSubstitution = ch === "(" && inToken && plainDollarAt === i - 1;
+			// The word before it first: an `esac` right before `)` closes its case.
+			pushToken();
+			const casePattern = ch === ")" && caseDepths.length > 0 && caseDepths[caseDepths.length - 1] === parens.length;
+			const closesSubstitution = ch === ")" && !casePattern && (parens.pop() ?? false);
 			if (redirections && ch === "(") parens.push(opensSubstitution);
 			pushSegment(ch);
 			if (redirections && closesSubstitution) {
@@ -780,6 +791,7 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 			pushToken();
 			continue;
 		}
+		if (ch === "$") plainDollarAt = i;
 		current += ch;
 		inToken = true;
 	}

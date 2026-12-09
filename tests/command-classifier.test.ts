@@ -923,11 +923,28 @@ describe("tokenize with redirections: input redirections (guard follow-up)", () 
 		assert.deepEqual(cont("echo $((1+2)) f").at(-1), { argv: ["f"], before: ")", continues: true });
 		assert.deepEqual(cont("(cd a; ls) > f").at(-1), { argv: [], before: ")" }, "a subshell's ) ends a command");
 		assert.equal(tokenize("tee <(true) f").some((s) => "continues" in s), false, "only with redirections");
+		assert.deepEqual(cont("tee $(case a in a) :;; esac) f").at(-1), { argv: ["f"], before: ")", continues: true }, "a case pattern ) does not close the substitution");
+		assert.deepEqual(cont("tee \\\\$(x) f").at(-1), { argv: ["f"], before: ")", continues: true }, "an escaped backslash leaves $( unquoted");
+		assert.deepEqual(cont("tee \\$(x) f").at(-1), { argv: ["f"], before: ")" }, "an escaped $ does not open a substitution");
+		assert.deepEqual(cont("cmd 2>(cat) f"), [{ argv: ["cmd", "2"], before: "" }, { argv: ["cat"], before: "(" }, { argv: ["f"], before: ")", continues: true }], "2>(…) is the word 2 and a process substitution, as in bash");
+		assert.doesNotThrow(() => tokenize("tee <(a f", { redirections: true }));
+		assert.deepEqual(cont(") tee f"), [{ argv: ["tee", "f"], before: ")" }], "a stray ) continues nothing");
 		const joined = (command: string) => tokenize(command, { redirections: true }).at(-1);
 		assert.equal(joined("tee $(pwd)/x g")?.joined, true, "a word right after ) is the rest of the substitution's word");
 		assert.equal(joined("tee $(pwd) /x")?.joined, undefined);
 		assert.equal(joined("tee $(pwd)>f g")?.joined, undefined, "a redirect after ) is not part of the word");
 		assert.deepEqual(joined("tee $(x)2>f g"), { argv: ["g"], before: ")", redirects: [{ op: ">", target: "f" }], inputs: [], continues: true }, "an fd prefix is not the joined word");
+	});
+
+	it("the other callers decide as before on substitutions (review R3-002; compared with main on 18 commands)", async () => {
+		const { prCreateDirectory } = await import("../lib/pr-gate.ts");
+		const { checkDirectory } = await import("../lib/evidence.ts");
+		assert.equal(commitDirectory("git commit -F <(echo m)", "/w", "/h"), "/w");
+		assert.equal(commitDirectory('cd /r && git commit -m "$(cat msg)"', "/w", "/h"), "/r");
+		assert.equal(prCreateDirectory("cd /r && gh pr create --body-file <(echo b)", "/w"), "/r");
+		assert.equal(checkDirectory("cd sub && npm test $(echo x)", "/w", "/h"), "/w/sub");
+		assert.deepEqual(classifyCommand("tee >(git push) f").map((m) => m.kind), [COMMAND_KIND.DELIVERY], "what a substitution runs is still classified");
+		assert.deepEqual(classifyCommand("cat <(git push origin main)").map((m) => m.kind), [COMMAND_KIND.DELIVERY]);
 	});
 
 	it("without redirections a < is an ordinary character and no inputs are listed", () => {

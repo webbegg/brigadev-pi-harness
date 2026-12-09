@@ -107,6 +107,25 @@ describe("bash write targets: commands", () => {
 		assert.deepEqual(targets("(cd /tmp; ls) && tee zz"), ["/proj/zz"], "a subshell is not a substitution");
 	});
 
+	it("a substitution before the command name: the words after it are still read as a command (verify B1)", () => {
+		for (const command of ["$(true) tee /etc/zz", "nice $(true) tee /etc/zz", "sudo $(true) tee /etc/zz", "echo x | $(true) tee /etc/zz", "echo x | command $(true) tee -a /etc/zz", "if true; then $(true) tee /etc/zz; fi"]) {
+			assert.ok(targets(command).includes("/etc/zz"), command);
+		}
+	});
+
+	it("an escaped backslash before $( leaves the $( unquoted (verify B2)", () => {
+		assert.deepEqual(targets("echo x | tee \\\\$(true) /etc/zz"), ["/etc/zz"]);
+		assert.deepEqual(targets("echo x | tee a\\\\$(true) /etc/zz"), ["/etc/zz"]);
+	});
+
+	it("a case pattern ) inside a substitution does not close it (verify B3)", () => {
+		assert.deepEqual(targets("echo x | tee $(case a in a) :;; esac) /etc/zz"), ["/etc/zz"]);
+		assert.deepEqual(targets("echo x | tee <(case a in a) :;; esac) /etc/zz"), ["/etc/zz"]);
+		assert.deepEqual(targets("echo x | tee $(case a in (a) :;; esac) /etc/zz"), ["/etc/zz"]);
+		assert.deepEqual(targets("echo x | tee $(case a in a) case b in b) :;; esac;; esac) /etc/zz"), ["/etc/zz"], "nested case");
+		assert.deepEqual(targets("case a in a) tee /etc/zz;; esac"), ["/etc/zz"], "a case outside a substitution is read as before");
+	});
+
 	it("<& duplicates a descriptor: the word after it is still a target (verify advisory)", () => {
 		assert.deepEqual(targets("echo x | tee <&0 /etc/zz"), ["/etc/zz"]);
 		assert.deepEqual(targets("echo x | tee 0<&- /etc/zz"), ["/etc/zz"]);
