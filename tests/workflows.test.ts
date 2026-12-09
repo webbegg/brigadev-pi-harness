@@ -225,6 +225,8 @@ describe("package workflows composed", () => {
 			assert.ok(text.includes('except "Plan first", where the grill runs the reproduction and the reproduce test is the plan\'s first task'), name);
 		}
 		assert.ok(ticket.includes("failing test that reproduces it comes first, whatever the size"));
+		// Review R2-004: the Reproduced block is the grill's logged reproduction, so "before any source edit" still holds.
+		for (const [name, text] of [["ticket", ticket], ["issue", issue]] as const) assert.ok(text.includes("the grill's logged reproduction is the `Reproduced:` block"), name);
 	});
 
 	it("Work on a ticket, Bug + Quick change: a failing test that reproduces it comes first, whatever the size", () => {

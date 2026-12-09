@@ -27,14 +27,25 @@ describe("assets/grill.md (terminal-grill S2)", () => {
 		has(section("Then"), ['"Ready and approval"', "`/brigadev:ready <doc>`", "plan review loop"], "Then");
 	});
 
-	it("each phase ends with its Log line", () => {
-		has(grill, ["`Grill done (<n> questions)`", "`Specs accepted (qN)`", "`Tasks accepted (qN)`"], "end lines");
+	it("each phase ends with its Log line, written by that phase (review R3-001)", () => {
+		has(section("1. Grill"), ["log `Grill done (<n> questions)`"], "Grill");
+		has(section("2. Spec"), ["log `Specs accepted (qN)`"], "Spec");
+		has(section("3. Tickets"), ["log `Tasks accepted (qN)`", "its reproduce task first, `done: ! <cmd>`"], "Tickets");
+	});
+
+	it("the accept-or-change asks are questions like any other, and a change follows odd-tracking's update rule (review R2-001, R2-002)", () => {
+		has(section("2. Spec"), ["its own `qN`, logged like a Grill answer", "Free text is a change", "a dismissal or no UI as in Grill step 5", "`odd-tracking.md`'s update rule", "rewrite only the affected `S#`", "reopen only its linked tasks"], "Spec");
+	});
+
+	it("the recommendation is ask_user_choice's 1-based `recommended`, and the hand-over keeps the \"go\" path (review R2-003)", () => {
+		has(section("1. Grill"), ["its 1-based number as `recommended`"], "Grill");
+		has(section("Then"), ['"go" builds it here'], "Then");
 	});
 
 	it("starts a feature document per odd-tracking with the topic as L1, and resumes one at its first unfinished phase", () => {
 		const start = section("Start or resume");
-		has(start, ["`odd-tracking.md`", "before the first question", "verbatim as L1"], "start");
-		has(start, ["name or path of an existing feature document", "keep its L1", "first phase whose end line is missing", "after the highest `qN`", "targeted edits", "keeping task status"], "resume");
+		has(start, ["`odd-tracking.md`", "before the first question", "verbatim as L1", "unless a workflow already did", "then explore"], "start");
+		has(start, ["name or path of an existing feature document", "keep its L1", "first phase whose end line is missing", 'all three present: go to "Then"', "after the highest `qN`", "targeted edits", "keeping task status"], "resume");
 	});
 
 	it("Grill: explores and probes first, never asks what the code or docs answer", () => {

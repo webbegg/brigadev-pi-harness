@@ -30,7 +30,7 @@ Identify the type: bug, feature, docs, or refactor, with a confidence (high, med
 
 Then follow that type's lane:
 
-- Bug: reproduce first, following `diagnosis.md` in the assets root named in the orchestrator prompt; its `Reproduced:` block comes before any source edit (except "Plan first", where the grill runs the reproduction and the reproduce test is the plan's first task, written after approval). Branch `fix/<n>-<short-slug>`.
+- Bug: reproduce first, following `diagnosis.md` in the assets root named in the orchestrator prompt; its `Reproduced:` block comes before any source edit (except "Plan first", where the grill runs the reproduction and the reproduce test is the plan's first task, written after approval; the grill's logged reproduction is the `Reproduced:` block). Branch `fix/<n>-<short-slug>`.
 - Feature: the `Analysis:` block (a probe that fails on the current code, numbered specs, docs scope, backward compatibility) before the first source write, except a "Quick change"; with "Plan first", the grill's feature document stands in for the `Analysis:` block. Branch `feat/<n>-<short-slug>`.
 - Docs: change docs only, no test-first and no `brigadev-verify`; its PR is usually `Review depth: glance (T0)`. Branch `docs/<n>-<short-slug>`.
 - Refactor: behavior stays the same, small steps with the tests passing after each; a public API change ends with `Risk: contract (public API change)`. Branch `refactor/<n>-<short-slug>`.
