@@ -18,10 +18,9 @@ import { DEFAULT_CAP, LedgerDoc, setCap, validCap } from "./cost.ts";
 import { LoopStartedDifferently } from "./errors.ts";
 import { ReapingExecutionEnv, verifyReaping } from "./reaping-env.ts";
 import { guardExtension } from "./guard.ts";
-import { PR_TASK, prPhaseLabel, type PrDeps, type PrState } from "./pr.ts";
-import { RunsCache } from "./runs-cache.ts";
+import { prPhaseLabel, type PrDeps, type PrState } from "./pr.ts";
 import { decisionKey, deliver } from "./signals.ts";
-import { createTasks, defaultDeps, LOOP_TASK, TICKET_TASK, type LoopInput, type PauseKind, type LoopResult, type LoopState, type OpenDecision, type TicketDeps, type TicketInput, type TicketResult, type TicketState } from "./tasks.ts";
+import { createTasks, defaultDeps, LOOP_TASK, type LoopInput, type PauseKind, type LoopResult, type LoopState, type OpenDecision, type TicketDeps } from "./tasks.ts";
 import { doneTimeoutMs } from "./shell.ts";
 import { createReviewTool, type Reviewer } from "./review.ts";
 import { createVerdictTool, type Verifier } from "./verify.ts";
@@ -93,33 +92,6 @@ export interface PrStatus {
 	warning?: string;
 }
 
-/**
- * One ticket's latest worker run, as the board shows it (`ticketRuns`): live or how it ended, its attempts, and the worker's most recent tool calls read from its
- * conversation in the store. A ticket that ran again (after a decision, or a `resume`) shows its latest run. `FIX-n` tickets of the PR loop are included.
- */
-export interface TicketRun {
-	ticketId: string;
-	taskId: TaskId;
-	/** The task has not ended: the worker runs, or the ticket waits for its done check. */
-	live: boolean;
-	/** How the run ended; absent while live. */
-	end?: "commit" | "decision" | "integrity" | "cost" | "failed" | "aborted";
-	/** The attempt in progress while live; the attempts used when it ended. */
-	attempts: number;
-	maxAttempts: number;
-	commit?: string;
-	/** The failure message of a failed run. */
-	failure?: string;
-	/** The end of the failing done check's output. */
-	outputTail?: string;
-	startedAt?: number;
-	endedAt?: number;
-	/** What the ticket's worker conversations cost, in dollars (`pi.usage`, every attempt). */
-	cost?: number;
-	/** The worker's last tool calls, oldest first, with their raw arguments (the caller summarizes and redacts them). */
-	steps: Array<{ tool: string; args: unknown }>;
-}
-
 /** Where a loop is, read from its task record. `paused` and `decisions` come from the checkpoint; a finished loop has neither. */
 export interface LoopStatus {
 	taskId: TaskId<LoopResult>;
@@ -168,8 +140,6 @@ export interface Runner {
 	 */
 	settle(taskId: TaskId<LoopResult>): Promise<LoopOutcome | Waiting>;
 	status(taskId: TaskId<LoopResult>): Promise<LoopStatus>;
-	/** Every ticket the loop (and its PR loop) ran, newest run per ticket, from storage reads only: it works on any open Runner and commits nothing. */
-	ticketRuns(taskId: TaskId<LoopResult>): Promise<TicketRun[]>;
 	/**
 	 * Deliver a signal to the loop (or to its PR loop child: `status().pr.taskId`) in one commit, without scheduling anything. With `cap`, the loop's cost cap is set to `dollars`
 	 * in the same commit when (and only when) the signal is delivered.
@@ -181,12 +151,6 @@ export interface Runner {
 export { LoopStartedDifferently };
 
 const SETTLE_POLL_MS = 20;
-/** How many of a worker conversation's newest entries are read for its recent tool calls, and how many calls are kept. */
-const STEP_WINDOW_ENTRIES = 60;
-const STEPS_KEPT = 8;
-/** `ticketRuns` scans the store's ticket and PR tasks newest first: a first page of a few rows (a steady-state refresh reads that and stops at the mark), doubling up to a page. */
-const FIRST_SCAN_PAGE = 2;
-const MAX_SCAN_PAGE = 100;
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
 /** H4's hook into pi-durable is checked once per process (a trivial command through the real environment), at start-up, so an upgrade that breaks it fails here. */
@@ -271,82 +235,6 @@ export async function openRunner(options: RunnerOptions): Promise<Runner> {
 			...(state.phase === "merge" ? { mergeKey: state.key } : {}),
 			...(state.warn ? { warning: state.warn } : {}),
 		};
-	};
-
-	/** The tool calls of a ticket task's latest worker conversation, from the store: the newest entries only, oldest first. `ticketRuns` reads a finished task's once. */
-	const stepsOf = async (taskId: TaskId): Promise<TicketRun["steps"]> => {
-		const steps: TicketRun["steps"] = [];
-		try {
-			const [conversation] = (await options.storage.scanConversations({ ownerTaskId: taskId, order: "descending" }, 1, undefined, context)).items;
-			if (conversation) {
-				const page = await options.storage.scanEntries({ conversationId: conversation.id, order: "descending" }, STEP_WINDOW_ENTRIES, undefined, context);
-				for (const entry of [...page.items].reverse()) {
-					const message = entry.model?.[0];
-					if (message?.role !== "assistant" || !Array.isArray(message.content)) continue;
-					for (const part of message.content as Array<{ type?: string; name?: string; arguments?: unknown }>) {
-						if (part.type === "toolCall" && typeof part.name === "string") steps.push({ tool: part.name, args: part.arguments });
-					}
-				}
-			}
-		} catch {
-			// Steps are a nicety of the board: a store that cannot answer shows a card without them.
-		}
-		return steps.slice(-STEPS_KEPT);
-	};
-
-	type TaskRow = Awaited<ReturnType<Storage["scanTasks"]>>["items"][number];
-	const isFinished = (record: TaskRow): boolean => record.state.status === "terminal" || record.state.status === "completing";
-	/** R4-001: what `ticketRuns` remembers per loop (see src/runs-cache.ts). */
-	const runsCache = new RunsCache();
-
-	/** The `kind` tasks with an id above `mark`, oldest first. Scanned newest first, in pages that grow from a few rows, and stopped at the first row at or below the mark: the store's older history is not read. */
-	const newerThan = async (kind: string, mark: number): Promise<TaskRow[]> => {
-		const rows: TaskRow[] = [];
-		let limit = FIRST_SCAN_PAGE;
-		let cursor: Awaited<ReturnType<Storage["scanTasks"]>>["next"];
-		for (;;) {
-			const page = await options.storage.scanTasks({ kind, order: "descending" }, limit, cursor, context);
-			for (const record of page.items) {
-				if (Number(record.id) <= mark) return rows.reverse();
-				rows.push(record);
-			}
-			if (!page.next) return rows.reverse();
-			cursor = page.next;
-			limit = Math.min(limit * 2, MAX_SCAN_PAGE);
-		}
-	};
-
-	/** What a ticket task's worker conversations cost (every attempt's, from their `pi.usage`); 0 when a read fails (a card shows what it can). */
-	const costOf = async (taskId: TaskId): Promise<number> => {
-		try {
-			let total = 0;
-			for (const conversation of (await options.storage.scanConversations({ ownerTaskId: taskId }, 100, undefined, context)).items) total += await meter.conversation(harness, conversation.id, context);
-			return total;
-		} catch {
-			return 0;
-		}
-	};
-
-	/** One ticket task as a run: live (its steps are read now) or finished (the caller keeps it). */
-	const runOf = async (record: TaskRow): Promise<TicketRun> => {
-		const input = record.input as TicketInput;
-		const base = { ticketId: input.ticketId, taskId: record.id as TaskId, maxAttempts: input.maxAttempts, cost: await costOf(record.id as TaskId), ...(record.startedAt === undefined ? {} : { startedAt: record.startedAt }), ...(record.endedAt === undefined ? {} : { endedAt: record.endedAt }) };
-		if (record.state.status !== "terminal" && record.state.status !== "completing") {
-			const attempt = (record.state.checkpoint as TicketState | undefined)?.attempt ?? 1;
-			return { ...base, live: true, attempts: attempt, steps: await stepsOf(record.id as TaskId) };
-		}
-		const outcome = record.state.outcome as { status: string; result?: TicketResult; error?: { message: string; detail?: unknown } };
-		const steps = await stepsOf(record.id as TaskId);
-		if (outcome.status === "completed" && outcome.result) {
-			const result = outcome.result;
-			if ("commit" in result) return { ...base, live: false, end: "commit", attempts: result.attempts, commit: result.commit, steps };
-			return { ...base, live: false, end: "decision" in result ? "decision" : "capped" in result ? "cost" : "integrity", attempts: result.attempts, steps };
-		}
-		if (outcome.status === "failed") {
-			const detail = outcome.error?.detail as { attempts?: number; outputTail?: string } | undefined;
-			return { ...base, live: false, end: "failed", attempts: detail?.attempts ?? input.maxAttempts, failure: outcome.error?.message, ...(detail?.outputTail ? { outputTail: detail.outputTail } : {}), steps };
-		}
-		return { ...base, live: false, end: "aborted", attempts: 0, steps };
 	};
 
 	const runner: Runner = {
@@ -449,41 +337,6 @@ export async function openRunner(options: RunnerOptions): Promise<Runner> {
 			if (checkpoint.phase === "resume") return { ...base, ...carried, state: "paused", reason: checkpoint.reason, kind: checkpoint.kind, resumeKey: checkpoint.key };
 			const pr = checkpoint.phase === "pr-record" ? await prStatusOf(checkpoint.childId as TaskId) : undefined;
 			return { ...base, ...carried, ...(pr ? { pr } : {}), state: record.state.status === "sleeping" ? "sleeping" : "running" };
-		},
-		async ticketRuns(taskId) {
-			const loop = runsCache.of(taskId);
-			// Tickets first, then PR loops: a PR loop is created before its fix tickets, so a ticket seen here has its PR loop among the ones read next.
-			const tickets = await newerThan(TICKET_TASK, loop.mark);
-			const prLoops = await newerThan(PR_TASK, loop.mark);
-			// A ticket is the loop's child; a PR loop's fix ticket is the PR loop's.
-			let blocker: number | undefined;
-			const block = (id: number) => void (blocker = blocker === undefined ? id : Math.min(blocker, id));
-			for (const record of prLoops) {
-				if (record.owner !== taskId) continue;
-				loop.owners.add(Number(record.id));
-				if (!isFinished(record)) block(Number(record.id));
-			}
-			const latest = new Map<string, TicketRun>();
-			for (const run of [...loop.final.values()].sort((a, b) => Number(a.taskId) - Number(b.taskId))) latest.set(run.ticketId, run);
-			for (const record of tickets) {
-				if (record.owner === undefined || !loop.owners.has(Number(record.owner))) continue; // another loop's
-				const id = Number(record.id);
-				let run = loop.final.get(id);
-				if (!run) {
-					run = await runOf(record);
-					if (isFinished(record)) loop.final.set(id, run);
-				}
-				if (!isFinished(record)) block(id);
-				const known = latest.get(run.ticketId);
-				if (!known || Number(known.taskId) < id) latest.set(run.ticketId, run);
-			}
-			// Everything at or below the newest task seen is final, up to the oldest live task of this loop (anything of another loop's is final for this one: its owner never changes).
-			const newest = Math.max(loop.mark, ...tickets.map((record) => Number(record.id)), ...prLoops.map((record) => Number(record.id)));
-			loop.mark = blocker === undefined ? newest : Math.max(loop.mark, blocker - 1);
-			// A run that a later run of the same ticket replaced, and that is below the mark, is never needed again.
-			for (const [id, run] of loop.final) if (id <= loop.mark && Number(latest.get(run.ticketId)?.taskId) !== id) loop.final.delete(id);
-			runsCache.settle(loop);
-			return [...latest.values()];
 		},
 		deliver: (taskId, token, key, value, deliverOptions) =>
 			deliver(harness, taskId, token, key, value, context, deliverOptions?.cap ? (tx) => setCap(tx, String(deliverOptions.cap!.loop), deliverOptions.cap!.dollars) : undefined),

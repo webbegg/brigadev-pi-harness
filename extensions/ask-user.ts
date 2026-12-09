@@ -63,14 +63,13 @@ export default function (pi: ExtensionAPI) {
 			const recommended = params.recommended && params.recommended >= 1 && params.recommended <= params.options.length ? params.recommended - 1 : -1;
 			const allOptions: DisplayOption[] = [...params.options, ...(params.allowOther === false ? [] : [{ label: "Something else…", isOther: true }])];
 
-			// The TUI component and a web answer race (first wins); a web answer closes the component through its captured `done`.
-			const spec = { source: "ask", question: params.question, options: params.options, recommended: recommended >= 0 ? recommended + 1 : undefined, allowOther: params.allowOther };
+			// The run's abort closes the component through its captured `done`.
 			const askInDialogs = (onClose: (close: () => void) => void) => {
 				const controller = new AbortController();
 				onClose(() => controller.abort());
 				return askWithDialogs(ctx.ui, params.question, params.options, recommended, params.allowOther, controller.signal);
 			};
-			const result = await askChoice(pi.events, spec, dialogs ? askInDialogs : (onClose) => ctx.ui.custom<{ answer: string; wasCustom: boolean } | null>((tui, theme, _kb, done) => {
+			const result = await askChoice(dialogs ? askInDialogs : (onClose) => ctx.ui.custom<{ answer: string; wasCustom: boolean } | null>((tui, theme, _kb, done) => {
 				onClose(() => done(null));
 				let index = recommended >= 0 ? recommended : 0;
 				let editing = false;

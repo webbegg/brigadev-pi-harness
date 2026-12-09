@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BUS, CHANNELS, createBus, onAction, parseAction, publish } from "../lib/bus.ts";
+import * as bus from "../lib/bus.ts";
+import { BUS, CHANNELS, createBus, publish } from "../lib/bus.ts";
 import workflowState from "../extensions/workflow-state.ts";
 import { createFakeCtx, createFakePi } from "./helpers/fake-pi.ts";
 
@@ -14,39 +15,19 @@ test("bus: channel specs follow the dashboard's naming rules", () => {
 	}
 });
 
-test("bus: parseAction accepts well-formed actions only", () => {
-	assert.deepEqual(parseAction({ action: "answer", id: "p1", value: true }), { action: "answer", id: "p1", value: true });
-	assert.deepEqual(parseAction({ action: "answer", id: "p1", value: "Option A" }), { action: "answer", id: "p1", value: "Option A" });
-	assert.deepEqual(parseAction({ action: "prompt", text: "go", deliverAs: "steer" }), { action: "prompt", text: "go", deliverAs: "steer" });
-	assert.deepEqual(parseAction({ action: "abort", extra: 1 }), { action: "abort" });
-	assert.deepEqual(parseAction({ action: "cancel-agent", id: "l1:0" }), { action: "cancel-agent", id: "l1:0" });
-	// No page approves a plan (grill-planning S1): approve-plan is an unknown action.
-	for (const bad of [
-		{ action: "approve-plan", doc: "plan.md", fingerprint: "sha256:0123456789abcdef" },
-		{ action: "approve-plan", doc: "../plan.md", fingerprint: "sha256:0123456789abcdef" },
-		{ action: "approve-plan", doc: "/abs/plan.md", fingerprint: "sha256:0123456789abcdef" },
-		{ action: "approve-plan", doc: "plan.md", fingerprint: "sha256:0123" },
-		{ action: "approve-plan", doc: "plan.md" },
-	]) assert.equal(parseAction(bad), undefined, JSON.stringify(bad));
-	for (const bad of [null, "x", {}, { action: "answer", id: "p1" }, { action: "answer", id: "", value: true }, { action: "answer", id: "p", value: 3 }, { action: "prompt", text: "   " }, { action: "prompt", text: "x", deliverAs: "now" }, { action: "cancel-agent" }, { action: "rm -rf" }]) {
-		assert.equal(parseAction(bad), undefined, JSON.stringify(bad));
-	}
+test("bus: outbound only, with no prompt or action channel and no action parser", () => {
+	assert.deepEqual(Object.values(BUS).sort(), ["brigadev:agent", "brigadev:check", "brigadev:guard", "brigadev:mode", "brigadev:phase", "brigadev:todo"]);
+	assert.deepEqual(Object.keys(CHANNELS).sort(), Object.values(BUS).sort());
+	assert.equal("parseAction" in bus, false);
+	assert.equal("onAction" in bus, false);
 });
 
-test("bus: publish survives a throwing listener; onAction filters kinds and invalid input", () => {
-	const bus = createBus();
-	bus.on(BUS.phase, () => {
+test("bus: publish survives a throwing listener", () => {
+	const events = createBus();
+	events.on(BUS.phase, () => {
 		throw new Error("boom");
 	});
-	assert.doesNotThrow(() => publish(bus, BUS.phase, {}));
-	const seen: unknown[] = [];
-	const off = onAction(bus, "answer", (a) => seen.push(a));
-	bus.emit(BUS.action, { action: "abort" });
-	bus.emit(BUS.action, { action: "answer", id: "x" });
-	bus.emit(BUS.action, { action: "answer", id: "x", value: false });
-	off();
-	bus.emit(BUS.action, { action: "answer", id: "y", value: true });
-	assert.deepEqual(seen, [{ action: "answer", id: "x", value: false }]);
+	assert.doesNotThrow(() => publish(events, BUS.phase, {}));
 });
 
 test("workflow-state publishes the inferred phase over a run", async () => {

@@ -24,7 +24,7 @@ import { listWidth, renderTwoPane } from "../lib/two-pane.ts";
 import { emptyTally, formatCost, formatTokens } from "../lib/cost.ts";
 import { installParentExitGuard, KILL_GRACE_MS, liveChildren, runChild } from "../lib/child-run.ts";
 import { isUnfinished, output, runStatus, toRunState, type RunResult } from "../lib/run-status.ts";
-import { BUS, onAction, publish, tail, type AgentState, type AgentStep } from "../lib/bus.ts";
+import { BUS, publish, tail, type AgentState, type AgentStep } from "../lib/bus.ts";
 import { pruneRunFolders, pruneWarning } from "../lib/run-artifacts.ts";
 import { repoDocsDir } from "../lib/repo-docs.ts";
 import { createSemaphore } from "../lib/semaphore.ts";
@@ -153,7 +153,7 @@ function recentSteps(r: RunResult): AgentStep[] {
 }
 
 /** One task as the bus shows it (`brigadev:agent`): a full snapshot, from the same run data as the card. */
-function agentState(launchId: number, index: number, r: RunResult, cancellable: boolean, over: Partial<AgentState> = {}): AgentState {
+function agentState(launchId: number, index: number, r: RunResult, over: Partial<AgentState> = {}): AgentState {
 	const status = runStatus(r);
 	const live = isUnfinished(status);
 	const steps = recentSteps(r);
@@ -174,7 +174,6 @@ function agentState(launchId: number, index: number, r: RunResult, cancellable: 
 		runId: r.runId,
 		startedAt: r.startedAt,
 		endedAt: r.endedAt,
-		cancellable: cancellable && live,
 		...over,
 	};
 }
@@ -248,15 +247,6 @@ export default function (pi: ExtensionAPI) {
 	// One concurrency cap for every launch in this process.
 	const slots = createSemaphore(MAX_CONCURRENCY);
 
-	// Tasks a UI may cancel, by row id (`<launchId>:<index>`): present from admission until the launch ends. A cancel of an
-	// unknown or settled id is ignored. The subscription follows the session so a /reload never leaves a stale listener.
-	const cancelTasks = new Map<string, () => boolean>();
-	let stopListening: (() => void) | undefined;
-	const listen = () => {
-		stopListening ??= onAction(pi.events, "cancel-agent", ({ id }) => void cancelTasks.get(id)?.());
-	};
-	listen();
-
 	// Agents card: live rows above the editor while subagents run.
 	let runs: AgentRun[] = [];
 	let cardCollapsed = false;
@@ -325,7 +315,6 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	pi.on("session_start", async (_event, ctx) => {
-		listen();
 		runs = [];
 		launches.clear();
 		settled = [];
@@ -343,8 +332,6 @@ export default function (pi: ExtensionAPI) {
 	// SIGKILLed before this returns, so no child or grandchild outlives the parent. The wait is bounded: shutdown cannot hang.
 	pi.on("session_shutdown", async () => {
 		stopTimers();
-		stopListening?.();
-		stopListening = undefined;
 		await liveChildren.shutdown({ graceMs: KILL_GRACE_MS + SHUTDOWN_SLACK_MS, setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (handle) => clearTimeout(handle as NodeJS.Timeout) });
 	});
 
@@ -500,11 +487,10 @@ export default function (pi: ExtensionAPI) {
 			if (r.model) cardRun.model = r.model;
 		};
 		// Bus snapshots of this launch's tasks. Never throws: an observer must not change the launch.
-		let cancelTask: ((index: number) => boolean) | undefined;
 		const lastStatus = new Map<number, string>();
 		const announce = (index: number, over?: Partial<AgentState>) => {
 			try {
-				const state = agentState(id, index, results[index], cancelTasks.has(`${id}:${index}`), { reason: busText(resolved[index]?.request.reason ?? "", 500) || undefined, ...over });
+				const state = agentState(id, index, results[index], { reason: busText(resolved[index]?.request.reason ?? "", 500) || undefined, ...over });
 				lastStatus.set(index, state.status);
 				publish(pi.events, BUS.agent, state);
 			} catch {
@@ -517,7 +503,7 @@ export default function (pi: ExtensionAPI) {
 				cards.set(index, cardRun);
 				runs.push(cardRun);
 				// The placeholder is replaced right after this hook: the task is running now.
-				announce(index, { status: "running", startedAt: info.startedAt, model: info.model, thinking: info.thinking, cancellable: cancelTasks.has(`${id}:${index}`) });
+				announce(index, { status: "running", startedAt: info.startedAt, model: info.model, thinking: info.thinking });
 				showCard(ctx);
 				repaintViewer?.();
 			},
@@ -551,14 +537,13 @@ export default function (pi: ExtensionAPI) {
 
 		const launchEpoch = epoch;
 		launches.set(results, id);
-		results.forEach((_, i) => cancelTasks.set(`${id}:${i}`, () => cancelTask?.(i) ?? false));
 		results.forEach((_, i) => announce(i));
 		syncStatus(ctx);
 		repaintViewer?.();
 
 		try {
 			const launched = await runLaunch(
-					{ mode, tasks, results, signal, hooks, exposeCancel: (cancel) => void (cancelTask = cancel) },
+					{ mode, tasks, results, signal, hooks },
 					{
 						slots,
 						runAgent: (call) =>
@@ -583,9 +568,7 @@ export default function (pi: ExtensionAPI) {
 			if (notes.length > 0) result.content.push({ type: "text", text: notes.join("\n") });
 			return result;
 		} finally {
-			// Nothing of this launch can be cancelled any more; each task's last word reaches the bus (a task the launch abort ended included).
-			cancelTask = undefined;
-			results.forEach((_, i) => cancelTasks.delete(`${id}:${i}`));
+			// Each task's last word reaches the bus (a task the launch abort ended included).
 			results.forEach((result, i) => {
 				if (lastStatus.get(i) !== runStatus(result) || isUnfinished(runStatus(result))) announce(i);
 			});

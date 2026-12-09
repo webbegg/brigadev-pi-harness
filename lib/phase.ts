@@ -55,7 +55,7 @@ export function phaseForTool(toolName: string, args: unknown): Phase | undefined
 const describe = (toolName: string, args: unknown): string => {
 	const a = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
 	const what = [a.path, a.command, a.pattern, a.agent, a.question].find((v): v is string => typeof v === "string");
-	// The detail goes to the page and the bus: credentials in a command are masked first.
+	// The detail goes to the bus: credentials in a command are masked first.
 	return what ? `${toolName} ${redact(what).split("\n")[0].slice(0, 120)}` : toolName;
 };
 

@@ -25,7 +25,7 @@ export interface RunResult {
 	queued?: boolean;
 	/** Settled without finishing: aborted while queued, or (with a real exit code) stopped by the user while running. */
 	cancelled?: boolean;
-	/** Who cancelled it, when a person did (the web UI's cancel); the result text says so. */
+	/** Who cancelled it, when a person did (a per-task cancel through `runLaunch`'s `exposeCancel`); the result text says so. */
 	cancelledBy?: "user";
 	/** Epoch ms when the run was launched (first attempt); drives the row's elapsed time. */
 	startedAt?: number;

@@ -731,7 +731,7 @@ export interface Tasks {
 	loop: ReturnType<typeof createLoopTask>;
 	ticket: TicketTask;
 	pr: ReturnType<typeof createPrTask>;
-	/** Reads a loop's spend (src/cost.ts); the runner's `status` and board read through the same one. */
+	/** Reads a loop's spend (src/cost.ts); the runner's `status` reads through the same one. */
 	meter: CostMeter;
 }
 

@@ -187,6 +187,16 @@ describe("brigadev-runner start", () => {
 		assert.equal((await cli(["frobnicate"])).code, 2);
 	});
 
+	it("has no board: `--web`, `--port`, and `--web-in-multiplexer` are usage errors, and the usage names none of them", async () => {
+		const doc = writeDoc([VALID]);
+		for (const args of [["--web"], ["--web", "--port", "8080"], ["--port", "8080"], ["--web-in-multiplexer"]]) {
+			const result = await cli(["start", doc, ...args]);
+			assert.equal(result.code, 2, args.join(" "));
+			assert.match(result.stderr, /usage: brigadev-runner start <feature-doc>/);
+			assert.doesNotMatch(result.stderr, /--web|--port|board/);
+		}
+	});
+
 	it("runs as a script: `node runner/src/cli.ts start <doc>` exits 1 for an invalid doc", () => {
 		const path = join(dir, "feature.md");
 		writeFileSync(path, "# Feature\n");

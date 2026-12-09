@@ -256,11 +256,11 @@ export default function (pi: ExtensionAPI) {
 		const { toolCallId, toolName, input } = current.event;
 		const fields = (input && typeof input === "object" ? input : {}) as { command?: unknown; path?: unknown };
 		const subject = typeof fields.command === "string" ? fields.command : typeof fields.path === "string" ? fields.path : undefined;
-		// What goes to the bus (and so the page) is redacted; the TUI dialog keeps the real command.
+		// What goes to the bus is redacted; the TUI dialog keeps the real command.
 		publish(pi.events, BUS.guard, { id: randomUUID(), toolCallId, tool: toolName, ...(subject === undefined ? {} : { subject: redact(subject).slice(0, 500) }), action, ...(reason === undefined ? {} : { reason: redact(reason) }), at: Date.now() } satisfies GuardDecision);
 	};
 
-	/** Asks the user, in the TUI or from the web (first answer wins); without a UI (print mode, subagents) the answer is no. */
+	/** Asks the user; without a UI (print mode, subagents) the answer is no. */
 	/** `busReason`: what the guard bus records for the confirm (the classifier's terse reason); the dialog's plain title otherwise. */
 	/** Marks the call being judged as allowed by a session grant. */
 	const noteGrant = (reason: string) => {
@@ -281,9 +281,9 @@ export default function (pi: ExtensionAPI) {
 		}
 		const ui = ctx.ui as unknown as Partial<CardHost>;
 		const show = ctx.mode === "tui" && typeof ui.custom === "function" ? (signal: AbortSignal) => showPermissionCard(ui as CardHost, dialog.title, dialog.card, signal) : undefined;
-		const spec = { source: "guard", title: dialog.title, body: dialog.body, details: dialog.details, level: dialog.card.level, ...(dialog.sessionLabel ? { sessionLabel: dialog.sessionLabel } : {}) };
-		// The run's abort signal (Esc, the web Abort) closes the dialog and the web prompt, so a late answer cannot resume an aborted call.
-		const answer = await askPermission(pi.events, ctx, spec, ctx.signal, show);
+		const spec = { title: dialog.title, body: dialog.body, details: dialog.details, ...(dialog.sessionLabel ? { sessionLabel: dialog.sessionLabel } : {}) };
+		// The run's abort signal (Esc) closes the dialog, so a late answer cannot resume an aborted call.
+		const answer = await askPermission(ctx, spec, ctx.signal, show);
 		if (answer === "session" && dialog.card.sessionActions) {
 			for (const action of dialog.card.sessionActions) sessionGrants.add(action);
 			for (const url of pushUrls) pushGrants.add(url);
