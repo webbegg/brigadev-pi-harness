@@ -16,6 +16,8 @@ export interface FakePi {
 	tools: Map<string, FakeTool>;
 	handlers: Map<string, Handler[]>;
 	messages: Array<{ message: any; options: any }>;
+	/** Every `pi.sendUserMessage` call, in order. */
+	userMessages: Array<{ content: unknown; options: any }>;
 	renderers: Map<string, unknown>;
 	commands: Map<string, any>;
 	shortcuts: Map<string, any>;
@@ -26,6 +28,7 @@ export interface FakePi {
 	registerTool(tool: FakeTool): void;
 	on(event: string, handler: Handler): void;
 	sendMessage(message: unknown, options?: unknown): void;
+	sendUserMessage(content: unknown, options?: unknown): void;
 	registerMessageRenderer(type: string, renderer: unknown): void;
 	registerCommand(name: string, command: unknown): void;
 	registerShortcut(key: string, shortcut: unknown): void;
@@ -50,6 +53,7 @@ export function createFakePi(): FakePi {
 		tools: new Map(),
 		handlers: new Map(),
 		messages: [],
+		userMessages: [],
 		renderers: new Map(),
 		commands: new Map(),
 		shortcuts: new Map(),
@@ -57,6 +61,7 @@ export function createFakePi(): FakePi {
 		registerTool: (tool) => void pi.tools.set(tool.name, tool),
 		on: (event, handler) => void pi.handlers.set(event, [...(pi.handlers.get(event) ?? []), handler]),
 		sendMessage: (message, options) => void pi.messages.push({ message, options }),
+		sendUserMessage: (content, options) => void pi.userMessages.push({ content, options }),
 		registerMessageRenderer: (type, renderer) => void pi.renderers.set(type, renderer),
 		registerCommand: (name, command) => void pi.commands.set(name, command),
 		registerShortcut: (key, shortcut) => void pi.shortcuts.set(key, shortcut),
