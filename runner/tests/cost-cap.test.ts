@@ -99,6 +99,8 @@ describe("the cap is checked at every boundary before new spend (a)", () => {
 		assert.deepEqual(statuses(), { T1: "in_progress" });
 		assert.match(readDoc(ws), /T1.*needs you: cost cap reached: \$1\.00 of \$1\.00 spent/);
 		assert.equal((await r.status(id)).cost?.spent, 1, "the failed attempt's two responses");
+		assert.equal((await r.status(id)).kind, "cost", "a cost stop, not an integrity pause");
+		assert.doesNotMatch(readDoc(ws), /changed/, "no integrity finding");
 	});
 
 	it("before verify: the PR loop stops needs-you with the spend and the cap, before anything is pushed, and no verify conversation exists", async () => {

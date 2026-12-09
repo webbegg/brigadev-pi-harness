@@ -72,7 +72,7 @@ export function grantable(matches: readonly CommandMatch[]): boolean {
 
 export interface PermissionDialog {
 	title: string;
-	/** The short version as text: the summary, why, risk, the command, the question. Pi's confirm (T3 Code, RPC) and the web prompt show it. */
+	/** The short version as text: the summary, why, risk, the command, the question. Pi's confirm and select (T3 Code, RPC) show it. */
 	body: string;
 	/** The full sections, behind "Show details". */
 	details: string;
