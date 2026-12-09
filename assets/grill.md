@@ -2,12 +2,12 @@
 
 Parent session only. Plan a feature by interviewing the user: settle its decisions one question at a time, then have them accept the specs and the tasks. The feature document (`odd-tracking.md`) is the grill's only state: everything asked and answered is written there as it happens.
 
-Each phase ends with its Log line (`- Lk (<date>): <text>`), whose text is `Grill done (<n> questions)`, `Specs accepted (qN)`, or `Tasks accepted (qN)`.
+Each phase ends with its Log line (`- Lk (<date>): <text>`), whose text is `Grill done (<n> questions)`, `Specs accepted (qN)`, or `Tasks accepted (qN)`; the quick grill's are `Quick grill done (<n> questions)`, `Specs written`, and `Tasks written`. `/brigadev:grill` runs the full grill (phases 1–3); "Plan first" runs the quick grill (below).
 
 ## Start or resume
 
 - New: create the feature document per `odd-tracking.md`, unless a workflow already did, with the topic or the workflow request verbatim as L1, then explore (phase 1, step 1); the document exists before the first question and holds the probe's log.
-- Resume: when the topic is the name or path of an existing feature document in the repo docs `tasks/`, or the user asks to resume one, continue that document and keep its L1. Continue at the first phase whose end line is missing from its Log (all three present: go to "Then"). Number new questions after the highest `qN` in its Log. An existing `## Specs` or `## Tasks` changes only by targeted edits per `odd-tracking.md`'s update rule, keeping task status.
+- Resume: when the topic is the name or path of an existing feature document in the repo docs `tasks/`, or the user asks to resume one, continue that document and keep its L1. Continue at the first phase whose end line is missing from its Log, reading either set of end lines (all three present: go to "Then"). Number new questions after the highest `qN` in its Log. An existing `## Specs` or `## Tasks` changes only by targeted edits per `odd-tracking.md`'s update rule, keeping task status.
 
 ## 1. Grill
 
@@ -31,6 +31,13 @@ Write `## Specs`: numbered `S#`, the user's words verbatim where they gave them,
 
 The same for `## Tasks` per `odd-tracking.md`: thin end-to-end slices, each tested at the highest seam that proves it, with `deps:` and a backticked `done:` command (a bug: its reproduce task first, `done: ! <cmd>`). Ask with two options, "Accept the tasks" (recommended) and "Change a task", handled as in Spec; on acceptance, log `Tasks accepted (qN)`.
 
+## Quick grill
+
+For "Plan first": phases 1–3 as above, with every rule kept (Grill step 1's explore and its logged probe, for a bug its reproduction; writing each answer before the next question; `(open)` decisions, dismissals, and no UI; the Spec and Tickets content, a bug's reproduce task first) but two changes:
+
+- Settle every fork the code, docs, and request answer yourself, writing each as `- Dn: <decision> (settled: <reason>)`, and ask with `ask_user_choice`, as in Grill, only the forks you cannot settle: real product or design choices; zero questions is fine. Log `Quick grill done (<n> questions)`.
+- Write `## Specs` and `## Tasks` without the accept asks, logging `Specs written` and `Tasks written`; then "Then".
+
 ## Then
 
-Continue with `odd-tracking.md` "Ready and approval": the plan review loop, then stop and tell the user the plan is ready for `/brigadev:ready <doc>` (approval for the unattended runner), or "go" builds it here. Nothing is written in the project before approval.
+Continue with `odd-tracking.md` "Ready and approval": the plan review loop, then stop and tell the user the plan is ready for `/brigadev:ready <doc>` (approval for the unattended runner), or "go" builds it here; when the review note says the plan was approved automatically (the user turned auto-approve on), build it now instead. Nothing is written in the project before approval.

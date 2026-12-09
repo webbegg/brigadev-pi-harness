@@ -47,6 +47,7 @@ describe("/brigadev:grill (terminal-grill S1)", () => {
 		assert.ok(text.includes(topic), text);
 		assert.match(text, /L1 of a new feature document unless/);
 		assert.match(text, /resume rule/);
+		assert.match(text, /its full grill/, "the command runs the full grill, not Plan first's quick one (plan-auto-approve S5)");
 		assert.deepEqual(ctx.notifications, []);
 	});
 

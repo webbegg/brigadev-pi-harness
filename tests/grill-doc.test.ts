@@ -77,6 +77,27 @@ describe("assets/grill.md (terminal-grill S2)", () => {
 	});
 });
 
+describe("the quick grill for Plan first (plan-auto-approve S5)", () => {
+	it("sits after Tickets and before Then", () => {
+		const at = ["## 3. Tickets", "## Quick grill", "## Then"].map((h) => grill.indexOf(h));
+		assert.ok(at.every((i) => i !== -1), `headings: ${at.join(", ")}`);
+		assert.deepEqual([...at].sort((a, b) => a - b), at, "in order");
+	});
+
+	it("keeps every rule of the phases but the accept asks: the probe, the reproduction, the reproduce task first", () => {
+		has(section("Quick grill"), ["\"Plan first\"", "Grill step 1", "its reproduction", "reproduce task first", "`(open)` decisions", "dismissals", "no UI"], "Quick grill");
+	});
+
+	it("settles what it can, asks only the rest (zero questions is fine), writes specs and tasks without the accept asks", () => {
+		has(section("Quick grill"), ["`- Dn: <decision> (settled: <reason>)`", "only the forks", "zero questions", "without the accept asks", "`Quick grill done (<n> questions)`", "`Specs written`", "`Tasks written`", '"Then"'], "Quick grill");
+	});
+
+	it("resume reads either set of end lines, and /brigadev:grill keeps the full grill", () => {
+		has(section("Start or resume"), ["either set of end lines"], "resume");
+		has(grill.slice(0, grill.indexOf("\n## ")), ["`Quick grill done (<n> questions)`", "`/brigadev:grill` runs the full grill"], "intro");
+	});
+});
+
 describe("the grill costs no prompt text (terminal-grill S6)", () => {
 	it("orchestrator.md does not mention the grill, and no skill does: the command and the workflows name grill.md", () => {
 		assert.doesNotMatch(readFileSync(join(ASSETS_ROOT, "orchestrator.md"), "utf8"), /grill/i);

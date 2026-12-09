@@ -14,7 +14,7 @@ const USAGE = "Usage: /brigadev:grill <topic>";
 /** The request the command sends: where the grill is defined, and the topic as data. */
 export function grillRequest(topic: string): string {
 	return [
-		`Grill this topic: read ${GRILL_DOC} and follow it (questions one at a time, then the specs, then the tasks, then the plan review).`,
+		`Grill this topic: read ${GRILL_DOC} and follow its full grill (questions one at a time, then the specs, then the tasks, then the plan review).`,
 		"The topic below, verbatim, is L1 of a new feature document unless grill.md's resume rule applies (it names an existing feature document, which keeps its L1).",
 		"",
 		"Topic:",
