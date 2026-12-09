@@ -4,7 +4,9 @@
 
 ### Removed
 
-- The plan UI: the `/brigadev:web` **Plans** panel and plan view (per-line Comment, Review, Approve, Build here, the card above a plan), its plan events and polling of `tasks/`, the page's `approve-plan` action, and the approval card Pi showed when the agent finished a clean plan review. A grill-style planning page will replace them. The plan engine is unchanged: the ready gate, the `Approved:` and `Reviewed:` receipts written only by code, the plan review and its loop, the guard's receipt rules, and the runner's refusal of an unapproved plan.
+- The web UI. `/brigadev:web` is gone, and so is answering prompts from a browser: guard confirmations and `ask_user_choice` are answered in Pi's own dialogs (the terminal, or an RPC client such as T3 Code), and the run's abort still closes them as no answer. Cancelling one subagent task (only the page offered it) goes too. The runner's board goes with it: `brigadev-runner start` no longer takes `--web`, `--port`, or `--web-in-multiplexer` (they are usage errors now), and `BRIGADEV_WEB_PORT` is no longer read. Answer, pause, resume, and approve a merge with the runner's CLI. The brigadev bus is outbound only: `brigadev:prompt` and `brigadev:action` are gone, and subagent snapshots no longer carry `cancellable`; the phase, todo, check, agent, guard, and mode channels are unchanged for pi-agent-dashboard and the T3 add-on.
+- `approvePlanFile`, the approval-by-file-name writer kept for a planned grill page: approve a plan with `/brigadev:ready`. The grill planning session will be planned again as a terminal flow.
+- The plan UI: the `/brigadev:web` **Plans** panel and plan view (per-line Comment, Review, Approve, Build here, the card above a plan), its plan events and polling of `tasks/`, the page's `approve-plan` action, and the approval card Pi showed when the agent finished a clean plan review. The plan engine is unchanged: the ready gate, the `Approved:` and `Reviewed:` receipts written only by code, the plan review and its loop, the guard's receipt rules, and the runner's refusal of an unapproved plan.
 
 ### Changed
 

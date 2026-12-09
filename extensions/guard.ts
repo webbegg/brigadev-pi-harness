@@ -256,7 +256,7 @@ export default function (pi: ExtensionAPI) {
 		const { toolCallId, toolName, input } = current.event;
 		const fields = (input && typeof input === "object" ? input : {}) as { command?: unknown; path?: unknown };
 		const subject = typeof fields.command === "string" ? fields.command : typeof fields.path === "string" ? fields.path : undefined;
-		// What goes to the bus (and so the page) is redacted; the TUI dialog keeps the real command.
+		// What goes to the bus is redacted; the TUI dialog keeps the real command.
 		publish(pi.events, BUS.guard, { id: randomUUID(), toolCallId, tool: toolName, ...(subject === undefined ? {} : { subject: redact(subject).slice(0, 500) }), action, ...(reason === undefined ? {} : { reason: redact(reason) }), at: Date.now() } satisfies GuardDecision);
 	};
 
