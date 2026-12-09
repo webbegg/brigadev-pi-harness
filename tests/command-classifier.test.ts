@@ -924,6 +924,7 @@ describe("tokenize with redirections: input redirections (guard follow-up)", () 
 		assert.deepEqual(cont("(cd a; ls) > f").at(-1), { argv: [], before: ")" }, "a subshell's ) ends a command");
 		assert.equal(tokenize("tee <(true) f").some((s) => "continues" in s), false, "only with redirections");
 		assert.deepEqual(cont("tee $(case a in a) :;; esac) f").at(-1), { argv: ["f"], before: ")", continues: true }, "a case pattern ) does not close the substitution");
+		assert.deepEqual(cont("tee $(case a in case) :;; esac) f").at(-1), { argv: ["f"], before: ")", continues: true }, "case) is a pattern, not a nested case");
 		assert.deepEqual(cont("tee \\\\$(x) f").at(-1), { argv: ["f"], before: ")", continues: true }, "an escaped backslash leaves $( unquoted");
 		assert.deepEqual(cont("tee \\$(x) f").at(-1), { argv: ["f"], before: ")" }, "an escaped $ does not open a substitution");
 		assert.deepEqual(cont("cmd 2>(cat) f"), [{ argv: ["cmd", "2"], before: "" }, { argv: ["cat"], before: "(" }, { argv: ["f"], before: ")", continues: true }], "2>(…) is the word 2 and a process substitution, as in bash");

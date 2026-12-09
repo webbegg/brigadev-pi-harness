@@ -164,19 +164,23 @@ export function extractWriteTargets(command: string, cwd: string): string[] {
 			// A file an input redirection reads (`< in`, `<in`, `0< in`, `<<< text`) is not one the command writes.
 			// Nor is the rest of a substitution's word (`$(pwd)/x`): the word before the substitution already stands for it.
 			let words = segment.argv.filter((_, index) => !segment.inputs?.includes(index) && !(segment.joined && index === 0));
-			// `tee <(true) f`: f is tee's argument, read with the words before the substitution. The words are also read as a
-			// command of their own below, as `$(true) tee f` needs (the substitution was the command name): more targets, never fewer.
-			const carried = segment.continues && resumed ? { name: resumed.name, args: [...resumed.args, ...words] } : undefined;
-			if (carried) for (const raw of commandTargets(carried.name, carried.args)) add(raw);
-			last = carried;
+			// `tee <(true) f`: f is tee's argument, read with the words before the substitution (a `cd` among them runs no cd).
+			// When the substitution was the whole command name (`$(true) tee f`, `nice $(true) tee f`), it may print nothing:
+			// the words are then a command of their own, read below.
+			if (segment.continues && resumed && !(resumed.name === "$" && resumed.args.length === 0 && !segment.joined)) {
+				last = { name: resumed.name, args: [...resumed.args, ...words] };
+				for (const raw of commandTargets(last.name, last.args)) add(raw);
+				continue;
+			}
 			while (words.length > 0 && LEADING_KEYWORDS.has(words[0])) words = words.slice(1);
 			const { argv } = unwrap(words);
 			if (argv.length === 0) continue;
-			if (words[0] === "case") cases.push(scopes.length);
+			// `case WORD in` is one segment; a lone `case` is a pattern (`case) …;;`).
+			if (words[0] === "case" && words.length > 1) cases.push(scopes.length);
 			else if (words[0] === "esac") cases.pop();
 			const name = basename(argv[0]);
 			const args = argv.slice(1);
-			last = carried ?? { name, args };
+			last = { name, args };
 
 			if (name === "cd") {
 				const target = args.find((a) => !a.startsWith("-"))?.replace(HOME_VARIABLE, "~");

@@ -274,6 +274,10 @@ describe("the hook reaches nested calls (call.parent) inside the Harness (A1)", 
 // T6 (A4): the verify conversation's rules. Its calls are decided by a read-only guard: `read`, `bash`, and the verdict tool only; nothing writes inside the worktree.
 const READ_ONLY = /verifier is read-only/;
 const VERIFY_EXTRA_CASES: Case[] = [
+	// A substitution does not end the command: tee still writes the file after its `)`.
+	{ name: "tee >(cat) out", call: () => bash("git status | tee >(cat) out"), expect: READ_ONLY },
+	{ name: "tee <(true) out", call: () => bash("git status | tee <(true) out"), expect: READ_ONLY },
+	{ name: "diff <(a) <(b) reads only", call: () => bash("diff <(git show HEAD:a.ts) <(cat a.ts)"), expect: "allow" },
 	// B1 (R1-001): a git flag that writes or runs a program, an interpreter with inline code
 	{ name: "git diff --output=file", call: () => bash("git diff --output=out.patch"), expect: READ_ONLY },
 	{ name: "git diff --output file", call: () => bash("git diff main --output out.patch"), expect: READ_ONLY },

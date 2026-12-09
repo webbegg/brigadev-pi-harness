@@ -644,6 +644,8 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 	let plainDollarAt = -1;
 	// The paren depth of each open `case`: there, a `)` with no `(` of its own ends a pattern, not a substitution.
 	const caseDepths: number[] = [];
+	// The word being pushed ends at a `)`.
+	let patternEnd = false;
 	let quote: "'" | '"' | null = null;
 
 	const pushToken = () => {
@@ -654,7 +656,8 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 			} else {
 				if (joinNext) joined = true;
 				if (redirections && !quotedWord && argv.every((word) => RESERVED_WORDS.has(word))) {
-					if (current === "case") caseDepths.push(parens.length);
+					// `case)` is a pattern; only `esac` is a keyword where a pattern may start.
+					if (current === "case" && !patternEnd) caseDepths.push(parens.length);
 					else if (current === "esac") caseDepths.pop();
 				}
 				if (inputWord || inputOperandNext) inputs.push(argv.length);
@@ -775,8 +778,10 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 		if (SEPARATORS.has(ch)) {
 			// `$(`: the `$` just went into the word unquoted (a quoted `"$(…)"` is read whole above).
 			const opensSubstitution = ch === "(" && inToken && plainDollarAt === i - 1;
-			// The word before it first: an `esac` right before `)` closes its case.
+			// The word before it first: an `esac` right before `)` closes its case, a `case` right before it is a pattern.
+			patternEnd = ch === ")";
 			pushToken();
+			patternEnd = false;
 			const casePattern = ch === ")" && caseDepths.length > 0 && caseDepths[caseDepths.length - 1] === parens.length;
 			const closesSubstitution = ch === ")" && !casePattern && (parens.pop() ?? false);
 			if (redirections && ch === "(") parens.push(opensSubstitution);
