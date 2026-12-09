@@ -33,6 +33,7 @@
 			"./extensions/stats.ts",
 			"./extensions/retro.ts",
 			"./extensions/plan-ready.ts",
+			"./extensions/grill.ts",
 			"./extensions/context-control.ts",
 			"./extensions/workflow-state.ts"
 		],
