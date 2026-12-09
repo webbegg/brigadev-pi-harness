@@ -3,7 +3,8 @@
  * (plan-first-workflow S3). The receipt is what lets `brigadev-runner start` run the plan unattended. It is the terminal fallback of
  * plan approval (grill-planning S3): a one-line summary of the exact version, its `(allow)` decisions whole, and one confirm.
  *
- * No tools, no event hooks, and no prompt text, so the agent can never approve its own plan: only the user's answer to the confirm does.
+ * No tools, no event hooks, and no prompt text, so the agent can never approve its own plan: only the user's answer to the confirm does,
+ * or the auto-approve the user turned on (/brigadev:autoapprove, also only a command; lib/plan-auto-approve.ts).
  * The write is deterministic code, made only when the doc still reads as the user saw it. Everything printed from the plan or its file
  * name goes through cleanText: both are agent-written.
  */
@@ -16,10 +17,22 @@ import { approvalOf, approvalState, approvePlan, readyGate } from "../lib/plan-g
 import { cleanText, planSummary } from "../lib/plan-summary.ts";
 import { expandHome } from "../lib/paths.ts";
 import { repoDocsDir } from "../lib/repo-docs.ts";
-import { isChildSession } from "../lib/runtime.ts";
+import { isChildSession, readSettings, writeSettings } from "../lib/runtime.ts";
+import { PLAN_AUTO_ENTRY, savedAutoApprove, sessionAutoApprove, type BranchEntry } from "../lib/plan-auto-approve.ts";
 import { writeFileAtomic } from "../lib/ticket-list.ts";
 
 const USAGE = "Usage: /brigadev:ready [feature-doc]  (a path, or a name under the repo docs tasks/; none: pick one)";
+const AUTO_USAGE =
+	"Usage: /brigadev:autoapprove [on|off|always|never|status]  (on/off: this session; always/never: every session, saved in brigadev.json; status or none: show it)";
+
+/** This session's choice and the saved default, for `/brigadev:autoapprove status`. */
+function autoApproveStatus(entries: readonly BranchEntry[]): string {
+	const session = sessionAutoApprove(entries);
+	const saved = savedAutoApprove(readSettings());
+	const sessionText = session === undefined ? "not chosen" : session;
+	const savedText = saved === undefined ? "not set (offered on the first clean plan)" : saved ? "always" : "never";
+	return `Auto-approve of clean plans. This session: ${sessionText}. Saved default: ${savedText}. Plans with (allow) decisions always wait for /brigadev:ready.\n${AUTO_USAGE}`;
+}
 
 /** The gate's checklist, for a plan that fails it or a session without a UI. */
 function checklist(shown: string, text: string): string {
@@ -124,6 +137,37 @@ export default function (pi: ExtensionAPI) {
 			}
 			if (yes) return approveAsShown(ctx, path, shown, text);
 			ctx.ui.notify(`Not approved. Approve it later with /brigadev:ready ${shown}.`, "info");
+		},
+	});
+
+	// Auto-approve (plan-auto-approve S4): only this user command changes it; the agent has no tool for it.
+	pi.registerCommand("brigadev:autoapprove", {
+		description: "Auto-approve clean plans: on/off for this session, always/never for every session, status. Args: [on|off|always|never|status]",
+		handler: async (args, ctx) => {
+			const arg = args.trim().toLowerCase();
+			const setSession = (on: boolean) => pi.appendEntry(PLAN_AUTO_ENTRY, { on });
+			const saveDefault = (on: boolean) => writeSettings({ plans: { ...readSettings().plans, autoApprove: on } });
+			switch (arg) {
+				case "on":
+					setSession(true);
+					return ctx.ui.notify("Auto-approve is on for this session: a clean plan is approved by code and built here. Plans with (allow) decisions still wait for /brigadev:ready.", "info");
+				case "off":
+					setSession(false);
+					return ctx.ui.notify("Auto-approve is off for this session: approve plans with /brigadev:ready.", "info");
+				case "always":
+					saveDefault(true);
+					setSession(true);
+					return ctx.ui.notify("Auto-approve is on in every session (saved in brigadev.json), this one included. Plans with (allow) decisions still wait for /brigadev:ready.", "info");
+				case "never":
+					saveDefault(false);
+					setSession(false);
+					return ctx.ui.notify("Auto-approve is off in every session and never offered (saved in brigadev.json). /brigadev:autoapprove on turns it on for one session.", "info");
+				case "":
+				case "status":
+					return ctx.ui.notify(autoApproveStatus(ctx.sessionManager.getBranch() as readonly BranchEntry[]), "info");
+				default:
+					return ctx.ui.notify(AUTO_USAGE, "warning");
+			}
 		},
 	});
 }
