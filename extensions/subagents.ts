@@ -37,10 +37,12 @@ import { costCalculator, currentModelRef, loadAgents, modelCatalog } from "../li
 import { effectiveProfile, readProfiles } from "../lib/profiles-store.ts";
 import { canonicalPath, isInside } from "../lib/paths.ts";
 import { redact } from "../lib/redact.ts";
-import { isChildSession, readSettings } from "../lib/runtime.ts";
+import { isChildSession, readSettings, writeSettings } from "../lib/runtime.ts";
+import { afterCleanReview, PLAN_AUTO_ENTRY, savedAutoApprove, type AfterReviewIo, type BranchEntry } from "../lib/plan-auto-approve.ts";
+import { cleanText } from "../lib/plan-summary.ts";
 import { loadOutputSchema } from "../lib/structured-output.ts";
 import { takeSnapshot } from "../lib/worktree-snapshot.ts";
-import { localDate } from "../lib/plan-docs.ts";
+import { displayPath, localDate } from "../lib/plan-docs.ts";
 import { nextStepAfterReview, PLAN_REVIEW_AGENT, preparePlanReview, recordReviewFile, type PreparedReview } from "../lib/plan-review.ts";
 import { worktreeTreeResult } from "../lib/worktree-tree.ts";
 
@@ -206,15 +208,40 @@ function verifyRecordFor(request: LaunchRequest, log: VerifyLog, result: { faile
 	return buildVerifyRecord({ ts: new Date().toISOString(), branch: log.branch, ...log.keyed, runId, scope: parseRecheck(request.reason) ? "recheck" : "branch", categories: riskCategories(request.reason), rechecked: parseRecheck(request.reason), result });
 }
 
-/** Records a finished plan review into its plan (code writes the receipt, never the agent) and says what happened, for the parent. */
-function planReviewNote(review: PreparedReview, result: RunResult): string {
+/**
+ * One lock around every review note's decide → offer → approve (plan-auto-approve S2): notes of one launch and of concurrent `subagent`
+ * calls run one at a time, so each decision reads the session's choice after any earlier offer's answer.
+ */
+const autoApproveLock = createSemaphore(1);
+
+/** What a review note may read and change for auto-approve: the session branch, the saved default, and the offer dialog. */
+function autoApproveIo(pi: ExtensionAPI, ctx: ExtensionContext): AfterReviewIo {
+	return {
+		entries: () => ctx.sessionManager.getBranch() as readonly BranchEntry[],
+		saved: () => savedAutoApprove(readSettings()),
+		select: ctx.hasUI ? (title, options) => ctx.ui.select(title, options) : undefined,
+		append: (on) => pi.appendEntry(PLAN_AUTO_ENTRY, { on }),
+		saveDefault: (on) => writeSettings({ plans: { ...readSettings().plans, autoApprove: on } }),
+		date: localDate,
+	};
+}
+
+/**
+ * Records a finished plan review into its plan (code writes the receipt, never the agent) and says what happened, for the parent. After
+ * a clean review, code may approve the plan (auto-approve, S2) or offer it first (S3).
+ */
+async function planReviewNote(review: PreparedReview, result: RunResult, io: AfterReviewIo): Promise<string> {
 	if (runStatus(result) !== "done") return `Plan review NOT recorded in ${review.docPath}: the run did not finish. Run it again.`;
+	const release = await autoApproveLock.acquire();
 	try {
 		const outcome = recordReviewFile(review.docPath, review.fingerprint, result.structured, localDate(), result.runId);
 		if (!outcome.recorded) return `Plan review NOT recorded in ${review.docPath}: ${outcome.reason}.`;
-		return `Plan review recorded in ${review.docPath}: ${outcome.receipt}. ${nextStepAfterReview(outcome.blocking, outcome.streak)}.`;
+		const next = outcome.blocking > 0 ? nextStepAfterReview(outcome.blocking, outcome.streak) : await afterCleanReview(review.docPath, cleanText(displayPath(review.docPath)), review.fingerprint, io);
+		return `Plan review recorded in ${review.docPath}: ${outcome.receipt}. ${next}.`;
 	} catch (error) {
 		return `Plan review NOT recorded in ${review.docPath}: ${(error as Error).message}.`;
+	} finally {
+		release();
 	}
 }
 
@@ -564,7 +591,8 @@ export default function (pi: ExtensionAPI) {
 					},
 				);
 			const result = toResult(mode, launched);
-			const notes = [...planReviews].map(([index, review]) => planReviewNote(review, launched.details.results[index]));
+			const notes: string[] = [];
+			for (const [index, review] of planReviews) notes.push(await planReviewNote(review, launched.details.results[index], autoApproveIo(pi, ctx)));
 			if (notes.length > 0) result.content.push({ type: "text", text: notes.join("\n") });
 			return result;
 		} finally {

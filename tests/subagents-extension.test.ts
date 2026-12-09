@@ -610,16 +610,25 @@ line({ type: "agent_settled", aborted: false });
 		gate = await import("../lib/plan-gate.ts");
 	});
 
-	const withReviewer = async (body: (review: (params: Record<string, unknown>) => Promise<any>) => Promise<void>) => {
+	// No UI unless the test scripts the offer's answers (`selectAnswers`); the session branch replays what the extension appended.
+	const withReviewer = async (
+		body: (review: (params: Record<string, unknown>) => Promise<any>, h: { pi: FakePi; ctx: FakeCtx }) => Promise<void>,
+		options: { selectAnswers?: Array<string | undefined>; entries?: Array<{ type: string; data: unknown }> } = {},
+	) => {
 		savedArgv1 = process.argv[1];
 		process.argv[1] = childScript;
-		const h = load({ idle: true });
+		const pi = createFakePi();
+		extension(pi);
+		pi.entries.push(...(options.entries ?? []));
+		const ctx = createFakeCtx({ cwd, idle: true, pi, hasUI: options.selectAnswers !== undefined, selectAnswers: options.selectAnswers });
+		const h = { pi, ctx };
 		try {
 			await h.pi.fire("session_start", { reason: "startup" }, h.ctx);
-			await body((params) => h.pi.tool("subagent").execute("t", { agent: "brigadev-plan-review", reason: "review", ...params }, undefined, undefined, h.ctx));
+			await body((params) => h.pi.tool("subagent").execute("t", { agent: "brigadev-plan-review", reason: "review", ...params }, undefined, undefined, h.ctx), h);
 		} finally {
 			await h.pi.fire("session_shutdown", {}, h.ctx);
 			process.argv[1] = savedArgv1;
+			fs.rmSync(path.join(root, "pi-agent", "brigadev.json"), { force: true });
 		}
 	};
 	let n = 0;
@@ -671,6 +680,193 @@ line({ type: "agent_settled", aborted: false });
 			const result = await review({ featureDoc: file, task: "" });
 			assert.equal(gate.reviewOf(fs.readFileSync(file, "utf8")), undefined);
 			assert.match(text(result), /Plan review NOT recorded/);
+		});
+	});
+
+	const AUTO = { type: "brigadev-plan-auto" };
+	const autoEntries = (pi: FakePi) => pi.entries.filter((entry) => entry.type === AUTO.type).map((entry) => entry.data);
+	const savedSettings = () => {
+		const file = path.join(root, "pi-agent", "brigadev.json");
+		return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : undefined;
+	};
+	const APPROVED_NOTE = /approved automatically \(auto-approve is on for this session\): build it now in this session, starting with its first unfinished task.*\/brigadev:autoapprove off/;
+	const MANUAL_NOTE = /no blocking findings: end your turn and tell the user the plan is ready for their approval with \/brigadev:ready <doc>/;
+	const WITH_DECISIONS = (decisions: string) => PLAN().replace("\n## Tasks", `\n## Decisions\n${decisions}\n\n## Tasks`);
+
+	describe("auto-approve after a clean review (plan-auto-approve S2, S3)", () => {
+		it("auto on: code writes a current Approved: with the auto-approve Log line, and the note says to build it", { timeout: 60_000 }, async () => {
+			await withReviewer(
+				async (review) => {
+					const file = planFile(PLAN());
+					const result = await review({ featureDoc: file, task: "" });
+					const after = fs.readFileSync(file, "utf8");
+					assert.equal(gate.approvalState(after), "current");
+					assert.match(after, /- L\d+ \(\d{4}-\d{2}-\d{2}\): .*auto-approve/);
+					assert.match(text(result), APPROVED_NOTE);
+					assert.doesNotMatch(text(result), MANUAL_NOTE);
+				},
+				{ entries: [{ ...AUTO, data: { on: true } }] },
+			);
+		});
+
+		it("a plan with an (allow) decision is never auto-approved; the note says why", { timeout: 60_000 }, async () => {
+			await withReviewer(
+				async (review) => {
+					const file = planFile(WITH_DECISIONS("- D1 (allow): `npm publish` the release"));
+					const result = await review({ featureDoc: file, task: "" });
+					assert.equal(gate.approvalState(fs.readFileSync(file, "utf8")), "missing");
+					assert.match(text(result), MANUAL_NOTE);
+					assert.match(text(result), /\(allow\) decisions always need the user's \/brigadev:ready/);
+				},
+				{ entries: [{ ...AUTO, data: { on: true } }], selectAnswers: ["This session"] },
+			);
+		});
+
+		it("a clean review whose ready gate fails (an open decision) writes nothing and offers nothing", { timeout: 60_000 }, async () => {
+			await withReviewer(
+				async (review, h) => {
+					const file = planFile(WITH_DECISIONS("- D1 (open): which one?"));
+					const result = await review({ featureDoc: file, task: "" });
+					assert.equal(gate.approvalState(fs.readFileSync(file, "utf8")), "missing");
+					assert.match(text(result), MANUAL_NOTE);
+					assert.deepEqual(h.ctx.selects, []);
+				},
+				{ selectAnswers: ["This session"] },
+			);
+		});
+
+		it("auto off: no Approved:, today's note, no offer", { timeout: 60_000 }, async () => {
+			await withReviewer(
+				async (review, h) => {
+					const file = planFile(PLAN());
+					const result = await review({ featureDoc: file, task: "" });
+					assert.equal(gate.approvalState(fs.readFileSync(file, "utf8")), "missing");
+					assert.match(text(result), MANUAL_NOTE);
+					assert.deepEqual(h.ctx.selects, []);
+				},
+				{ entries: [{ ...AUTO, data: { on: false } }], selectAnswers: ["This session"] },
+			);
+		});
+
+		it("offer, This session: appends { on: true } and approves", { timeout: 60_000 }, async () => {
+			await withReviewer(
+				async (review, h) => {
+					const file = planFile(PLAN());
+					const result = await review({ featureDoc: file, task: "" });
+					assert.equal(h.ctx.selects.length, 1);
+					assert.match(h.ctx.selects[0].title, /^Auto-approve clean plans\?\n\n[\s\S]*\(allow\)[\s\S]*\/brigadev:autoapprove/);
+					assert.deepEqual(h.ctx.selects[0].options, ["This session", "Always", "No"]);
+					assert.deepEqual(autoEntries(h.pi), [{ on: true }]);
+					assert.equal(savedSettings(), undefined);
+					assert.equal(gate.approvalState(fs.readFileSync(file, "utf8")), "current");
+					assert.match(text(result), APPROVED_NOTE);
+				},
+				{ selectAnswers: ["This session"] },
+			);
+		});
+
+		it("offer, Always: saves plans.autoApprove true, appends { on: true }, and approves", { timeout: 60_000 }, async () => {
+			await withReviewer(
+				async (review, h) => {
+					const file = planFile(PLAN());
+					await review({ featureDoc: file, task: "" });
+					assert.deepEqual(savedSettings()?.plans, { autoApprove: true });
+					assert.deepEqual(autoEntries(h.pi), [{ on: true }]);
+					assert.equal(gate.approvalState(fs.readFileSync(file, "utf8")), "current");
+				},
+				{ selectAnswers: ["Always"] },
+			);
+		});
+
+		it("offer, No: appends { on: false }, approves nothing, and does not offer again", { timeout: 60_000 }, async () => {
+			await withReviewer(
+				async (review, h) => {
+					const first = planFile(PLAN());
+					assert.match(text(await review({ featureDoc: first, task: "" })), MANUAL_NOTE);
+					const second = planFile(PLAN());
+					await review({ featureDoc: second, task: "" });
+					assert.equal(h.ctx.selects.length, 1);
+					assert.deepEqual(autoEntries(h.pi), [{ on: false }]);
+					assert.equal(savedSettings(), undefined);
+					for (const file of [first, second]) assert.equal(gate.approvalState(fs.readFileSync(file, "utf8")), "missing");
+				},
+				{ selectAnswers: ["No", "This session"] },
+			);
+		});
+
+		it("a dismissed offer is no answer: nothing appended, offered again on the next clean plan", { timeout: 60_000 }, async () => {
+			await withReviewer(
+				async (review, h) => {
+					const first = planFile(PLAN());
+					assert.match(text(await review({ featureDoc: first, task: "" })), MANUAL_NOTE);
+					assert.deepEqual(autoEntries(h.pi), []);
+					const second = planFile(PLAN());
+					assert.match(text(await review({ featureDoc: second, task: "" })), APPROVED_NOTE);
+					assert.equal(h.ctx.selects.length, 2);
+				},
+				{ selectAnswers: [undefined, "This session"] },
+			);
+		});
+
+		it("without a UI there is no offer: today's note", { timeout: 60_000 }, async () => {
+			await withReviewer(async (review, h) => {
+				const file = planFile(PLAN());
+				assert.match(text(await review({ featureDoc: file, task: "" })), MANUAL_NOTE);
+				assert.deepEqual(autoEntries(h.pi), []);
+				assert.equal(gate.approvalState(fs.readFileSync(file, "utf8")), "missing");
+			});
+		});
+
+		it("a plan changed after the review is not approved", { timeout: 60_000 }, async () => {
+			await withReviewer(
+				async (review, h) => {
+					const file = planFile(PLAN());
+					// The offer is where the user can take their time: the plan changes while it is open.
+					const select = h.ctx.ui as { select: (title: string, options: string[]) => Promise<string | undefined> };
+					const original = select.select;
+					select.select = async (title, options) => {
+						fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("a thing", "another thing"));
+						return original(title, options);
+					};
+					const result = await review({ featureDoc: file, task: "" });
+					assert.equal(gate.approvalOf(fs.readFileSync(file, "utf8")), undefined);
+					assert.match(text(result), MANUAL_NOTE);
+				},
+				{ selectAnswers: ["This session"] },
+			);
+		});
+
+		it("two clean reviews in one parallel launch: one offer, the second follows its answer", { timeout: 60_000 }, async () => {
+			await withReviewer(
+				async (_review, h) => {
+					const files = [planFile(PLAN()), planFile(PLAN())];
+					const result = await h.pi.tool("subagent").execute("t", { tasks: files.map((featureDoc) => ({ agent: "brigadev-plan-review", reason: "review", featureDoc, task: "" })) }, undefined, undefined, h.ctx);
+					assert.equal(h.ctx.selects.length, 1);
+					for (const file of files) assert.equal(gate.approvalState(fs.readFileSync(file, "utf8")), "current");
+					assert.equal(text(result).match(new RegExp(APPROVED_NOTE.source, "g"))?.length, 2);
+				},
+				{ selectAnswers: ["This session", "No"] },
+			);
+		});
+
+		it("two concurrent calls: one offer, the second follows its answer", { timeout: 60_000 }, async () => {
+			await withReviewer(
+				async (review, h) => {
+					// A slow answer, so that without one lock both calls would reach the offer before the first answer is appended.
+					const ui = h.ctx.ui as { select: (title: string, options: string[]) => Promise<string | undefined> };
+					const original = ui.select;
+					ui.select = async (title, options) => {
+						await new Promise((resolve) => setTimeout(resolve, 300));
+						return original(title, options);
+					};
+					const files = [planFile(PLAN()), planFile(PLAN())];
+					const results = await Promise.all(files.map((featureDoc) => review({ featureDoc, task: "" })));
+					assert.equal(h.ctx.selects.length, 1);
+					for (const file of files) assert.equal(gate.approvalState(fs.readFileSync(file, "utf8")), "current");
+					for (const result of results) assert.match(text(result), APPROVED_NOTE);
+				},
+				{ selectAnswers: ["This session", "No"] },
+			);
 		});
 	});
 
