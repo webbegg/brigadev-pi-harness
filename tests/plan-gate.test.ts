@@ -135,6 +135,23 @@ describe("decisions and acceptance tickets (plan-first S10)", () => {
 	});
 });
 
+describe("a document a grill wrote (terminal-grill S3)", () => {
+	const grilled = (decisions: string[]) =>
+		withDecisions(doc(["- S1 [D1]: a thing. Check: `npm test`.", "- S2 [D2]: another. Check: `npm test -- b`."], TICKETS), decisions).replace(
+			"\n## Tasks\n",
+			"\n## Terms\n- grill: the interview that settles a plan's decisions; avoid: round.\n\n## Tasks\n",
+		);
+
+	it("decisions citing their questions at the end of the line read as decided, and ## Terms between Decisions and Tasks breaks no check", () => {
+		const gate = readyGate(reviewed(grilled(["- D1: keep the parser (q1)", "- D2: one PR (q2, q3, q4)"])));
+		assert.equal(gate.ok, true, JSON.stringify(gate.checks));
+	});
+
+	it("a deferred question, `(open)` with its citation, blocks ready", () => {
+		assert.deepEqual(failing(grilled(["- D1: keep the parser (q1)", "- D2 (open): which store holds the token? (q5)"])).decisions, ["D2 is open: decide it in the plan (a decided D# line), then review again"]);
+	});
+});
+
 describe("planFingerprint and approval (S2)", () => {
 	const base = doc(SPECS, TICKETS);
 

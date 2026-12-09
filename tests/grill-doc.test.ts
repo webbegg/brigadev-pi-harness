@@ -1,0 +1,67 @@
+// The terminal grill (terminal-grill S2): `assets/grill.md` is the only definition of the grill, read by `/brigadev:grill` and by
+// "Plan first". These tests pin the rules the plan settled, so a rewrite that drops one fails here.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { ASSETS_ROOT } from "../lib/runtime.ts";
+
+const grill = readFileSync(join(ASSETS_ROOT, "grill.md"), "utf8");
+const has = (text: string, needles: string[], where: string) => {
+	for (const needle of needles) assert.ok(text.includes(needle), `${where}: missing ${JSON.stringify(needle)}`);
+};
+/** The text of one `## ` section of grill.md, by the start of its heading. */
+const section = (heading: string) => {
+	const start = grill.indexOf(`\n## ${heading}`);
+	assert.ok(start !== -1, `no ## ${heading}`);
+	const end = grill.indexOf("\n## ", start + 1);
+	return grill.slice(start, end === -1 ? undefined : end);
+};
+
+describe("assets/grill.md (terminal-grill S2)", () => {
+	it("has three phases in order, Grill, Spec, Tickets, then hands over to Ready and approval and /brigadev:ready", () => {
+		const at = ["## 1. Grill", "## 2. Spec", "## 3. Tickets", "## Then"].map((h) => grill.indexOf(h));
+		assert.ok(at.every((i) => i !== -1), `phase headings: ${at.join(", ")}`);
+		assert.deepEqual([...at].sort((a, b) => a - b), at, "phases in order");
+		has(section("Then"), ['"Ready and approval"', "`/brigadev:ready <doc>`", "plan review loop"], "Then");
+	});
+
+	it("each phase ends with its Log line", () => {
+		has(grill, ["`Grill done (<n> questions)`", "`Specs accepted (qN)`", "`Tasks accepted (qN)`"], "end lines");
+	});
+
+	it("starts a feature document per odd-tracking with the topic as L1, and resumes one at its first unfinished phase", () => {
+		const start = section("Start or resume");
+		has(start, ["`odd-tracking.md`", "before the first question", "verbatim as L1"], "start");
+		has(start, ["name or path of an existing feature document", "keep its L1", "first phase whose end line is missing", "after the highest `qN`", "targeted edits", "keeping task status"], "resume");
+	});
+
+	it("Grill: explores and probes first, never asks what the code or docs answer", () => {
+		has(section("1. Grill"), ["Explore first", "a probe that fails on the current code", "its reproduction", "log the command and its output", "Never ask what the code or docs answer"], "explore");
+	});
+
+	it("Grill: one question per ask_user_choice, 2–6 options with their tradeoff, the recommended one marked, numbered qN", () => {
+		has(section("1. Grill"), ["one question per `ask_user_choice` call", "never a batch", "2–6 options", "`description`", "`recommended`", "free text allowed", "`q1`, `q2`"], "questions");
+	});
+
+	it("Grill: each answer is written before the next question: a new decision or a refined one, cited at the end of the line, and a Log line", () => {
+		has(section("1. Grill"), ["before the next question", "`- Dn: <decision> (qN)`", "add `qN` to its citation list", "`(q1, q2, q3)`", '`- Lk (<date>): qN "<question>" → "<picked label, or the free text verbatim>"`', "end of the line"], "answers");
+	});
+
+	it("Grill: a deferral is an (open) decision, a question back is answered and asked again, a dismissal is asked again, no UI means a numbered list", () => {
+		has(section("1. Grill"), ["`- Dn (open): <question> (qN)`", "asked again with the same `qN`", "dismissed", "No interactive UI", "numbered list"], "free text");
+	});
+
+	it("Grill: settled words go to ## Terms; an (open) decision does not hold the phase open", () => {
+		has(section("1. Grill"), ["`## Terms`", "avoid:", "no open fork would change a spec", "does not hold it open", "only at the ready gate", "how many questions"], "end of grill");
+	});
+
+	it("Spec: proposes specs (with docs scope and backward compatibility) and asks accept or change, two options", () => {
+		has(section("2. Spec"), ["`## Specs`", "verbatim where they gave them", "`Check:`", "docs scope", "backward compatibility", "a proposal until the user accepts", "two options", '"Accept the specs" (recommended)', '"Change a spec"'], "spec");
+	});
+
+	it("Tickets: thin slices at the highest seam, accept or change, two options", () => {
+		has(section("3. Tickets"), ["`## Tasks`", "`odd-tracking.md`", "thin end-to-end slices", "highest seam", "`deps:`", "`done:`", '"Accept the tasks" (recommended)', '"Change a task"'], "tickets");
+	});
+});
