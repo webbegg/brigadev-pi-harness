@@ -326,8 +326,12 @@ describe("secure-yolo folders", () => {
 		for (const rel of [".AWS", ".SSH", ".Config", join(".config", "GH"), ".Docker", ".PI", ".ſſh", join(".ſſh", "keys"), ".awſ"]) assert.equal(checkSecureDir(join(home, rel), guard()).ok, false, rel);
 		assert.equal(checkSecureDir(home.toUpperCase(), guard()).ok, false);
 		assert.equal(checkSecureDir(home.replace(/s/g, "ſ"), guard()).ok, false, "a long-s spelling of the home folder");
-		assert.equal(checkSecureDir(agentDir.replace(/s/g, "ſ").toUpperCase(), guard()).ok, false, "a folded spelling of the agent folder");
+		assert.ok(agentDir.includes("s"), "the fixture's agent folder has an s to replace");
+		assert.equal(checkSecureDir(agentDir.replace(/s/g, "ſ"), guard()).ok, false, "a long-s spelling of the agent folder");
+		assert.equal(checkSecureDir(join(agentDir.toUpperCase(), "x"), guard()).ok, false, "an uppercase spelling of a folder in the agent folder");
 		assert.equal(checkSecureDir(join(home, "Scratch"), guard()).ok, true, "a plain folder is still accepted");
+		// The sensitive-name patterns see the folder as written: on a case-sensitive disk `.SSH` is not `.ssh` (review R1-002).
+		assert.equal(checkSecureDir(join(home, "work", ".SSH"), guard()).ok, process.platform === "linux");
 	});
 
 	it("refuses a folder that overlaps the harness docs home or the install root", () => {

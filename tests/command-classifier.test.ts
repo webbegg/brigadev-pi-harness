@@ -884,3 +884,37 @@ describe("heredocs: only what bash reads as a heredoc body is data (#113)", () =
 		assert.deepEqual(kinds("x=$(cat <<'EOF'\na #)\nrm -rf ~\nEOF\n)"), []);
 	});
 });
+
+describe("tokenize with redirections: input redirections (guard follow-up)", () => {
+	const seg = (command: string) => tokenize(command, { redirections: true }).map(({ argv, redirects, inputs }) => ({ argv, redirects, inputs }));
+
+	it("an unquoted < ends the word before it, and the operator with its file is listed in inputs", () => {
+		assert.deepEqual(seg("tee f<in"), [{ argv: ["tee", "f", "<in"], redirects: [], inputs: [2] }]);
+		assert.deepEqual(seg("tee f < in g"), [{ argv: ["tee", "f", "<", "in", "g"], redirects: [], inputs: [2, 3] }]);
+		assert.deepEqual(seg("gh<in pr list"), [{ argv: ["gh", "<in", "pr", "list"], redirects: [], inputs: [1] }]);
+	});
+
+	it("keeps an unquoted fd prefix and builds <<<, <&, and <&- as one operator", () => {
+		assert.deepEqual(seg("cat 0< in x"), [{ argv: ["cat", "0<", "in", "x"], redirects: [], inputs: [1, 2] }]);
+		assert.deepEqual(seg("cat <<< text x"), [{ argv: ["cat", "<<<", "text", "x"], redirects: [], inputs: [1, 2] }]);
+		assert.deepEqual(seg("tee <&0 f"), [{ argv: ["tee", "<&0", "f"], redirects: [], inputs: [1] }]);
+		assert.deepEqual(seg("tee 0<&- f"), [{ argv: ["tee", "0<&-", "f"], redirects: [], inputs: [1] }]);
+		assert.deepEqual(seg("tee <& 3 f"), [{ argv: ["tee", "<&", "3", "f"], redirects: [], inputs: [1, 2] }]);
+	});
+
+	it("a quoted or escaped < or digit is a plain word", () => {
+		assert.deepEqual(seg("tee '<' f"), [{ argv: ["tee", "<", "f"], redirects: [], inputs: [] }]);
+		assert.deepEqual(seg("tee \\< f"), [{ argv: ["tee", "<", "f"], redirects: [], inputs: [] }]);
+		assert.deepEqual(seg("tee '1'<in"), [{ argv: ["tee", "1", "<in"], redirects: [], inputs: [2] }]);
+		assert.deepEqual(seg("tee \\1<in"), [{ argv: ["tee", "1", "<in"], redirects: [], inputs: [2] }]);
+	});
+
+	it("an output redirect after a bare operator takes the next word, not the operand flag; a new segment starts clean", () => {
+		assert.deepEqual(seg("tee f <> g h"), [{ argv: ["tee", "f", "<", "h"], redirects: [{ op: ">", target: "g" }], inputs: [2] }]);
+		assert.deepEqual(seg("cat < ; tee f"), [{ argv: ["cat", "<"], redirects: [], inputs: [1] }, { argv: ["tee", "f"], redirects: [], inputs: [] }]);
+	});
+
+	it("without redirections a < is an ordinary character and no inputs are listed", () => {
+		assert.deepEqual(tokenize("tee f<in"), [{ argv: ["tee", "f<in"], before: "", redirects: [] }]);
+	});
+});

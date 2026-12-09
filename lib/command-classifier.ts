@@ -624,6 +624,9 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 	// The current word started with an unquoted `<`; the next word is the file a bare input operator reads.
 	let inputWord = false;
 	let inputOperandNext = false;
+	// Part of the current word was quoted or escaped: `'1'<in` is the file 1, not descriptor 1.
+	let quotedWord = false;
+	const descriptor = () => inToken && !quotedWord && /^\d+$/.test(current);
 	let quote: "'" | '"' | null = null;
 
 	const pushToken = () => {
@@ -641,6 +644,7 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 		current = "";
 		inToken = false;
 		inputWord = false;
+		quotedWord = false;
 	};
 	const pushSegment = (separator: string) => {
 		pushToken();
@@ -672,6 +676,7 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 		if (ch === "'" || ch === '"') {
 			quote = ch;
 			inToken = true;
+			quotedWord = true;
 			continue;
 		}
 		// `$'…'` (ANSI-C quoting): a backslash escapes the next character, so `\'` does not close it. Decoded as bash does (#105).
@@ -682,27 +687,31 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 			}
 			current += decodeAnsiC(command.slice(start, i));
 			inToken = true;
+			quotedWord = true;
 			continue;
 		}
 		if (ch === "\\" && i + 1 < command.length) {
 			if (command[i + 1] !== "\n") {
 				current += command[i + 1];
 				inToken = true;
+				quotedWord = true;
 			}
 			i++;
 			continue;
 		}
 		if (redirections && ch === "<" && command[i + 1] !== "(") {
 			// An input operator ends the word before it, except a file descriptor (`0<`) or an operator being built (`<<<`).
-			if (!(inToken && (inputWord || /^\d+$/.test(current)))) pushToken();
+			if (!((inToken && inputWord) || descriptor())) pushToken();
 			current += ch;
 			inToken = true;
 			inputWord = true;
+			// `<&` duplicates a descriptor: its `&` is part of the operator, not a background separator.
+			if (command[i + 1] === "&") current += command[++i];
 			continue;
 		}
 		if (redirections && (ch === ">" || (ch === "&" && command[i + 1] === ">"))) {
 			// A word of digits right before ">" is the file descriptor, not an argument.
-			if (ch === ">" && inToken && /^\d+$/.test(current)) {
+			if (ch === ">" && descriptor()) {
 				current = "";
 				inToken = false;
 			} else pushToken();

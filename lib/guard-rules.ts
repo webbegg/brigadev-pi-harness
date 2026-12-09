@@ -397,6 +397,8 @@ export interface SecureDirGuard {
 const HOME_SECRET_FOLDERS = [".ssh", ".aws", ".docker", ".gnupg", ".kube", join(".config", "gh"), join(".config", "git"), join(".config", "fish")];
 
 const fold = foldPath;
+// Disks that ignore letter case by default: the sensitive-name patterns see the folded path only there (`~/.SSH` is `~/.ssh` on macOS, not on Linux).
+const caseInsensitiveDisk = process.platform === "darwin" || process.platform === "win32";
 const overlaps = (a: string, b: string) => isInside(fold(a), fold(b)) || isInside(fold(b), fold(a));
 
 export type SecureDirCheck = { ok: true; path: string } | { ok: false; reason: string };
@@ -417,7 +419,7 @@ export function checkSecureDir(raw: string, guard: SecureDirGuard): SecureDirChe
 	if (path === "/" || isInside(fold(path), fold(home))) return { ok: false, reason: `${path} is the root, your home folder, or holds it: too broad` };
 	if (overlaps(path, agent)) return { ok: false, reason: `${path} overlaps the agent settings folder ${agent}` };
 	const secret = HOME_SECRET_FOLDERS.map((rel) => join(home, rel)).find((dir) => overlaps(path, dir));
-	if (secret || isSensitivePath(`${fold(path)}/`)) return { ok: false, reason: `${path} is, holds, or sits in a folder that holds credentials (${secret ?? path})` };
+	if (secret || isSensitivePath(`${caseInsensitiveDisk ? fold(path) : path}/`)) return { ok: false, reason: `${path} is, holds, or sits in a folder that holds credentials (${secret ?? path})` };
 	const guarded = (guard.protectedDirs ?? []).map((dir) => canonicalPath(dir)).find((dir) => overlaps(path, dir));
 	if (guarded) return { ok: false, reason: `${path} overlaps ${guarded}, which the harness protects` };
 	return { ok: true, path };

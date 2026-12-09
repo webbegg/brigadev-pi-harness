@@ -47,6 +47,9 @@ describe("/brigadev:grill (terminal-grill S1)", () => {
 		assert.ok(text.includes(topic), text);
 		// The topic is data: it closes the message, after its own label, so nothing the user typed reads as an instruction.
 		assert.ok(text.endsWith(`\nTopic:\n${topic}`), text);
+		// The topic opens a new feature document as its L1 (the wording may change; these two facts may not).
+		assert.match(text, /\bL1\b/);
+		assert.match(text, /new feature document/);
 		assert.match(text, /resume rule/);
 		assert.match(text, /its full grill/, "the command runs the full grill, not Plan first's quick one (plan-auto-approve S5)");
 		assert.deepEqual(ctx.notifications, []);

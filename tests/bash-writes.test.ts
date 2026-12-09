@@ -91,6 +91,12 @@ describe("bash write targets: commands", () => {
 		assert.deepEqual(targets("echo x | tee '<' /etc/zz"), ["/proj/<", "/etc/zz"]);
 		assert.deepEqual(targets("echo x | tee \\< /etc/zz"), ["/proj/<", "/etc/zz"]);
 		assert.deepEqual(targets('echo x | tee "<in" /etc/zz'), ["/proj/<in", "/etc/zz"]);
+		assert.deepEqual(targets("echo x | tee '1'</dev/null"), ["/proj/1"], "a quoted digit is a file, not a descriptor");
+	});
+
+	it("<& duplicates a descriptor: the word after it is still a target (verify advisory)", () => {
+		assert.deepEqual(targets("echo x | tee <&0 /etc/zz"), ["/etc/zz"]);
+		assert.deepEqual(targets("echo x | tee 0<&- /etc/zz"), ["/etc/zz"]);
 	});
 
 	it("sed in place: -i, -i.bak, --in-place, clustered flags, BSD empty suffix", () => {
