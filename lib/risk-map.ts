@@ -1,9 +1,10 @@
 // Path-based risk map: which review a branch needs before a PR. Paths are
 // classified by globs into categories; the categories give a tier (T0 tests or
 // docs only, T1 ordinary source or prompts, T2 data/security/contract) and the
-// review lenses that fit. Config can add globs, never remove any. Besides the
-// globs, risk words name a category where a word starts in a path segment
-// (`jobQueue`, `child-events`, not `Clock`), and UI files add the R5 lens.
+// review lenses that fit. Config can add globs, never remove any. Security and
+// data words match anywhere in a name (a miss would skip verify); concurrency
+// words only where a word starts (`jobQueue`, not `Clock`), and UI files add
+// the R5 lens.
 
 import { basename } from "node:path";
 import { readCurrentBranch } from "./commit-branch.ts";
@@ -20,9 +21,12 @@ export type RiskMap = Record<RiskCategory | "prompt" | "test", string[]>;
 const CATEGORIES: readonly RiskCategory[] = ["security", "data", "contract", "concurrency", "delivery"];
 const GIT_TIMEOUT_MS = 10_000;
 
+/** A glob for a name containing one of the words, as a file or as a folder. */
+const named = (words: string): string[] => [`**/*{${words}}*`, `**/*{${words}}*/**`];
+
 export const DEFAULT_RISK_MAP: RiskMap = {
-	security: ["**/.env*"],
-	data: ["**/migrations/**", "**/*.{sql,prisma}"],
+	security: [...named("auth,permission,guard,secret,credential,crypto,sandbox,trust,sanitiz,payment,checkout,billing"), "**/.env*"],
+	data: ["**/migrations/**", ...named("migration,storage,persist,retention,prune,backup"), "**/*.{sql,prisma}"],
 	contract: ["**/*.schema.json", "**/openapi*", "**/*.{proto,graphql}", "**/bin/**"],
 	concurrency: [],
 	delivery: [
@@ -34,7 +38,7 @@ export const DEFAULT_RISK_MAP: RiskMap = {
 	],
 	prompt: ["assets/**/*.md", "skills/**/*.md", "prompts/**", "**/{AGENTS,CLAUDE}.md"],
 	test: [
-		"**/{test,tests,__tests__,__snapshots__,fixtures,e2e,cypress,playwright}/**",
+		"**/{test,tests,__tests__,__snapshots__,fixtures,e2e,cypress}/**",
 		"**/*.{test,spec,stories,story,cy}.*",
 		"**/*_test.*",
 		"**/test_*",
@@ -42,19 +46,17 @@ export const DEFAULT_RISK_MAP: RiskMap = {
 };
 
 /**
- * Words that name a category, matched where a word starts in any path segment:
- * at the segment start, after a non-alphanumeric or a digit, at a lower-to-upper
- * case change (`jobQueue`), or at the last capital of an acronym (`OAuth`). The
- * word may continue (`permissions`, `sanitizer`), but never starts mid-word
- * (`Clock`, `Shepherd`). Not configurable: config adds globs.
+ * Concurrency words, matched where a word starts in any path segment: at the
+ * segment start, after a non-alphanumeric or a digit, at a lower-to-upper case
+ * change (`jobQueue`), or at the last capital of an acronym. The word may
+ * continue (`processes`), but never starts mid-word (`Clock`, `Block`). A miss
+ * (`deadlock`, `JOBQUEUE`) only loses the R4 lens: concurrency never raises the
+ * tier. Not configurable: config adds globs.
  */
-export const RISK_WORDS: Readonly<Record<RiskCategory, readonly string[]>> = {
-	security: ["auth", "permission", "guard", "secret", "credential", "crypto", "sandbox", "trust", "sanitiz", "payment", "checkout", "billing"],
-	data: ["migration", "storage", "persist", "retention", "prune", "backup"],
-	contract: [],
-	concurrency: ["worker", "queue", "lock", "semaphore", "spawn", "child", "process", "watchdog"],
-	delivery: [],
-};
+export const CONCURRENCY_WORDS: readonly string[] = ["worker", "queue", "lock", "semaphore", "spawn", "child", "process", "watchdog"];
+
+/** Environment files hold secrets wherever they sit, so they are never test paths. */
+const ENV_FILE = /(?:^|\/)\.env[^/]*$/;
 
 /** Files that render UI or style it: they add the R5 lens, and concurrency words do not apply to them (a `ChildRow.vue` spawns nothing). */
 const UI_FILE = /\.(?:vue|svelte|astro|jsx|tsx|css|scss|sass|less|styl|html?)$/i;
@@ -164,7 +166,7 @@ export function classifyPaths(paths: readonly string[], map: RiskMap): Classific
 	let ui = false;
 	for (const raw of new Set(paths)) {
 		const path = normalizePath(raw);
-		if (!path || matches(map.test, path)) continue;
+		if (!path || (matches(map.test, path) && !ENV_FILE.test(path))) continue;
 		if (matches(map.prompt, path)) {
 			prompt = true;
 			continue;
@@ -174,8 +176,8 @@ export function classifyPaths(paths: readonly string[], map: RiskMap): Classific
 		const uiFile = UI_FILE.test(path);
 		if (uiFile) ui = true;
 		for (const category of CATEGORIES) {
-			const words = category === "concurrency" && uiFile ? [] : RISK_WORDS[category];
-			if (matches(map[category], path) || hasWord(words, path)) (categories[category] ??= []).push(path);
+			const word = category === "concurrency" && !uiFile && hasWord(CONCURRENCY_WORDS, path);
+			if (word || matches(map[category], path)) (categories[category] ??= []).push(path);
 		}
 	}
 	const hit = (...names: RiskCategory[]) => names.some((name) => categories[name]);

@@ -153,10 +153,40 @@ describe("default name globs (W5)", () => {
 });
 
 describe("name words match at a word start (frontend fit)", () => {
-	it("a risk word inside another word does not count: Clock and Block are not locks", () => {
-		for (const path of ["src/components/Clock.vue", "src/components/Block.tsx", "src/blocklist.ts", "src/Shepherd.ts"]) {
+	it("a concurrency word inside another word does not count: Clock and Block are not locks", () => {
+		for (const path of ["src/components/Clock.vue", "src/components/Block.tsx", "src/blocklist.ts", "src/reprocessed.ts"]) {
 			assert.deepEqual(classify(path).categories, {}, path);
 		}
+	});
+	it("security and data words still match anywhere, fail closed: a missed one would skip verify", () => {
+		const table: Array<[string, string]> = [
+			["src/oauth.ts", "security"],
+			["src/oauth2/callback.ts", "security"],
+			["src/useauth.ts", "security"],
+			["lib/unsanitized.ts", "security"],
+			["src/untrusted.ts", "security"],
+			["src/OAUTH.ts", "security"],
+			["src/APISECRET.ts", "security"],
+			["src/localstorage.ts", "data"],
+			["src/dbbackup.ts", "data"],
+		];
+		for (const [path, category] of table) {
+			const c = classify(path);
+			assert.equal(c.tier, "T2", path);
+			assert.deepEqual(Object.keys(c.categories), [category], path);
+		}
+	});
+	it("concurrency words that start mid-word are not seen (a lost R4 lens, never a lost tier)", () => {
+		for (const path of ["src/deadlock.ts", "src/JOBQUEUE.ts"]) {
+			const c = classify(path);
+			assert.equal(c.tier, "T1", path);
+			assert.deepEqual(c.categories, {}, path);
+		}
+	});
+	it("environment files and source in a playwright folder are not test paths", () => {
+		assert.equal(classify("e2e/.env").tier, "T2");
+		assert.equal(classify("tests/fixtures/.env.test").tier, "T2");
+		assert.equal(classify("lib/playwright/driver.ts").tier, "T1");
 	});
 	it("a word still counts after a separator, a case change, or an acronym", () => {
 		const table: Array<[string, string]> = [
@@ -189,7 +219,7 @@ describe("name words match at a word start (frontend fit)", () => {
 		}
 	});
 	it("stories, snapshots, and e2e suites are test paths", () => {
-		for (const path of ["src/components/Button.stories.tsx", "src/__snapshots__/auth.test.ts.snap", "e2e/checkout.ts", "cypress/e2e/login.cy.ts", "playwright/fixtures/auth.ts"]) {
+		for (const path of ["src/components/Button.stories.tsx", "src/__snapshots__/auth.test.ts.snap", "e2e/checkout.ts", "cypress/e2e/login.cy.ts", "tests/playwright/auth.ts"]) {
 			assert.equal(classify(path).tier, "T0", path);
 		}
 	});
