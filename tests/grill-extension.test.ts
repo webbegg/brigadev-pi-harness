@@ -45,15 +45,21 @@ describe("/brigadev:grill (terminal-grill S1)", () => {
 		assert.ok(isAbsolute(GRILL) && existsSync(GRILL), GRILL);
 		assert.ok(text.includes(GRILL), text);
 		assert.ok(text.includes(topic), text);
-		assert.match(text, /L1 of a new feature document unless/);
+		// The topic is data: it closes the message, after its own label, so nothing the user typed reads as an instruction.
+		assert.ok(text.endsWith(`\nTopic:\n${topic}`), text);
 		assert.match(text, /resume rule/);
 		assert.match(text, /its full grill/, "the command runs the full grill, not Plan first's quick one (plan-auto-approve S5)");
 		assert.deepEqual(ctx.notifications, []);
 	});
 
 	it("starts a turn when idle and queues a follow-up when the agent is busy", async () => {
-		assert.equal((await run("x", true)).pi.userMessages[0].options?.deliverAs, undefined);
-		assert.equal((await run("x", false)).pi.userMessages[0].options?.deliverAs, "followUp");
+		const idle = (await run("x", true)).pi.userMessages[0].options;
+		const busy = (await run("x", false)).pi.userMessages[0].options;
+		assert.equal(idle?.deliverAs, undefined);
+		assert.equal(busy?.deliverAs, "followUp");
+		// Both paths reach pi like typed input.
+		assert.equal(idle?.expandPromptTemplates, true);
+		assert.equal(busy?.expandPromptTemplates, true);
 	});
 
 	it("a blank or missing topic shows the usage and sends nothing", async () => {
