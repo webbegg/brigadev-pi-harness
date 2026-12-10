@@ -89,6 +89,12 @@ const CASES: Case[] = [
 	{ name: "git push", call: () => bash("git push"), expect: DELIVERY },
 	{ name: "git push origin HEAD in yolo", call: () => bash("git push origin HEAD"), expect: DELIVERY, mode: "yolo" },
 	{ name: "git push --force", call: () => bash("git push --force"), expect: DELIVERY },
+	// A command name that only holds a backtick, a quoted `$(…)`, or a variable may print nothing or a wrapper: git still runs.
+	{ name: "`true` git push", call: () => bash("`true` git push"), expect: DELIVERY, mode: "yolo" },
+	{ name: '"$(true)" git push', call: () => bash('"$(true)" git push origin main'), expect: DELIVERY, mode: "yolo" },
+	{ name: "$SUDO git push", call: () => bash("$SUDO git push"), expect: DELIVERY, mode: "yolo" },
+	{ name: "`true` gh pr merge", call: () => bash("`true` gh pr merge 12"), expect: DELIVERY, mode: "yolo" },
+	{ name: '"$(true)" git merge', call: () => bash('"$(true)" git merge main'), expect: DELIVERY, mode: "yolo" },
 	{ name: "git push -f in yolo", call: () => bash("git push -f origin main"), expect: DELIVERY, mode: "yolo" },
 	{ name: "git -C . push", call: () => bash("git -C . push"), expect: DELIVERY, mode: "yolo" },
 	{ name: "git merge", call: () => bash("git merge main"), expect: DELIVERY, mode: "yolo" },
@@ -367,6 +373,9 @@ describe("verify guard: read-only (A4)", { concurrency: 8 }, () => {
 /** The string layer's reason, or the delivery rule's (`gh api` with fields was already one): both are blocks with a reason. */
 const CONTAINED = /Blocked by brigadev (guard|runner): /;
 const BLOCKED_BOTH: Array<[string, string]> = [
+	// A substituted command name may print nothing: the git config after it runs.
+	["`true` git config alias", "`true` git config alias.p push"],
+	['"$(true)" git -c alias', '"$(true)" git -c alias.p=push p origin HEAD'],
 	// git: -c and --config-env, config writes
 	["git -c alias (the ledger's B1 repro)", "git -c alias.p=push p origin HEAD:refs/heads/aliased"],
 	["git -c alias commit (B3)", "git -c alias.c=commit c -m x"],

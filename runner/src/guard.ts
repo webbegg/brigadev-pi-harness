@@ -108,7 +108,7 @@ function ghGroup(args: string[]): string | undefined {
  */
 function textualDelivery(command: string, depth = 0): string | undefined {
 	for (const segment of tokenize(blankHeredocs(command))) {
-		const { argv } = unwrap(segment.argv);
+		const { argv } = unwrap(segment.argv, segment.dynamic);
 		if (argv.length === 0) continue;
 		const name = basename(argv[0]);
 		const args = argv.slice(1);
@@ -172,7 +172,7 @@ const sink = (redirect: { op: string; target: string }): boolean =>
 function flatSegments(command: string, depth = 0): FlatSegment[] {
 	const out: FlatSegment[] = [];
 	for (const segment of tokenize(blankHeredocs(command), { redirections: true })) {
-		const { argv } = unwrap(segment.argv);
+		const { argv } = unwrap(segment.argv, segment.dynamic);
 		const redirects = segment.redirects.length;
 		// No words, or only empty ones (the `)"` left when a substitution is read to the end of the text), and no redirect: nothing runs.
 		if (argv.every((word) => word === "") && redirects === 0) continue;

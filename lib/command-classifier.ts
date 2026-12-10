@@ -81,6 +81,21 @@ export interface Segment {
 	continues?: true;
 	/** With `continues`: `argv[0]` is the rest of the substitution's word (`$(pwd)/x`), not a word of its own. */
 	joined?: true;
+	/**
+	 * Indexes in `argv` of the words made only of substitutions and variables (`` `x` ``, `"$(x)"`, `$X`, `"${X}"`, the `$` before an
+	 * unquoted `$(`), with no literal character: as a command name they may print nothing or a wrapper, so the words after them
+	 * may be the command (see `unwrap`). Set in both modes, when there is one.
+	 */
+	dynamic?: number[];
+}
+
+/** Index just past a variable expansion at `i` (`$NAME`, `${…}`, `$1`, `$@`, ...), or -1. */
+function variableEnd(text: string, i: number): number {
+	if (text[i] !== "$") return -1;
+	if (text[i + 1] === "{") return opaqueEnd(text, i);
+	const name = /^[A-Za-z_][A-Za-z0-9_]*/.exec(text.slice(i + 1))?.[0];
+	if (name) return i + 1 + name.length;
+	return /[0-9@*#?$!-]/.test(text[i + 1] ?? "") ? i + 2 : -1;
 }
 
 // An input operator with nothing attached: the next word is what it reads.
@@ -646,6 +661,20 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 	const caseDepths: number[] = [];
 	// The word being pushed ends at a `)`.
 	let patternEnd = false;
+	// The current word holds a substitution or variable, and a literal character; chars before `expansionUntil` belong to a variable.
+	let expansion = false;
+	let literal = false;
+	let expansionUntil = -1;
+	let dynamic: number[] = [];
+	// A plain character at `i`: part of a variable read at its `$`, or a literal one.
+	const plain = (at: number) => {
+		if (at < expansionUntil) return;
+		const end = variableEnd(command, at);
+		if (end > at) {
+			expansionUntil = end;
+			expansion = true;
+		} else literal = true;
+	};
 	let quote: "'" | '"' | null = null;
 
 	const pushToken = () => {
@@ -662,6 +691,7 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 				}
 				if (inputWord || inputOperandNext) inputs.push(argv.length);
 				inputOperandNext = inputWord && INPUT_OPERATOR_ONLY.test(current);
+				if (expansion && !literal) dynamic.push(argv.length);
 				argv.push(current);
 			}
 			pendingOp = null;
@@ -671,11 +701,15 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 		inToken = false;
 		inputWord = false;
 		quotedWord = false;
+		expansion = false;
+		literal = false;
 	};
 	const pushSegment = (separator: string) => {
 		pushToken();
 		const scopeMarker = redirections && (before === "(" || before === ")");
-		if (argv.length > 0 || redirects.length > 0 || scopeMarker) segments.push(redirections ? { argv, before, redirects, inputs, ...(continues ? { continues } : {}), ...(joined ? { joined } : {}) } : { argv, before, redirects });
+		const words = dynamic.length > 0 ? { dynamic } : {};
+		if (argv.length > 0 || redirects.length > 0 || scopeMarker) segments.push(redirections ? { argv, before, redirects, inputs, ...(continues ? { continues } : {}), ...(joined ? { joined } : {}), ...words } : { argv, before, redirects, ...words });
+		dynamic = [];
 		continues = false;
 		joined = false;
 		joinNext = false;
@@ -691,15 +725,22 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 		const ch = command[i];
 		if (quote) {
 			if (ch === quote) quote = null;
-			else if (ch === "\\" && quote === '"' && i + 1 < command.length) current += command[++i];
-			else if (quote === '"' && (ch === "`" || (ch === "$" && command[i + 1] === "("))) {
+			else if (ch === "\\" && quote === '"' && i + 1 < command.length) {
+				current += command[++i];
+				literal = true;
+			} else if (quote === '"' && (ch === "`" || (ch === "$" && command[i + 1] === "("))) {
+				expansion = true;
 				// A `$(…)` or a backtick nests its own quotes: a `"` in it (`"$(echo '"')"`) does not close this one.
 				// `hiddenSubstitutions` classifies what it runs. Unclosed: to the end.
 				const end = ch === "`" ? opaqueEnd(command, i) : substitutionEnd(command, i + 2);
 				const stop = end === -1 ? command.length : end;
 				current += command.slice(i, stop);
 				i = stop - 1;
-			} else current += ch;
+			} else {
+				current += ch;
+				if (quote === '"') plain(i);
+				else literal = true;
+			}
 			continue;
 		}
 		if (ch === "'" || ch === '"') {
@@ -717,6 +758,7 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 			current += decodeAnsiC(command.slice(start, i));
 			inToken = true;
 			quotedWord = true;
+			literal = true;
 			continue;
 		}
 		if (ch === "\\" && i + 1 < command.length) {
@@ -724,8 +766,19 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 				current += command[i + 1];
 				inToken = true;
 				quotedWord = true;
+				literal = true;
 			}
 			i++;
+			continue;
+		}
+		if (ch === "`") {
+			// A backtick is one piece of the word, as in bash: its blanks, `;`, `(`, `)`, `<`, and `>` are its command's (what it runs
+			// is read by `hiddenSubstitutions`). Unclosed: to the end.
+			const end = opaqueEnd(command, i);
+			current += command.slice(i, end);
+			inToken = true;
+			expansion = true;
+			i = end - 1;
 			continue;
 		}
 		if (redirections && (ch === "<" || ch === ">") && command[i + 1] === "(") {
@@ -741,6 +794,7 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 			current += ch;
 			inToken = true;
 			inputWord = true;
+			literal = true;
 			// `<&` duplicates a descriptor: its `&` is part of the operator, not a background separator.
 			if (command[i + 1] === "&") current += command[++i];
 			continue;
@@ -797,6 +851,9 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 			continue;
 		}
 		if (ch === "$") plainDollarAt = i;
+		// The `$` of an unquoted `$(` is the substitution's, not a literal character.
+		if (ch === "$" && command[i + 1] === "(") expansion = true;
+		else plain(i);
 		current += ch;
 		inToken = true;
 	}
@@ -809,12 +866,23 @@ export function basename(executable: string): string {
 	return slash === -1 ? executable : executable.slice(slash + 1);
 }
 
-/** Strips leading reserved words, env assignments, and wrapper commands; reports whether sudo was used. */
-export function unwrap(argv: string[]): { argv: string[]; privileged: boolean } {
+/**
+ * Strips leading reserved words, env assignments, and wrapper commands; reports whether sudo was used. With `dynamic` (a segment's
+ * `dynamic`, indexes in `argv`), a word made only of substitutions or variables is stripped too when a word follows it: it may print
+ * nothing or a wrapper, so the words after it may be the command (`` `true` git push ``, `$SUDO tee f`). Pass it where reading more
+ * commands is the safe side (an ask, a write target), not where a match vouches for the command (a test run as evidence).
+ */
+export function unwrap(argv: string[], dynamic?: readonly number[]): { argv: string[]; privileged: boolean; dynamic?: true } {
 	let rest = argv;
 	let privileged = false;
+	let skipped = false;
 	while (rest.length > 0) {
 		const head = rest[0];
+		if (rest.length > 1 && dynamic?.includes(argv.length - rest.length)) {
+			rest = rest.slice(1);
+			skipped = true;
+			continue;
+		}
 		if (RESERVED_WORDS.has(head)) {
 			rest = rest.slice(1);
 			continue;
@@ -830,7 +898,7 @@ export function unwrap(argv: string[]): { argv: string[]; privileged: boolean } 
 		// Skip wrapper options and the timeout duration.
 		while (rest.length > 0 && (rest[0].startsWith("-") || (name === "timeout" && /^\d/.test(rest[0])))) rest = rest.slice(1);
 	}
-	return { argv: rest, privileged };
+	return skipped ? { argv: rest, privileged, dynamic: true } : { argv: rest, privileged };
 }
 
 function hasShortFlag(args: string[], letter: string): boolean {
@@ -1024,9 +1092,9 @@ function setsGitLocation(rawArgv: string[]): boolean {
 }
 
 /** Directory or branch changes by the segment, which make a later `git commit` land somewhere the guard did not inspect. */
-function changesCommitTarget(rawArgv: string[]): boolean {
+function changesCommitTarget(rawArgv: string[], dynamic?: readonly number[]): boolean {
 	if (setsGitLocation(rawArgv)) return true;
-	const { argv } = unwrap(rawArgv);
+	const { argv } = unwrap(rawArgv, dynamic);
 	if (argv.length === 0) return false;
 	const name = basename(argv[0]);
 	const args = argv.slice(1);
@@ -1039,7 +1107,7 @@ function changesCommitTarget(rawArgv: string[]): boolean {
 	if (SHELLS.has(name) || name === "eval") {
 		const scriptIndex = name === "eval" ? 0 : args.findIndex((a) => /^-[a-z]*c[a-z]*$/.test(a));
 		const script = name === "eval" ? args.join(" ") : scriptIndex >= 0 ? args[scriptIndex + 1] : undefined;
-		return script !== undefined && tokenize(blankHeredocs(script)).some((segment) => changesCommitTarget(segment.argv));
+		return script !== undefined && tokenize(blankHeredocs(script)).some((segment) => changesCommitTarget(segment.argv, segment.dynamic));
 	}
 	return false;
 }
@@ -1341,8 +1409,8 @@ const SQL_PATTERNS: Array<[RegExp, string]> = [
 	[/\bFLUSH(ALL|DB)\b/i, "Redis flush"],
 ];
 
-function classifySegment(rawArgv: string[], before: string, scratch: ScratchContext, commentWords = false): CommandMatch[] {
-	const { argv, privileged } = unwrap(rawArgv);
+function classifySegment(rawArgv: string[], before: string, scratch: ScratchContext, commentWords = false, dynamic?: readonly number[]): CommandMatch[] {
+	const { argv, privileged } = unwrap(rawArgv, dynamic);
 	const matches: CommandMatch[] = [];
 	if (privileged) matches.push({ kind: COMMAND_KIND.PRIVILEGED, reason: "elevated privileges (sudo)" });
 	if (argv.length === 0) return matches;
@@ -1490,10 +1558,10 @@ function classifyText(command: string, commentWords: boolean): CommandMatch[] {
 	const scratch = scratchContext(text);
 	let pushOnly = true;
 	for (const segment of tokenize(text)) {
-		const found = classifySegment(segment.argv, segment.before, scratch, commentWords);
+		const found = classifySegment(segment.argv, segment.before, scratch, commentWords, segment.dynamic);
 		if (moved) for (const match of found) markElsewhere(match);
 		matches.push(...found);
-		moved ||= changesCommitTarget(segment.argv);
+		moved ||= changesCommitTarget(segment.argv, segment.dynamic);
 		pushOnly &&= allowsPlainPush(segment.argv, segment.before, commentWords);
 	}
 	// What a backtick or a quoted `$(…)` runs is a command too (#104). Its order against a move is unknown, and a push in it or beside it is not plain.
@@ -1530,10 +1598,11 @@ export function segmentDirectories(segments: readonly Segment[], cwd: string, ho
 		if (!chained && (moved || segment.before === "(" || segment.before === ")")) dir = undefined;
 		dirs.push(dir);
 		if (dir === undefined) return;
-		const { argv } = unwrap(segment.argv);
+		const { argv, dynamic } = unwrap(segment.argv, segment.dynamic);
 		const name = basename(argv[0] ?? "");
-		if (name === "pushd" || name === "popd") dir = undefined;
-		if (name !== "cd") return;
+		// `` `x` cd /d ``: x may print nothing (the cd runs) or `echo` (it does not), so the directory after it is not known.
+		if (name === "pushd" || name === "popd" || (name === "cd" && dynamic)) dir = undefined;
+		if (name !== "cd" || dynamic) return;
 		const words = argv.slice(1).filter((word) => word === "-" || !word.startsWith("-"));
 		const next = segments[index + 1];
 		const starts = chained || segment.before === ";" || segment.before === "\n";
@@ -1559,10 +1628,10 @@ export function commitDirectory(command: string, cwd: string, home: string = hom
 	let found: string | undefined;
 	let count = 0;
 	for (let i = 0; i < segments.length; i++) {
-		const { argv } = unwrap(segments[i].argv);
+		const { argv } = unwrap(segments[i].argv, segments[i].dynamic);
 		const name = basename(argv[0] ?? "");
 		if (name === "cd") continue;
-		if (changesCommitTarget(segments[i].argv)) return undefined;
+		if (changesCommitTarget(segments[i].argv, segments[i].dynamic)) return undefined;
 		const args = argv.slice(1);
 		const index = gitSubcommand(args);
 		if (name !== "git" || args[index] !== "commit") continue;

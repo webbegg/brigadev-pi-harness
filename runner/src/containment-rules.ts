@@ -50,7 +50,7 @@ function segmentsOf(command: string, depth = 0): Seg[] {
 	const out: Seg[] = [];
 	for (const segment of tokenize(blankHeredocs(command.replaceAll("`", ";")), { redirections: true })) {
 		if (segment.argv.length === 0) continue;
-		const { argv } = unwrap(segment.argv);
+		const { argv } = unwrap(segment.argv, segment.dynamic);
 		out.push({ raw: segment.argv, argv });
 		if (argv.length === 0) continue;
 		const name = basename(argv[0]);
