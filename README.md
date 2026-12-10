@@ -24,7 +24,7 @@ Check it loaded: `/brigadev:status`. Run `/brigadev:doctor` if something looks o
 | 1. Ask | Questions and reviews stay read-only until you ask for a change; real design forks get one question with a recommended option. | `assets/orchestrator.md`, `ask_user_choice` |
 | 2. Explore | One batch of `read`, `grep`, `find`, `ls` in the parent; a `brigadev-explore` subagent only when that does not settle it. | built-in tools, `subagent` |
 | 3. Test first | RED, minimal change, GREEN; bugs follow a diagnosis routine. | `assets/diagnosis.md`, `brigadev-worker` for parallel writers |
-| 4. Check | The focused test, then the suite, through one tool that returns a compact result and records evidence. | `check` tool, evidence log |
+| 4. Check | The focused test, then the suite, through one tool that returns a compact result and records evidence. It adds one line when a run shows no progress: the same result on unchanged code, or the same failing tests after 3 edits. | `check` tool, evidence log |
 | 5. Verify | A path-based risk tier (shown by `check`) decides the checks: T2 (data, security, contract) branches get one independent `brigadev-verify` before the PR; blocker fixes are proven by a repro test RED→GREEN. | `subagent`, `Risk: <category>` line |
 | 6. Commit / PR | Each finished unit is committed on a `type/description` branch; push, PR, and merge go through the guard. Before the PR a T1 or T2 branch gets `brigadev-review` automatically with the tier's lenses, then at most `review.maxRounds` revise rounds; it also runs on request ([review tiers](docs/configuration.md#review-tiers)). | `brigadev-branch-pr`, `brigadev-review` |
 

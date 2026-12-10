@@ -1,0 +1,222 @@
+TAP version 13
+# Subtest: first ok
+ok 1 - first ok
+  ---
+  duration_ms: 1.749059
+  type: 'test'
+  ...
+# Subtest: outer suite
+    # Subtest: inner fails
+    not ok 1 - inner fails
+      ---
+      duration_ms: 0.416823
+      type: 'test'
+      location: '/private/tmp/bdv-check-fixture/two.test.mjs:5:2'
+      failureType: 'testCodeFailure'
+      error: 'boom 1796924370382'
+      code: 'ERR_TEST_FAILURE'
+      stack: |-
+        TestContext.<anonymous> (file:///private/tmp/bdv-check-fixture/two.test.mjs:5:34)
+        Test.runInAsyncScope (node:async_hooks:226:14)
+        Test.run (node:internal/test_runner/test:1402:25)
+        Test.start (node:internal/test_runner/test:1262:17)
+        node:internal/test_runner/test:1903:71
+        node:internal/per_context/primordials:505:82
+        new Promise (<anonymous>)
+        new SafePromise (node:internal/per_context/primordials:479:3)
+        node:internal/per_context/primordials:505:9
+        Array.map (<anonymous>)
+      ...
+    # Subtest: inner ok
+    ok 2 - inner ok
+      ---
+      duration_ms: 0.204405
+      type: 'test'
+      ...
+    1..2
+not ok 2 - outer suite
+  ---
+  duration_ms: 1.168783
+  type: 'suite'
+  location: '/private/tmp/bdv-check-fixture/two.test.mjs:4:1'
+  failureType: 'subtestsFailed'
+  error: '1 subtest failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+# Subtest: top fails
+not ok 3 - top fails
+  ---
+  duration_ms: 0.210669
+  type: 'test'
+  location: '/private/tmp/bdv-check-fixture/two.test.mjs:8:1'
+  failureType: 'testCodeFailure'
+  error: 'x'
+  code: 'ERR_TEST_FAILURE'
+  stack: |-
+    TestContext.<anonymous> (file:///private/tmp/bdv-check-fixture/two.test.mjs:8:33)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1402:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+    Suite.postRun (node:internal/test_runner/test:1542:19)
+    Suite.run (node:internal/test_runner/test:1921:10)
+    async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+  ...
+# Subtest: ok 0
+ok 4 - ok 0
+  ---
+  duration_ms: 0.173607
+  type: 'test'
+  ...
+# Subtest: ok 1
+ok 5 - ok 1
+  ---
+  duration_ms: 0.134921
+  type: 'test'
+  ...
+# Subtest: ok 2
+ok 6 - ok 2
+  ---
+  duration_ms: 0.116191
+  type: 'test'
+  ...
+# Subtest: ok 3
+ok 7 - ok 3
+  ---
+  duration_ms: 0.158123
+  type: 'test'
+  ...
+# Subtest: ok 4
+ok 8 - ok 4
+  ---
+  duration_ms: 0.178912
+  type: 'test'
+  ...
+# Subtest: ok 5
+ok 9 - ok 5
+  ---
+  duration_ms: 0.191519
+  type: 'test'
+  ...
+# Subtest: ok 6
+ok 10 - ok 6
+  ---
+  duration_ms: 0.207607
+  type: 'test'
+  ...
+# Subtest: ok 7
+ok 11 - ok 7
+  ---
+  duration_ms: 0.106409
+  type: 'test'
+  ...
+# Subtest: ok 8
+ok 12 - ok 8
+  ---
+  duration_ms: 0.11846
+  type: 'test'
+  ...
+# Subtest: ok 9
+ok 13 - ok 9
+  ---
+  duration_ms: 0.07782
+  type: 'test'
+  ...
+# Subtest: ok 10
+ok 14 - ok 10
+  ---
+  duration_ms: 0.063635
+  type: 'test'
+  ...
+# Subtest: ok 11
+ok 15 - ok 11
+  ---
+  duration_ms: 0.137536
+  type: 'test'
+  ...
+# Subtest: ok 12
+ok 16 - ok 12
+  ---
+  duration_ms: 0.087862
+  type: 'test'
+  ...
+# Subtest: ok 13
+ok 17 - ok 13
+  ---
+  duration_ms: 0.059984
+  type: 'test'
+  ...
+# Subtest: ok 14
+ok 18 - ok 14
+  ---
+  duration_ms: 0.060419
+  type: 'test'
+  ...
+# Subtest: ok 15
+ok 19 - ok 15
+  ---
+  duration_ms: 0.058867
+  type: 'test'
+  ...
+# Subtest: ok 16
+ok 20 - ok 16
+  ---
+  duration_ms: 0.09615
+  type: 'test'
+  ...
+# Subtest: ok 17
+ok 21 - ok 17
+  ---
+  duration_ms: 0.055621
+  type: 'test'
+  ...
+# Subtest: ok 18
+ok 22 - ok 18
+  ---
+  duration_ms: 0.046638
+  type: 'test'
+  ...
+# Subtest: ok 19
+ok 23 - ok 19
+  ---
+  duration_ms: 0.052748
+  type: 'test'
+  ...
+# Subtest: ok 20
+ok 24 - ok 20
+  ---
+  duration_ms: 0.044893
+  type: 'test'
+  ...
+# Subtest: ok 21
+ok 25 - ok 21
+  ---
+  duration_ms: 0.044124
+  type: 'test'
+  ...
+# Subtest: ok 22
+ok 26 - ok 22
+  ---
+  duration_ms: 0.04993
+  type: 'test'
+  ...
+# Subtest: ok 23
+ok 27 - ok 23
+  ---
+  duration_ms: 0.050289
+  type: 'test'
+  ...
+# Subtest: ok 24
+ok 28 - ok 24
+  ---
+  duration_ms: 0.045316
+  type: 'test'
+  ...
+1..28
+# tests 29
+# suites 1
+# pass 27
+# fail 2
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 265.12483

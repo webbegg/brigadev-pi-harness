@@ -1,0 +1,66 @@
+✔ first ok (1.702217ms)
+▶ outer suite
+  ✖ inner fails (0.415768ms)
+  ✔ inner ok (0.203575ms)
+✖ outer suite (1.143686ms)
+✖ top fails (0.200493ms)
+✔ ok 0 (0.176553ms)
+✔ ok 1 (0.131859ms)
+✔ ok 2 (0.122938ms)
+✔ ok 3 (0.177428ms)
+✔ ok 4 (0.193287ms)
+✔ ok 5 (0.206499ms)
+✔ ok 6 (0.204813ms)
+✔ ok 7 (0.113176ms)
+✔ ok 8 (0.101047ms)
+✔ ok 9 (0.107856ms)
+✔ ok 10 (0.08088ms)
+✔ ok 11 (1.055041ms)
+✔ ok 12 (0.074839ms)
+✔ ok 13 (0.059884ms)
+✔ ok 14 (0.051266ms)
+✔ ok 15 (0.051054ms)
+✔ ok 16 (0.077435ms)
+✔ ok 17 (0.050766ms)
+✔ ok 18 (0.047973ms)
+✔ ok 19 (0.044866ms)
+✔ ok 20 (0.044841ms)
+✔ ok 21 (0.044576ms)
+✔ ok 22 (0.04441ms)
+✔ ok 23 (0.052106ms)
+✔ ok 24 (0.044929ms)
+ℹ tests 29
+ℹ suites 1
+ℹ pass 27
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 233.087256
+
+✖ failing tests:
+
+test at two.test.mjs:5:2
+✖ inner fails (0.415768ms)
+  Error: boom 1796924372967
+      at TestContext.<anonymous> (file:///private/tmp/bdv-check-fixture/two.test.mjs:5:34)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at node:internal/test_runner/test:1903:71
+      at node:internal/per_context/primordials:505:82
+      at new Promise (<anonymous>)
+      at new SafePromise (node:internal/per_context/primordials:479:3)
+      at node:internal/per_context/primordials:505:9
+      at Array.map (<anonymous>)
+
+test at two.test.mjs:8:1
+✖ top fails (0.200493ms)
+  Error: x
+      at TestContext.<anonymous> (file:///private/tmp/bdv-check-fixture/two.test.mjs:8:33)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Suite.postRun (node:internal/test_runner/test:1542:19)
+      at Suite.run (node:internal/test_runner/test:1921:10)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)

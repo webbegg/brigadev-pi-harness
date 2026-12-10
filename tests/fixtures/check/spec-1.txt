@@ -1,0 +1,65 @@
+▶ outer suite
+  ✖ inner fails (1.004752ms)
+  ✔ inner ok (0.231324ms)
+✖ outer suite (2.758673ms)
+✖ top fails (0.173662ms)
+✔ ok 0 (0.163491ms)
+✔ ok 1 (0.152095ms)
+✔ ok 2 (0.130019ms)
+✔ ok 3 (0.174634ms)
+✔ ok 4 (0.184993ms)
+✔ ok 5 (0.183507ms)
+✔ ok 6 (0.1866ms)
+✔ ok 7 (0.245348ms)
+✔ ok 8 (0.131335ms)
+✔ ok 9 (0.098068ms)
+✔ ok 10 (0.096244ms)
+✔ ok 11 (0.075243ms)
+✔ ok 12 (1.238577ms)
+✔ ok 13 (0.079135ms)
+✔ ok 14 (0.093987ms)
+✔ ok 15 (0.05518ms)
+✔ ok 16 (0.086972ms)
+✔ ok 17 (0.056377ms)
+✔ ok 18 (0.050885ms)
+✔ ok 19 (0.060094ms)
+✔ ok 20 (0.047182ms)
+✔ ok 21 (0.052766ms)
+✔ ok 22 (0.044556ms)
+✔ ok 23 (0.043293ms)
+✔ ok 24 (0.050784ms)
+ℹ tests 28
+ℹ suites 1
+ℹ pass 26
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 249.154963
+
+✖ failing tests:
+
+test at one.test.mjs:3:2
+✖ inner fails (1.004752ms)
+  Error: boom 1796924372144
+      at TestContext.<anonymous> (file:///private/tmp/bdv-check-fixture/one.test.mjs:3:34)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at node:internal/test_runner/test:1903:71
+      at node:internal/per_context/primordials:505:82
+      at new Promise (<anonymous>)
+      at new SafePromise (node:internal/per_context/primordials:479:3)
+      at node:internal/per_context/primordials:505:9
+      at Array.map (<anonymous>)
+
+test at one.test.mjs:6:1
+✖ top fails (0.173662ms)
+  Error: x
+      at TestContext.<anonymous> (file:///private/tmp/bdv-check-fixture/one.test.mjs:6:33)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Suite.postRun (node:internal/test_runner/test:1542:19)
+      at Suite.run (node:internal/test_runner/test:1921:10)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3)

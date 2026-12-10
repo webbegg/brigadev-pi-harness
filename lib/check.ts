@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { classifyCommand, COMMAND_KIND } from "./command-classifier.ts";
 import { readCurrentBranch } from "./commit-branch.ts";
-import { appendEvidence, buildRunRecord, type CheckContext, checkDirectory, checkKind, checkOutcome, type CheckOutcome, evidenceFile, settleRunTree } from "./evidence.ts";
+import { appendEvidence, buildRunRecord, type CheckContext, checkDirectory, checkKind, checkOutcome, type CheckOutcome, type EvidenceRecord, evidenceFile, readEvidence, type RunRecord, settleRunTree } from "./evidence.ts";
 import { repoDocsDir } from "./repo-docs.ts";
 import { riskNotice } from "./risk-map.ts";
 import type { ExecFn } from "./worktree-snapshot.ts";
@@ -240,6 +240,50 @@ export interface RunOutcome {
 	durationMs: number;
 	/** The end of the combined stdout and stderr (the file has all of it). */
 	output: string;
+	/** True when `output` lost its start to the in-memory cap. */
+	truncated: boolean;
+}
+
+// --- No progress (ecc map 1 S2) ----------------------------------------------
+
+export const NO_PROGRESS_SAME_FAILURE = "same failure after 3 edits: rank hypotheses (`diagnosis.md` §3) or stop with Needs your decision";
+
+/**
+ * One advisory line when the current test run shows no progress, else undefined. `history` is the branch's evidence log, which may
+ * hold `current` itself (it is never compared with itself). Compared records: earlier `test` runs of the same command, from the
+ * same directory (a whole-worktree source tree says nothing about `npm test` in another package), with a source tree. (a) one of them ran the same source tree with the same outcome. (b) this run fails, and so did the two compared
+ * runs just before it (`unknown` ones skipped; a pass, or a failure without a `failures` list, ends the window), on three
+ * different source trees with equal `failures`. (a) wins.
+ */
+export function noProgressLine(history: readonly EvidenceRecord[], current: RunRecord): string | undefined {
+	if (!current.srcTree || current.outcome === "unknown") return undefined;
+	const isCurrent = (record: RunRecord) => record === current || (record.ts === current.ts && record.agent === current.agent && record.srcTree === current.srcTree && record.command === current.command);
+	const compared = history.filter(
+		(record): record is RunRecord => record.type === "run" && record.kind === "test" && record.command === current.command && record.cwd === current.cwd && !!record.srcTree && !isCurrent(record),
+	);
+	const same = compared.findLast((record) => record.srcTree === current.srcTree && record.outcome === current.outcome);
+	if (same) return `unchanged code, same result as ${same.ts}`;
+	if (current.outcome !== "fail" || !current.failures) return undefined;
+	const window: RunRecord[] = [];
+	for (const record of compared.toReversed()) {
+		if (record.outcome === "unknown") continue;
+		if (record.outcome !== "fail" || !record.failures) return undefined;
+		window.push(record);
+		if (window.length === 2) break;
+	}
+	if (window.length < 2) return undefined;
+	const key = (failures: readonly string[]) => JSON.stringify(failures);
+	const trees = new Set([current, ...window].map((record) => record.srcTree));
+	return trees.size === 3 && window.every((record) => key(record.failures!) === key(current.failures!)) ? NO_PROGRESS_SAME_FAILURE : undefined;
+}
+
+/** The no-progress line for a record just appended to `file`; never throws (advisory only). */
+export function noProgressFor(file: string, current: RunRecord): string | undefined {
+	try {
+		return noProgressLine(readEvidence(file), current);
+	} catch {
+		return undefined;
+	}
 }
 
 /** An empty output file in a fresh private temp folder. */
@@ -257,6 +301,7 @@ export function runCommand(options: RunOptions): Promise<RunOutcome> {
 	return new Promise((resolve) => {
 		const fd = openSync(options.outputFile, "w", 0o600);
 		let tail = "";
+		let truncated = false;
 		let timedOut = false;
 		let aborted = false;
 		let settled = false;
@@ -312,6 +357,7 @@ export function runCommand(options: RunOptions): Promise<RunOutcome> {
 				aborted,
 				durationMs: Date.now() - started,
 				output: tail,
+				truncated,
 			});
 		};
 
@@ -322,7 +368,10 @@ export function runCommand(options: RunOptions): Promise<RunOutcome> {
 				// Keep running; the summary still has the tail.
 			}
 			tail += chunk;
-			if (tail.length > MAX_OUTPUT_CHARS) tail = tail.slice(-MAX_OUTPUT_CHARS);
+			if (tail.length > MAX_OUTPUT_CHARS) {
+				tail = tail.slice(-MAX_OUTPUT_CHARS);
+				truncated = true;
+			}
 		};
 		for (const stream of [child.stdout, child.stderr]) {
 			stream.setEncoding("utf8");
@@ -413,6 +462,7 @@ export async function runCheck(request: CheckRequest, env: CheckEnvironment): Pr
 
 	let outcome: CheckOutcome = run.timedOut || run.aborted ? "unknown" : evidenceOutcome(command, run.exitCode, { cwd: env.cwd, topLevel: before?.root });
 	let recorded = false;
+	let progress: string | undefined;
 	// Only a test run vouches for a tree: a runner the evidence recorder recognizes, or the configured/detected test command
 	// (whatever its name). Any other command (`true`, `echo ok`) says nothing about the tests, so it leaves no record.
 	const vouches = checkKind(command) === "test" || command === defaultCommand(request.focus, env);
@@ -435,13 +485,16 @@ export async function runCheck(request: CheckRequest, env: CheckEnvironment): Pr
 					command,
 					exitCode: run.exitCode,
 					output: run.output,
+					outputComplete: !run.truncated,
 				});
 				// This tool runs tests by definition, whatever the command's name: the kind and the outcome are the tool's, not the command-pattern guess.
 				record.kind = "test";
 				record.outcome = settled.note ? "unknown" : outcome;
 				outcome = record.outcome;
-				appendEvidence(evidenceFile(repoDocsDir(dir), branch), record);
+				const file = evidenceFile(repoDocsDir(dir), branch);
+				appendEvidence(file, record);
 				recorded = true;
+				progress = noProgressFor(file, record);
 			}
 		}
 	} catch {
@@ -452,7 +505,7 @@ export async function runCheck(request: CheckRequest, env: CheckEnvironment): Pr
 	// One risk line, only when the branch's tier or categories changed since the last one; never fatal.
 	const notice = await riskNotice(env.exec, dir, env.settings);
 	return {
-		text: `${vouches ? shaped : `${shaped}\n${NOT_RECORDED}`}${notice ? `\n${notice}` : ""}`,
+		text: `${vouches ? shaped : `${shaped}\n${NOT_RECORDED}`}${progress ? `\n${progress}` : ""}${notice ? `\n${notice}` : ""}`,
 		details: { command, exitCode: run.exitCode, outcome, outputFile, durationMs: run.durationMs, counts: parseCounts(run.output), recorded },
 	};
 }

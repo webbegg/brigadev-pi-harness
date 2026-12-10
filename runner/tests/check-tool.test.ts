@@ -2,6 +2,7 @@
 // end-to-end through the loop (faux model, fixture repo, evidence/docs dirs in a temp BRIGADEV_HOME so ~/.brigadev is never written).
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { evidenceFile, readEvidence, type RunRecord } from "../../lib/evidence.ts";
@@ -75,6 +76,23 @@ describe("check tool (A3)", () => {
 		const result = await call({}, { command: "node --test --test-reporter=tap /nonexistent-dir-for-check" });
 		assert.match(result.text, /^FAIL exit=/);
 		assert.equal(runs().at(-1)?.outcome, "fail");
+	});
+
+	it("adds the same no-progress line as the extension's check, and stores the failing tests of a complete TAP run (ecc map 1 S2)", async () => {
+		await call({ check: { test: "true" } });
+		const first = runs().at(-1)!;
+		const again = await call({ check: { test: "true" } });
+		assert.ok(again.text.split("\n").includes(`unchanged code, same result as ${first.ts}`), again.text);
+
+		writeFileSync(join(ws.repo, "red.test.mjs"), 'import { test } from "node:test";\ntest("red", () => { throw new Error("no"); });\n');
+		await call({}, { command: "node --test --test-reporter=tap red.test.mjs" });
+		assert.deepEqual(runs().at(-1)?.failures, ["not ok - red"]);
+
+		// Past the output cap the inline TAP line is gone: no list (review R3-001).
+		const before = runs().length;
+		await call({}, { command: `node --test --test-reporter=tap red.test.mjs; s=$?; node -e 'process.stdout.write("#".repeat(300 * 1024))'; exit $s` });
+		assert.equal(runs().length, before + 1, "the cut run is recorded");
+		assert.equal("failures" in (runs().at(-1) ?? {}), false, JSON.stringify(runs().at(-1)));
 	});
 
 	it("appends the focus to the command", async () => {

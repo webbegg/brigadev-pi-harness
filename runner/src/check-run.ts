@@ -3,7 +3,7 @@
 // Same command choice, refusal, evidence record, and result text as `runCheck`; only the spawn differs. Keep it in step with lib/check.ts.
 import { spawn } from "node:child_process";
 import { closeSync, openSync, writeSync } from "node:fs";
-import { checkRefusal, createOutputFile, evidenceOutcome, parseCounts, resolveCommand, shapeResult, type CheckDetails, type CheckEnvironment, type CheckRequest, type CheckResult, type RunOutcome } from "../../lib/check.ts";
+import { checkRefusal, createOutputFile, evidenceOutcome, noProgressFor, parseCounts, resolveCommand, shapeResult, type CheckDetails, type CheckEnvironment, type CheckRequest, type CheckResult, type RunOutcome } from "../../lib/check.ts";
 import { readCurrentBranch } from "../../lib/commit-branch.ts";
 import { appendEvidence, buildRunRecord, checkDirectory, checkKind, evidenceFile, settleRunTree, type CheckOutcome } from "../../lib/evidence.ts";
 import { repoDocsDir } from "../../lib/repo-docs.ts";
@@ -40,6 +40,7 @@ function runCommand(options: { command: string; cwd: string; timeoutMs: number; 
 	return new Promise((resolve) => {
 		const fd = openSync(options.outputFile, "w", 0o600);
 		let tail = "";
+		let truncated = false;
 		let timedOut = false;
 		let aborted = false;
 		let settled = false;
@@ -76,7 +77,7 @@ function runCommand(options: { command: string; cwd: string; timeoutMs: number; 
 			} catch {
 				// The output file is a convenience.
 			}
-			resolve({ exitCode: exit?.code ?? undefined, signal: exit?.signal ?? undefined, timedOut, aborted, durationMs: Date.now() - started, output: tail });
+			resolve({ exitCode: exit?.code ?? undefined, signal: exit?.signal ?? undefined, timedOut, aborted, durationMs: Date.now() - started, output: tail, truncated });
 		};
 		const take = (chunk: string) => {
 			try {
@@ -85,7 +86,10 @@ function runCommand(options: { command: string; cwd: string; timeoutMs: number; 
 				// Keep running; the summary still has the tail.
 			}
 			tail += chunk;
-			if (tail.length > MAX_OUTPUT_CHARS) tail = tail.slice(-MAX_OUTPUT_CHARS);
+			if (tail.length > MAX_OUTPUT_CHARS) {
+				tail = tail.slice(-MAX_OUTPUT_CHARS);
+				truncated = true;
+			}
 		};
 		for (const stream of [child.stdout, child.stderr]) {
 			stream.setEncoding("utf8");
@@ -122,6 +126,7 @@ export async function runContainedCheck(request: CheckRequest, env: ContainedChe
 
 	let outcome: CheckOutcome = run.timedOut || run.aborted ? "unknown" : evidenceOutcome(command, run.exitCode);
 	let recorded = false;
+	let progress: string | undefined;
 	const configured = resolveCommand({ focus: request.focus, cwd: env.cwd, settings: env.settings });
 	const vouches = checkKind(command) === "test" || ("command" in configured && command === configured.command);
 	if (!vouches) outcome = "unknown";
@@ -143,12 +148,15 @@ export async function runContainedCheck(request: CheckRequest, env: ContainedChe
 					command,
 					exitCode: run.exitCode,
 					output: run.output,
+					outputComplete: !run.truncated,
 				});
 				record.kind = "test";
 				record.outcome = settled.note ? "unknown" : outcome;
 				outcome = record.outcome;
-				appendEvidence(evidenceFile(repoDocsDir(dir), branch), record);
+				const file = evidenceFile(repoDocsDir(dir), branch);
+				appendEvidence(file, record);
 				recorded = true;
+				progress = noProgressFor(file, record);
 			}
 		}
 	} catch {
@@ -158,5 +166,5 @@ export async function runContainedCheck(request: CheckRequest, env: ContainedChe
 	const shaped = shapeResult({ command, exitCode: run.exitCode, signal: run.signal, timedOut: run.timedOut, aborted: run.aborted, durationMs: run.durationMs, output: run.output, outputFile });
 	const notice = await riskNotice(env.exec, dir, env.settings);
 	const details: CheckDetails = { command, exitCode: run.exitCode, outcome, outputFile, durationMs: run.durationMs, counts: parseCounts(run.output), recorded };
-	return { text: `${vouches ? shaped : `${shaped}\n${NOT_RECORDED}`}${notice ? `\n${notice}` : ""}`, details };
+	return { text: `${vouches ? shaped : `${shaped}\n${NOT_RECORDED}`}${progress ? `\n${progress}` : ""}${notice ? `\n${notice}` : ""}`, details };
 }
