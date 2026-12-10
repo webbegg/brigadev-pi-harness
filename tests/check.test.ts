@@ -5,7 +5,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { configuredTestCommand, detectTestCommand, evidenceOutcome, formatCounts, parseCounts, resolveCommand, runCheck, shapeResult, withFocus } from "../lib/check.ts";
+import { configuredTestCommand, detectTestCommand, evidenceOutcome, formatCounts, NO_PROGRESS_SAME_FAILURE, noProgressLine, parseCounts, resolveCommand, runCheck, shapeResult, withFocus } from "../lib/check.ts";
+import { evidenceFile, readEvidence, type EvidenceRecord, type RunRecord } from "../lib/evidence.ts";
+import { repoDocsDir } from "../lib/repo-docs.ts";
 import { resetRiskNotices } from "../lib/risk-map.ts";
 import type { ExecFn } from "../lib/worktree-snapshot.ts";
 
@@ -216,6 +218,78 @@ describe("evidenceOutcome", () => {
 	});
 });
 
+describe("noProgressLine (ecc map 1 S2)", () => {
+	const command = "npm test";
+	let clock = 0;
+	const rec = (srcTree: string | undefined, outcome: RunRecord["outcome"], failures?: string[], extra: Partial<RunRecord> = {}): RunRecord => ({
+		v: 1,
+		type: "run",
+		ts: `2026-12-10T10:00:${String(clock++).padStart(2, "0")}.000Z`,
+		branch: "feat/x",
+		tree: srcTree,
+		...(srcTree ? { srcTree } : {}),
+		cwd: "/r",
+		agent: "parent",
+		command,
+		kind: "test",
+		outcome,
+		tail: "",
+		...(failures ? { failures } : {}),
+		...extra,
+	});
+	const f1 = ["✖ a"];
+	const f2 = ["✖ b"];
+	/** The history as the log holds it after the append: the current record is the last one. */
+	const line = (...records: RunRecord[]) => noProgressLine(records as EvidenceRecord[], records.at(-1)!);
+
+	it("(a): an earlier run on the same source tree with the same outcome", () => {
+		const earlier = rec("s1", "fail", f1);
+		assert.equal(line(earlier, rec("s2", "pass"), rec("s1", "fail", f2)), `unchanged code, same result as ${earlier.ts}`);
+		assert.equal(line(rec("s1", "fail", f1), rec("s1", "pass")), undefined, "another outcome");
+		assert.equal(line(rec("s1", "pass", undefined, { command: "npm run lint" }), rec("s1", "pass")), undefined, "another command");
+		assert.equal(line(rec("s1", "pass", undefined, { kind: "check" }), rec("s1", "pass")), undefined, "not a test run");
+	});
+
+	it("the current record never matches itself", () => {
+		assert.equal(line(rec("s1", "pass")), undefined);
+		assert.equal(line(rec("s1", "fail", f1)), undefined);
+	});
+
+	it("a record without srcTree never matches, and a current one without it gets no line", () => {
+		assert.equal(line(rec(undefined, "pass"), rec("s1", "pass")), undefined);
+		assert.equal(line(rec("s1", "pass"), rec(undefined, "pass")), undefined);
+		assert.equal(line(rec(undefined, "fail", f1), rec("s2", "fail", f1), rec("s3", "fail", f1)), undefined);
+	});
+
+	it("(b): three consecutive failures on three source trees with the same failures", () => {
+		assert.equal(line(rec("s1", "fail", f1), rec("s2", "fail", f1), rec("s3", "fail", f1)), NO_PROGRESS_SAME_FAILURE);
+		assert.equal(NO_PROGRESS_SAME_FAILURE, "same failure after 3 edits: rank hypotheses (`diagnosis.md` §3) or stop with Needs your decision");
+		assert.equal(line(rec("s1", "fail", f1), rec("s2", "fail", f2), rec("s3", "fail", f1)), undefined, "two different failures with the same counts");
+		assert.equal(line(rec("s2", "fail", f1), rec("s3", "fail", f1)), undefined, "only two");
+	});
+
+	it("(b): a pass in between resets the window, an unknown does not", () => {
+		assert.equal(line(rec("s1", "fail", f1), rec("s2", "pass"), rec("s3", "fail", f1), rec("s4", "fail", f1)), undefined);
+		assert.equal(line(rec("s1", "fail", f1), rec("s2", "unknown"), rec("s3", "fail", f1), rec("s4", "fail", f1)), NO_PROGRESS_SAME_FAILURE);
+	});
+
+	it("(b): silent when the records have no failures, and a failing record without them ends the window", () => {
+		assert.equal(line(rec("s1", "fail"), rec("s2", "fail"), rec("s3", "fail")), undefined);
+		assert.equal(line(rec("s0", "fail", f1), rec("s1", "fail"), rec("s2", "fail", f1), rec("s3", "fail", f1)), undefined);
+	});
+
+	it("(a) wins over (b)", () => {
+		const first = rec("s1", "fail", f1);
+		assert.equal(line(first, rec("s2", "fail", f1), rec("s1", "fail", f1)), `unchanged code, same result as ${first.ts}`);
+		const a = rec("s1", "fail", f1);
+		assert.equal(line(a, rec("s2", "fail", f1), rec("s3", "fail", f1), rec("s1", "fail", f1)), `unchanged code, same result as ${a.ts}`);
+	});
+
+	it("an unknown current run gets no line", () => {
+		assert.equal(line(rec("s1", "unknown"), rec("s1", "unknown")), undefined);
+	});
+});
+
 describe("runCheck risk notice (S5)", () => {
 	const saved = process.env.BRIGADEV_HOME;
 	const exec: ExecFn = async (command, args, options) => {
@@ -255,7 +329,9 @@ describe("runCheck risk notice (S5)", () => {
 		assert.equal(first.text.split("\n").at(-1), "risk T0 → tests only");
 		const quiet = await run();
 		assert.doesNotMatch(quiet.text, /^risk /m);
-		assert.equal(quiet.text.split("\n").length, first.text.split("\n").length - 1, "the result is otherwise identical in shape");
+		// The same tree twice also adds the no-progress line (ecc map 1 S2); the shape is compared without it.
+		const shape = (text: string) => text.split("\n").filter((line) => !line.startsWith("unchanged code, same result as ")).length;
+		assert.equal(shape(quiet.text), shape(first.text) - 1, "the result is otherwise identical in shape");
 
 		write("src/render.ts");
 		assert.equal((await run()).text.split("\n").at(-1), "risk T1 → before PR: review R3, ≤2 revise rounds");
@@ -276,6 +352,15 @@ describe("runCheck risk notice (S5)", () => {
 		const result = await run(repo, failing);
 		assert.match(result.text, /^PASS exit=0 /);
 		assert.doesNotMatch(result.text, /^risk /m);
+	});
+
+	it("adds the no-progress line when the code did not change, and only then (ecc map 1 S2)", async () => {
+		write("src/progress.ts");
+		const fresh = await run();
+		assert.doesNotMatch(fresh.text, /unchanged code/);
+		const again = await run();
+		const last = readEvidence(evidenceFile(repoDocsDir(repo), "feat/x")).at(-2) as RunRecord;
+		assert.ok(again.text.split("\n").includes(`unchanged code, same result as ${last.ts}`), again.text);
 	});
 
 	it("does not add the notice to a refusal", async () => {

@@ -13,6 +13,7 @@ import {
 	checkKind,
 	checkOutcome,
 	evidenceFile,
+	failingTests,
 	outputTail,
 	readEvidence,
 } from "../lib/evidence.ts";
@@ -185,6 +186,62 @@ describe("records", () => {
 			["fail", "pass"],
 		);
 		assert.deepEqual(readEvidence(join(dir, "missing.jsonl")), []);
+	});
+});
+
+describe("failingTests: which tests failed, from either Node reporter (ecc map 1 S2)", () => {
+	const fixture = (name: string) => readFileSync(join(import.meta.dirname, "fixtures", "check", `${name}.txt`), "utf8");
+
+	it("reads TAP `not ok` lines anywhere in a complete output, without test numbers, durations, or stack positions", () => {
+		const one = failingTests(fixture("tap-1"), true);
+		assert.deepEqual(one, ["not ok - inner fails", "not ok - outer suite", "not ok - top fails"]);
+		assert.deepEqual(failingTests(fixture("tap-2"), true), one, "another run: other test numbers, stack positions, durations");
+		assert.doesNotMatch(outputTail(fixture("tap-1")), /not ok/, "the failures are more than 20 lines before the end");
+	});
+
+	it("reads the spec reporter's summary, not its inline lines", () => {
+		const one = failingTests(fixture("spec-1"));
+		assert.deepEqual(one, ["✖ inner fails", "✖ top fails"]);
+		assert.deepEqual(failingTests(fixture("spec-2")), one);
+		assert.doesNotMatch(outputTail(fixture("spec-1")), /✖ (failing tests:|inner fails)/, "the heading and the first summary line are more than 20 lines before the end");
+	});
+
+	it("tells two different failures with the same counts apart", () => {
+		assert.notDeepEqual(failingTests(fixture("tap-other"), true), failingTests(fixture("tap-1"), true));
+		assert.notDeepEqual(failingTests(fixture("spec-other")), failingTests(fixture("spec-1")));
+	});
+
+	it("has no list for TAP output that may have been cut, and keeps the spec list either way", () => {
+		assert.equal(failingTests(fixture("tap-1")), undefined);
+		assert.equal(failingTests(fixture("tap-1"), false), undefined);
+		assert.deepEqual(failingTests(fixture("spec-1"), false), ["✖ inner fails", "✖ top fails"]);
+		assert.equal(failingTests("✔ all good\nℹ pass 3\n", true), undefined, "nothing failed: no list");
+		assert.equal(failingTests("✖ crashed (2ms)\nError: boom\n", false), undefined, "spec output without the summary heading");
+	});
+
+	it("replaces durations, timestamps, stack positions, and temp paths, and strips color codes", () => {
+		const line = (n: number, ms: string, ts: string, path: string) => `not ok ${n} - waits ${ms} since ${ts} in ${path}/a.test.ts:${n}:${n + 3} duration_ms ${n * 7}.25`;
+		assert.deepEqual(
+			failingTests(line(3, "12ms", "2026-12-10T10:00:00.000Z", "/tmp/x1"), true),
+			failingTests(line(9, "4.5s", "2026-12-11T11:22:33Z", "/var/folders/ab/cd/T/y2"), true),
+		);
+		assert.deepEqual(failingTests("\u001b[31m✖ failing tests:\u001b[39m\n\n\u001b[31m✖ colored (1.2ms)\u001b[39m\n"), ["✖ colored"]);
+	});
+
+	it("removes duplicates, sorts, then keeps the first 50", () => {
+		const names = Array.from({ length: 60 }, (_, i) => `not ok ${i} - t${String(59 - i).padStart(2, "0")}`);
+		const list = failingTests([...names, names[0]].join("\n"), true) ?? [];
+		assert.equal(list.length, 50);
+		assert.equal(list[0], "not ok - t00");
+		assert.equal(list[49], "not ok - t49");
+	});
+
+	it("is stored on the run record by buildRunRecord, only when the list is complete", () => {
+		const base = { ts: "t", branch: "b", tree: "t1", cwd: "/r", agent: "parent", command: "npm test", exitCode: 1 };
+		assert.deepEqual(buildRunRecord({ ...base, output: fixture("tap-1"), outputComplete: true }).failures, ["not ok - inner fails", "not ok - outer suite", "not ok - top fails"]);
+		assert.equal("failures" in buildRunRecord({ ...base, output: fixture("tap-1") }), false, "a bash-recorded TAP run stores none");
+		assert.deepEqual(buildRunRecord({ ...base, output: fixture("spec-1") }).failures, ["✖ inner fails", "✖ top fails"]);
+		assert.equal("failures" in buildRunRecord({ ...base, output: "boom" }), false);
 	});
 });
 

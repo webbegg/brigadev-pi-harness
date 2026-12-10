@@ -11,7 +11,7 @@
  */
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { basename as executableName, blankHeredocs, segmentDirectories, tokenize, unwrap, type Segment } from "./command-classifier.ts";
 import { canonicalPath, isInside } from "./paths.ts";
@@ -63,6 +63,8 @@ export interface RunRecord {
 	tail: string;
 	/** Why the outcome could not be trusted beyond the command itself (e.g. "tree changed during run"). */
 	note?: string;
+	/** The failing tests, normalized and sorted (at most 50); only when the output gave a complete list (`failingTests`). */
+	failures?: string[];
 }
 
 /** A commit the user forced past the removed commit gate; only older logs hold these (the PR body still discloses them). */
@@ -358,7 +360,43 @@ export function outputTail(output: string, lines = TAIL_LINES): string {
 	return tail.length > TAIL_CHARS ? tail.slice(-TAIL_CHARS) : tail;
 }
 
-export function buildRunRecord(raw: { ts: string; branch: string | null; tree?: string; srcTree?: string; cwd: string; agent: string; command: string; exitCode?: number; output: string; topLevel?: string; note?: string }): RunRecord {
+const MAX_FAILURES = 50;
+const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
+const SPEC_SUMMARY = "✖ failing tests:";
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const TEMP_PATH = new RegExp(`(?:/private)?(?:/tmp/|/var/folders/|${escapeRegExp(tmpdir().replace(/\/$/, ""))}/)\\S*`, "g");
+
+/** One failing-test line without what changes between runs of the same failure: numbers, durations, times, positions, temp paths. */
+function normalizeFailure(line: string): string {
+	return line
+		.trim()
+		.replace(/^not ok \d+ - /, "not ok - ")
+		.replace(/^(✖ .*?) \([\d.]+m?s\)$/, "$1")
+		.replace(TEMP_PATH, "<tmp>")
+		.replace(/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?/g, "<time>")
+		.replace(/:\d+:\d+\b/g, ":<pos>")
+		.replace(/\bduration_ms \d+(?:\.\d+)?/g, "duration_ms <duration>")
+		.replace(/\b\d+(?:\.\d+)?m?s\b/g, "<duration>");
+}
+
+/**
+ * The failing tests a `node --test` output names, from either reporter (ecc map 1 S2), normalized, deduplicated, sorted, at most 50:
+ * the spec reporter's `✖ <name>` lines under its closing `✖ failing tests:` summary (complete whenever the heading is in `output`,
+ * since the summary ends the output), else the TAP reporter's `not ok` lines, which are inline and so complete only when
+ * `outputComplete` says nothing was cut. Undefined when there is no complete list (or nothing failed).
+ */
+export function failingTests(output: string, outputComplete?: boolean): string[] | undefined {
+	const lines = output.replace(ANSI, "").split("\n");
+	const heading = lines.findLastIndex((line) => line.trim() === SPEC_SUMMARY);
+	let found: string[];
+	if (heading >= 0) found = lines.slice(heading + 1).filter((line) => line.startsWith("✖ "));
+	else if (outputComplete) found = lines.filter((line) => /^\s*not ok \d+ - /.test(line));
+	else return undefined;
+	const list = [...new Set(found.map(normalizeFailure))].sort().slice(0, MAX_FAILURES);
+	return list.length > 0 ? list : undefined;
+}
+
+export function buildRunRecord(raw: { ts: string; branch: string | null; tree?: string; srcTree?: string; cwd: string; agent: string; command: string; exitCode?: number; output: string; topLevel?: string; note?: string; outputComplete?: boolean }): RunRecord {
 	const input = raw;
 	const record: RunRecord = {
 		v: 1,
@@ -377,6 +415,8 @@ export function buildRunRecord(raw: { ts: string; branch: string | null; tree?: 
 	if (input.note) record.note = input.note;
 	if (input.srcTree) record.srcTree = input.srcTree;
 	if (input.topLevel) record.root = input.topLevel;
+	const failures = failingTests(input.output, input.outputComplete);
+	if (failures) record.failures = failures;
 	return record;
 }
 
