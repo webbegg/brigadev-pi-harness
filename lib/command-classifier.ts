@@ -1699,6 +1699,8 @@ function classifyText(command: string, commentWords: boolean): CommandMatch[] {
 		pushOnly = false;
 		const found = classifyCommand(inner);
 		for (const match of found) markElsewhere(match);
+		// Its order against an export is unknown too: an exported hook variable anywhere in the line applies to it.
+		if (hookEnv) addHooksBypass(found);
 		matches.push(...found);
 	}
 	// Any other command beside it (a `git config`, an assignment, a wrapper, a nested shell) could change where a push lands.

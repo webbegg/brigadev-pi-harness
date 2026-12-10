@@ -287,6 +287,8 @@ describe("commits and pushes that skip git hooks (ecc map 1 S1)", () => {
 			"export HUSKY=0; git add -A; git commit -m x",
 			"HUSKY=0 bash -c 'git commit -m x'",
 			"HUSKY=0 bash -c 'bash -c \"git commit -m x\"'",
+			'export HUSKY=0 && echo "$(git commit -m x)"',
+			"export SKIP=lint; echo `git push`",
 			"git push --no-verify origin feat/x",
 			"git push --no-veri",
 			"git -c core.hooksPath=/dev/null push",
