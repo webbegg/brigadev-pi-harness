@@ -278,7 +278,8 @@ function programFromStdin(args: readonly string[]): boolean {
 	for (let i = 0; i < args.length; i++) {
 		const redirection = /^(\d*)(<<<|<<-?|<>|<&|>&|&>>?|>>|<|>)(.*)$/.exec(args[i]);
 		if (redirection) {
-			if (redirection[2] === "<" && (redirection[1] === "" || redirection[1] === "0")) return false; // a script file
+			// A script file; a `<` with no file after it is a duplication split at its `&` (`<&3`).
+			if (redirection[2] === "<" && (redirection[1] === "" || redirection[1] === "0") && (redirection[3] !== "" || i + 1 < args.length)) return false;
 			if (redirection[3] === "") i++; // its target is the next word
 			continue;
 		}

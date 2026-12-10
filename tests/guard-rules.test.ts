@@ -271,6 +271,13 @@ describe("evidence log protection", () => {
 			`bash <<EOF\ncp x ${evidence}/b.jsonl\nEOF`,
 			`cat /tmp/s.sh | sh # ${evidence}`,
 			`sh -s < /tmp/s.sh # ${evidence}`,
+			// A redirection beside a stdin shell is not its script file (round 2, R3-001).
+			`echo 'rm ${evidence}/b.jsonl' | bash 2>/dev/null`,
+			`echo 'rm ${evidence}/b.jsonl' | bash 2> /tmp/log`,
+			`echo 'rm ${evidence}/b.jsonl' | bash >> /tmp/log 2>&1`,
+			`bash <&3 # ${evidence}`,
+			// Two -c runners in one segment: the second script is read too.
+			`find /tmp -exec sh -c 'cat "$1"' sh {} \\; -exec bash -c 'rm ${evidence}/b.jsonl' \\;`,
 			`bash -o pipefail <<EOF\ncp x ${evidence}/b.jsonl\nEOF`,
 			// Other -c runners and argument runners, also behind a wrapper (round 1, R1-002).
 			`su root -c 'cp x ${evidence}/b.jsonl'`,
@@ -319,6 +326,8 @@ describe("evidence log protection", () => {
 			assert.equal(bashWritesEvidence(command, dirs, "/h", docs), true, command);
 		}
 		assert.equal(bashWritesEvidence("cat <<EOF > out.txt\nsee evidence/f.jsonl\nEOF", dirs, "/h", docs), false);
+		// Fail closed (round 2, R1-004): beside a stdin shell, every heredoc body is read, a data one too.
+		assert.equal(bashWritesEvidence("cat <<EOF > out.txt\nsee evidence/f.jsonl\nEOF\necho hi | sh", dirs, "/h", docs), true);
 		assert.equal(bashWritesEvidence("bash -c 'rm f.jsonl'", dirs, "/h", "/work/project"), false, "a script elsewhere");
 		assert.equal(bashWritesEvidence("echo x >> evidence/f.jsonl", dirs, "/h", "/work/project"), false);
 		assert.equal(bashWritesEvidence("echo x >> evidence/f.jsonl", dirs, "/h"), false);

@@ -189,7 +189,10 @@ function ghReason(args: string[]): string | undefined {
 	return undefined;
 }
 
-/** Positional words of a shell command line that are not flags or redirections: a script file. */
+/**
+ * Whether a shell may read its program from stdin: any `<` redirection (a file too: containment blocks every program it cannot read),
+ * or no `-c` script and no positional word. lib/guard-rules.ts `programFromStdin` asks a narrower question (an inline program only).
+ */
 const shellReadsStdin = (args: string[]): boolean => {
 	if (args.some((arg) => arg.startsWith("<"))) return true;
 	if (args.some((arg) => /^-[a-z]*c[a-z]*$/.test(arg))) return false; // `-c script`: expanded and read as commands
