@@ -1139,7 +1139,7 @@ function gitTargetsElsewhere(args: string[], rawArgv: string[]): boolean {
 function gitSubcommand(args: string[]): number {
 	for (let i = 0; i < args.length; i++) {
 		const a = args[i];
-		if (a === "-C" || a === "-c" || a === "--git-dir" || a === "--work-tree" || a === "--namespace") {
+		if (a === "-C" || a === "-c" || a === "--config-env" || a === "--git-dir" || a === "--work-tree" || a === "--namespace") {
 			i++;
 			continue;
 		}
@@ -1200,6 +1200,112 @@ function allowsPlainPush(rawArgv: readonly string[], before: string, commentWord
 		return (group === "pr" || group === "issue") && GH_BESIDE_PUSH.has(action);
 	}
 	return argv[0] === "git" && argv[1] === "push" && before !== "|" && plainPush(argv.slice(2)) !== undefined;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Skipping git hooks (ecc map 1 S1): its own match beside the commit or push, asked in every mode and on every branch.
+
+/** The reason of the match a commit or push that skips git hooks adds beside its own match. */
+export const HOOKS_BYPASS_REASON = "skips git hooks";
+/** The reason of a `git config` call that writes or removes a key that decides which hooks git runs. */
+export const HOOKS_PATH_REASON = "changes the git hooks path";
+const hooksMatch = (reason: string): CommandMatch => ({ kind: COMMAND_KIND.DELIVERY, reason, alwaysConfirm: true });
+
+/** Keys (case-insensitive) that decide which hooks git runs: the hooks folder, or an included config file that may set it. */
+const HOOK_KEY = /^(core\.hookspath|include\.path|includeif\..+\.path)$/i;
+/** Sections whose removal or rename drops such a key. */
+const HOOK_SECTION = /^(core|include|includeif(\..*)?)$/i;
+/** Variables that make a hook manager skip its hooks (husky, lefthook, pre-commit), or give git its config (a hooks path) from the environment. */
+const HOOK_ENV_ASSIGNMENT = /^(?:(?:HUSKY|LEFTHOOK)=(?:0|false)$|(?:HUSKY_SKIP_HOOKS|SKIP|LEFTHOOK_EXCLUDE|GIT_CONFIG_PARAMETERS|GIT_CONFIG_COUNT|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM)=)/;
+/** `--no-verify` and its unambiguous prefixes (`--no-ver` is also `--no-verbose`). */
+const NO_VERIFY = /^--no-veri(?:fy?)?$/;
+/** `git commit` options that take the next word as their value when none is attached. `-S` and `-u` take only an attached one. */
+const COMMIT_VALUE_SHORT = new Set(["m", "F", "C", "c", "t"]);
+const COMMIT_VALUE_LONG = new Set(["--message", "--file", "--reuse-message", "--reedit-message", "--fixup", "--squash", "--author", "--date", "--template", "--cleanup", "--trailer", "--pathspec-from-file"]);
+/** `git config` options that take the next word as their value. */
+const CONFIG_VALUE_OPTIONS = new Set(["-f", "--file", "--blob", "--type", "--default", "--comment", "--value"]);
+const CONFIG_SUBCOMMANDS = new Set(["get", "list", "set", "unset", "edit", "rename-section", "remove-section"]);
+const CONFIG_WRITES = new Set(["--add", "--replace-all", "--unset", "--unset-all"]);
+const EXPORTERS = new Set(["export", "declare", "typeset", "local", "readonly"]);
+
+const setsHookEnv = (words: readonly string[]): boolean => words.some((word) => HOOK_ENV_ASSIGNMENT.test(word));
+
+/** The words before the command `unwrap` found: its env assignments and wrappers (`HUSKY=0`, `env HUSKY=0`). */
+const prefixOf = (rawArgv: readonly string[], argv: readonly string[]): string[] => rawArgv.slice(0, rawArgv.length - argv.length);
+
+/** A segment that sets a hook variable for the commands after it: `export HUSKY=0`, `declare -x SKIP=x`, or a bare `HUSKY=0`. */
+function exportsHookEnv(rawArgv: string[], dynamic?: readonly number[]): boolean {
+	const { argv } = unwrap(rawArgv, dynamic);
+	if (argv.length === 0) return setsHookEnv(rawArgv);
+	return EXPORTERS.has(argv[0]) && setsHookEnv(argv.slice(1));
+}
+
+/** Adds the hook-bypass match once when `matches` hold a commit or a push: a hook variable set around them applies to them. */
+function addHooksBypass(matches: CommandMatch[]): void {
+	if (matches.some((m) => m.commit || m.reason === "git push") && !matches.some((m) => m.reason === HOOKS_BYPASS_REASON)) matches.push(hooksMatch(HOOKS_BYPASS_REASON));
+}
+
+/** `-c <key>=…`, `--config-env <key>=…`, or `--config-env=<key>=…` before the subcommand, for a hooks key. */
+function globalHooksConfig(globals: readonly string[]): boolean {
+	for (let i = 0; i < globals.length; i++) {
+		const a = globals[i];
+		const setting = a === "-c" || a === "--config-env" ? globals[++i] : a.startsWith("--config-env=") ? a.slice("--config-env=".length) : undefined;
+		if (setting !== undefined && HOOK_KEY.test(setting.split("=")[0])) return true;
+	}
+	return false;
+}
+
+/** `git commit` words that skip the hooks: `--no-verify` (or a prefix), or `-n` in a short-option cluster. A value word is never a flag. */
+function commitSkipsHooks(words: readonly string[]): boolean {
+	for (let i = 0; i < words.length; i++) {
+		const a = words[i];
+		if (a === "--") return false;
+		if (NO_VERIFY.test(a)) return true;
+		if (a.startsWith("--")) {
+			if (COMMIT_VALUE_LONG.has(a)) i++;
+			continue;
+		}
+		if (!/^-[^-]/.test(a)) continue;
+		for (let j = 1; j < a.length; j++) {
+			const letter = a[j];
+			if (letter === "n") return true;
+			if (letter === "S" || letter === "u") break;
+			if (COMMIT_VALUE_SHORT.has(letter)) {
+				if (j === a.length - 1) i++;
+				break;
+			}
+		}
+	}
+	return false;
+}
+
+/** A `git config` call whose name operand is a hooks key and that is not a read; or that removes or renames a section holding one. */
+function configChangesHooks(rest: readonly string[]): boolean {
+	const operands: string[] = [];
+	const options: string[] = [];
+	for (let i = 0; i < rest.length; i++) {
+		const a = rest[i];
+		if (CONFIG_VALUE_OPTIONS.has(a)) i++;
+		else if (a.startsWith("-")) options.push(a.split("=")[0]);
+		else operands.push(a);
+	}
+	const sub = CONFIG_SUBCOMMANDS.has(operands[0] ?? "") ? operands.shift() : undefined;
+	if (sub === "remove-section" || sub === "rename-section" || options.includes("--remove-section") || options.includes("--rename-section")) return HOOK_SECTION.test(operands[0] ?? "");
+	if (sub === "get" || sub === "list" || options.some((o) => o.startsWith("--get") || o === "--list" || o === "-l")) return false;
+	if (!HOOK_KEY.test(operands[0] ?? "")) return false;
+	return operands.length >= 2 || sub === "set" || sub === "unset" || options.some((o) => CONFIG_WRITES.has(o));
+}
+
+/** The hooks match of one git call: a hooks path change by `git config`, or a commit or push that skips the hooks. */
+function gitHooksMatch(args: string[], prefix: readonly string[], commentWords: boolean): CommandMatch | undefined {
+	const index = gitSubcommand(args);
+	if (index === -1) return undefined;
+	const sub = args[index];
+	const rest = beforeComment(args.slice(index + 1), commentWords);
+	if (sub === "config") return configChangesHooks(rest) ? hooksMatch(HOOKS_PATH_REASON) : undefined;
+	if (sub !== "commit" && sub !== "push") return undefined;
+	const flags = sub === "commit" ? commitSkipsHooks(rest) : rest.some((a) => NO_VERIFY.test(a));
+	return flags || setsHookEnv(prefix) || globalHooksConfig(args.slice(0, index)) ? hooksMatch(HOOKS_BYPASS_REASON) : undefined;
 }
 
 function classifyGit(args: string[], commentWords = false): CommandMatch | undefined {
@@ -1440,6 +1546,8 @@ function classifySegment(rawArgv: string[], before: string, scratch: ScratchCont
 			const nested = classifyCommand(script);
 			// A location variable set on the wrapper applies to every git call inside its script.
 			if (setsGitLocation(rawArgv)) for (const match of nested) markElsewhere(match);
+			// So does a hook variable (`HUSKY=0 bash -c 'git commit …'`).
+			if (setsHookEnv(prefixOf(rawArgv, argv))) addHooksBypass(nested);
 			matches.push(...nested);
 		}
 		else if (before === "|") matches.push({ kind: COMMAND_KIND.PRIVILEGED, reason: `piping into ${name} executes downloaded or generated code` });
@@ -1449,6 +1557,7 @@ function classifySegment(rawArgv: string[], before: string, scratch: ScratchCont
 	if (TEXT_COMMANDS.has(name)) return matches;
 
 	let match: CommandMatch | undefined;
+	let hooks: CommandMatch | undefined;
 	switch (name) {
 		case "rm":
 			match = classifyRm(args, rawArgv.some((a) => basename(a) === "xargs"), scratch);
@@ -1456,6 +1565,7 @@ function classifySegment(rawArgv: string[], before: string, scratch: ScratchCont
 		case "git":
 			match = classifyGit(args, commentWords);
 			if (match && (match.commit || match.push) && gitTargetsElsewhere(args, rawArgv)) markElsewhere(match);
+			hooks = gitHooksMatch(args, prefixOf(rawArgv, argv), commentWords);
 			break;
 		case "gh":
 			match = classifyGh(args);
@@ -1537,6 +1647,7 @@ function classifySegment(rawArgv: string[], before: string, scratch: ScratchCont
 			if (/^mkfs(\.|$)/.test(name)) match = { kind: COMMAND_KIND.DESTRUCTIVE, reason: "mkfs formats a filesystem", hardDeny: true };
 	}
 	if (match) matches.push(match);
+	if (hooks) matches.push(hooks);
 
 	const text = argv.join(" ");
 	for (const [pattern, reason] of SQL_PATTERNS) {
@@ -1572,11 +1683,15 @@ function classifyText(command: string, commentWords: boolean): CommandMatch[] {
 	const text = blankHeredocs(command);
 	const scratch = scratchContext(text);
 	let pushOnly = true;
+	let hookEnv = false;
 	for (const segment of tokenize(text)) {
 		const found = classifySegment(segment.argv, segment.before, scratch, commentWords, segment.dynamic);
 		if (moved) for (const match of found) markElsewhere(match);
+		// `export HUSKY=0 && git commit …`: an exported hook variable applies to every later commit or push.
+		if (hookEnv) addHooksBypass(found);
 		matches.push(...found);
 		moved ||= changesCommitTarget(segment.argv, segment.dynamic);
+		hookEnv ||= exportsHookEnv(segment.argv, segment.dynamic);
 		pushOnly &&= allowsPlainPush(segment.argv, segment.before, commentWords);
 	}
 	// What a backtick or a quoted `$(…)` runs is a command too (#104). Its order against a move is unknown, and a push in it or beside it is not plain.
@@ -1584,6 +1699,8 @@ function classifyText(command: string, commentWords: boolean): CommandMatch[] {
 		pushOnly = false;
 		const found = classifyCommand(inner);
 		for (const match of found) markElsewhere(match);
+		// Its order against an export is unknown too: an exported hook variable anywhere in the line applies to it.
+		if (hookEnv) addHooksBypass(found);
 		matches.push(...found);
 	}
 	// Any other command beside it (a `git config`, an assignment, a wrapper, a nested shell) could change where a push lands.

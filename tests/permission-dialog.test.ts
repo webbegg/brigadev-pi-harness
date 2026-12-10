@@ -182,6 +182,20 @@ describe("commandDialog", () => {
 	});
 });
 
+describe("skipping git hooks has its own words (ecc map 1 S1)", () => {
+	const hooks = (command: string) => classifyCommand(command).find((m) => /git hooks/.test(m.reason))!;
+	it("a hook bypass and a hooks path change are High, never a session grant, and leave the commit and push profiles as they were", () => {
+		for (const command of ["git commit --no-verify -m x", "git config --unset core.hooksPath", "git push --no-verify"]) {
+			const profile = profileFor(hooks(command));
+			assert.deepEqual([profile.action, profile.level], ["skip the project's git hooks", "High"], command);
+		}
+		const push = classifyCommand("git push --no-verify");
+		assert.equal(profileFor(push.find((m) => m.reason === "git push")!).action, "push commits to the remote");
+		assert.equal(commandDialog("git push --no-verify", push).sessionLabel, undefined);
+		assert.match(commandDialog("git commit -n -m x", classifyCommand("git commit -n -m x")).title, /skip the project's git hooks/);
+	});
+});
+
 describe("gh writes outside PRs and issues have their own words", () => {
 	const profile = (command: string) => profileFor(classifyCommand(command)[0]!);
 	it("names secrets, settings, visibility, workflows, and gists, never the unknown profile", () => {

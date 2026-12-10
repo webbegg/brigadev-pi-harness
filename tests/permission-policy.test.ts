@@ -18,6 +18,15 @@ describe("decideCommand", () => {
 		assert.equal(decide("gh issue create --fill", PERMISSION_MODE.YOLO), "allow");
 	});
 
+	it("a commit or push that skips git hooks, and a git config change of the hooks path, ask in yolo too (ecc map 1 S1)", () => {
+		for (const command of ["git commit --no-verify -m x", "git commit -n -m x", "LEFTHOOK=0 git commit -m x", "GIT_CONFIG_GLOBAL=/tmp/g git commit -m x", "git -c core.hooksPath=/dev/null commit -m x", "git config --unset core.hooksPath"]) {
+			assert.equal(decide(command, PERMISSION_MODE.YOLO), "confirm", command);
+			assert.equal(decide(command, PERMISSION_MODE.NORMAL), "confirm", command);
+		}
+		assert.equal(decide("git commit -m -n", PERMISSION_MODE.YOLO), "allow");
+		for (const mode of [PERMISSION_MODE.NORMAL, PERMISSION_MODE.YOLO]) assert.match(MODE_PROMPT[mode], /hook-skipping commits/i, mode);
+	});
+
 	it("a push and a PR creation always ask the user, in yolo too, and chained after a waived commit", () => {
 		for (const command of ["git push", "git push -u origin feat/x", "gh pr create --fill", "gh pr new --fill", "git commit -m x && git push"]) {
 			assert.equal(decide(command, PERMISSION_MODE.NORMAL), "confirm", command);

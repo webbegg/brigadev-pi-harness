@@ -21,7 +21,7 @@ import { join, relative, resolve } from "node:path";
 import { defineExtension, hook, ToolTask } from "@earendil-works/pi-durable";
 import type { ToolHookCall } from "@earendil-works/pi-durable";
 import { extractWriteTargets } from "../../lib/bash-writes.ts";
-import { basename, blankHeredocs, classifyCommand, COMMAND_KIND, hiddenSubstitutions, SHELLS, tokenize, unwrap } from "../../lib/command-classifier.ts";
+import { basename, blankHeredocs, classifyCommand, COMMAND_KIND, HOOKS_BYPASS_REASON, HOOKS_PATH_REASON, hiddenSubstitutions, SHELLS, tokenize, unwrap } from "../../lib/command-classifier.ts";
 import { checkRefusal, resolveCommand } from "../../lib/check.ts";
 import { onFeatureBranch, readBranchFacts, type BranchFacts } from "../../lib/commit-branch.ts";
 import { bashWritesEvidence, CHECK_TOOL, decideBashCommand, decideFileAccess, EVIDENCE_BLOCK, isProtectedPath, sensitiveWords, shellCallOf } from "../../lib/guard-rules.ts";
@@ -68,6 +68,11 @@ export const needsYou = (reason: string, approvable = false): string =>
 
 const DELIVERY_BLOCK = (what: string): string =>
 	`Blocked by brigadev runner: the runner owns PR delivery (${what}). The worker never pushes, merges, publishes, or runs gh pr/release commands; commit on the branch and stop.`;
+
+/** A commit or push that skips git hooks, or a hooks path change: not delivery, but never run by the worker. */
+export const HOOKS_BLOCK =
+	"Blocked by brigadev runner: skips git hooks: commit without --no-verify or hook overrides (the runner already runs worker commands without hooks).";
+const isHooksMatch = (reason: string): boolean => reason === HOOKS_BYPASS_REASON || reason === HOOKS_PATH_REASON;
 
 const asRecord = (value: unknown): Record<string, unknown> => (value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {});
 
@@ -140,6 +145,7 @@ const TOO_DEEP = "a command nested too deep to inspect";
 /** Why the runner, not the worker, delivers this command (push, merge, publish, PR/release/issue writes), or undefined. */
 export function deliveryReason(command: string): string | undefined {
 	for (const match of classifyCommand(command)) {
+		if (isHooksMatch(match.reason)) continue;
 		if (match.kind === COMMAND_KIND.PUBLISH) return match.reason;
 		if (match.kind === COMMAND_KIND.DELIVERY && !match.commit) return match.reason;
 		if (match.kind === COMMAND_KIND.DESTRUCTIVE && /^git push\b/.test(match.reason)) return match.reason;
@@ -320,6 +326,8 @@ export function createGuard(options: GuardOptions) {
 
 		const delivery = deliveryReason(command);
 		if (delivery) return DELIVERY_BLOCK(delivery);
+		// Before the containment rules, which would block `-c`, `--config-env`, and `git config` writes with their generic reasons.
+		if (classifyCommand(command).some((match) => isHooksMatch(match.reason))) return HOOKS_BLOCK;
 
 		// B1/B3, the first layer (best effort; the barrier is the contained environment and the integrity check): git config and plumbing, gh api writes in any
 		// spelling, credential variables and stores, a shell fed a heredoc. The worker and the verifier alike. (The verifier's own rules ran first.)

@@ -2,7 +2,7 @@
 // "What" and "Risk" come from the guard (the command's classification), so they hold even when the agent says nothing;
 // "Why" is the agent's own `# why: <reason>` comment on the command.
 
-import { blankHeredocs, COMMAND_KIND, shellComments, type CommandMatch } from "./command-classifier.ts";
+import { blankHeredocs, COMMAND_KIND, HOOKS_BYPASS_REASON, HOOKS_PATH_REASON, shellComments, type CommandMatch } from "./command-classifier.ts";
 import { commandPreview } from "./permission-policy.ts";
 
 export type RiskLevel = "Low" | "Medium" | "High";
@@ -349,6 +349,17 @@ const ALIAS: RiskProfile = {
 	undoBrief: "can be deleted; what it ran stays",
 	affectsBrief: "every later gh command",
 };
+/** A commit or push without the project's git hooks, or a change of which hooks git runs (ecc map 1 S1). */
+const HOOKS_BYPASS: RiskProfile = {
+	action: "skip the project's git hooks",
+	what: "Commits or pushes without the project's git hooks (lint, tests, secret scans), or changes which hooks git runs.",
+	level: "High",
+	risk: "The checks the project relies on do not run: broken, unformatted, or secret-bearing changes can land unnoticed.",
+	undo: "The commit can be amended or reverted and the setting set back, but nothing re-runs the skipped hooks on what already landed.",
+	affects: "This repository, and everyone who relies on its hooks.",
+	undoBrief: "the skipped checks never run",
+	affectsBrief: "this repository",
+};
 /** A guarded action this file has no words for yet: never shown as harmless. */
 const UNKNOWN: RiskProfile = {
 	action: "run an action the guard flags",
@@ -374,6 +385,7 @@ export function profileFor(match: CommandMatch): RiskProfile {
 		case COMMAND_KIND.PUBLISH:
 			return /^gh pr merge$|merges a PR/.test(reason) ? MERGE : PUBLISH;
 		case COMMAND_KIND.DELIVERY:
+			if (reason === HOOKS_BYPASS_REASON || reason === HOOKS_PATH_REASON) return HOOKS_BYPASS;
 			if (match.commit) return COMMIT;
 			if (/^git (subtree )?push$|pushes to a remote branch/.test(reason)) return PUSH;
 			if (/^gh repo create --push$/.test(reason)) return REPO_PUSH;
