@@ -197,6 +197,8 @@ describe("bash decision", () => {
 describe("evidence log protection", () => {
 	const docs = "/h/.brigadev/repo";
 	const evidence = `${docs}/evidence`;
+	/** `core` run through `depth` nested `bash -c "…"` script strings, escaped as bash reads them. */
+	const nestShells = (depth: number, core: string) => Array.from({ length: depth }).reduce<string>((inner) => `bash -c "${inner.replace(/[\\"$`]/g, (ch) => `\\${ch}`)}"`, core);
 	const input = (overrides: Partial<FileAccessInput> & { absolutePath: string }): FileAccessInput => ({ isChild: false, projectRoot: "/work/project", docsDir: docs, sensitive: false, readOnly: false, surfaces: undefined, ...overrides });
 
 	it("blocks write and edit tool calls into the evidence folder and its children", () => {
@@ -267,7 +269,22 @@ describe("evidence log protection", () => {
 			`echo 'cp x ${evidence}/b.jsonl' | bash`,
 			`bash <<< 'cp x ${evidence}/b.jsonl'`,
 			`bash <<EOF\ncp x ${evidence}/b.jsonl\nEOF`,
-			`sh < /tmp/s.sh # ${evidence}`,
+			`cat /tmp/s.sh | sh # ${evidence}`,
+			`sh -s < /tmp/s.sh # ${evidence}`,
+			`bash -o pipefail <<EOF\ncp x ${evidence}/b.jsonl\nEOF`,
+			// Other -c runners and argument runners, also behind a wrapper (round 1, R1-002).
+			`su root -c 'cp x ${evidence}/b.jsonl'`,
+			`flock /tmp/l -c 'cp x ${evidence}/b.jsonl'`,
+			`script -qc 'rm ${evidence}/b.jsonl' /dev/null`,
+			`watch 'cp x ${evidence}/b.jsonl'`,
+			`command eval "rm ${evidence}/b.jsonl"`,
+			`exec bash -c 'rm ${evidence}/b.jsonl'`,
+			`tcsh -c 'rm ${evidence}/b.jsonl'`,
+			`bash -c -- 'rm ${evidence}/b.jsonl'`,
+			`sudo -u root sh -c 'rm ${evidence}/b.jsonl'`,
+			// Five script strings deep: counted as a write without reading it (fail closed; R3-001).
+			nestShells(5, `cat ${evidence}/b.jsonl`),
+			nestShells(4, `cp x ${evidence}/b.jsonl`),
 			// Textual, like the bare spelling (`rm -rf build && cat …`): a write command in the script beside a named evidence path.
 			`sh -c 'cd /tmp && rm -rf build' && cat ${evidence}/b.jsonl`,
 		]) {
@@ -277,7 +294,9 @@ describe("evidence log protection", () => {
 
 	it("lets bash read the evidence", () => {
 		for (const command of [`cat ${evidence}/b.jsonl`, `grep fail ${evidence}/b.jsonl | tail -3`, `ls -la ~/.brigadev/repo/evidence`, `jq . ${evidence}/b.jsonl 2>&1`, `tail -n 5 ${evidence}/b.jsonl 2>/dev/null`, `wc -l $HOME/.brigadev/repo/evidence/b.jsonl`, `echo \`cat ${evidence}/b.jsonl\``, `n="$(wc -l < ${evidence}/b.jsonl)"`, `echo "\`ls ~/.brigadev/repo/evidence\`"`, `echo '\`cp x ${evidence}/b.jsonl\`'`, `cat <<'X'\n\`cp x ${evidence}/b.jsonl\`\nX`, `echo "$(echo "$(echo "$(echo "$(cat ${evidence}/b.jsonl)")")")"`,
-			`bash -c 'cat ${evidence}/b.jsonl'`, `eval "wc -l ${evidence}/b.jsonl"`, `bash -c 'ls ${evidence}' 2>&1`, `grep -c bash ${evidence}/b.jsonl`, `jq . ${evidence}/b.jsonl | grep sh`, `bash scripts/report.sh ${evidence}/b.jsonl`]) {
+			`bash -c 'cat ${evidence}/b.jsonl'`, `eval "wc -l ${evidence}/b.jsonl"`, `bash -c 'ls ${evidence}' 2>&1`, `grep -c bash ${evidence}/b.jsonl`, `jq . ${evidence}/b.jsonl | grep sh`, `bash scripts/report.sh ${evidence}/b.jsonl`,
+			// A script file with stdin redirected, a shell word that is data, shell options (round 1, R1-003, R1-004).
+			`bash scripts/report.sh < ${evidence}/b.jsonl`, `sh < scripts/report.sh # ${evidence}`, `grep -e bash -e "cp x" ${evidence}/b.jsonl`, `bash -o pipefail scripts/x.sh ${evidence}`, nestShells(4, `cat ${evidence}/b.jsonl`)]) {
 			assert.equal(bashWritesEvidence(command, dirs), false, command);
 		}
 	});
@@ -295,6 +314,11 @@ describe("evidence log protection", () => {
 		assert.equal(bashWritesEvidence("echo x >> ../evidence/f.jsonl", dirs, "/h", `${docs}/tasks`), true);
 		assert.equal(bashWritesEvidence("cat evidence/f.jsonl", dirs, "/h", docs), false);
 		assert.equal(bashWritesEvidence("bash -c 'cat evidence/f.jsonl'", dirs, "/h", docs), false);
+		// A heredoc a shell runs is its program; one that is data stays data (round 1, verify B1).
+		for (const command of ["bash <<EOF\nrm evidence/f.jsonl\nEOF", "cat <<EOF | sh\nrm evidence/f.jsonl\nEOF", "sh <<'X'\ncp /tmp/f ./evidence/f.jsonl\nX"]) {
+			assert.equal(bashWritesEvidence(command, dirs, "/h", docs), true, command);
+		}
+		assert.equal(bashWritesEvidence("cat <<EOF > out.txt\nsee evidence/f.jsonl\nEOF", dirs, "/h", docs), false);
 		assert.equal(bashWritesEvidence("bash -c 'rm f.jsonl'", dirs, "/h", "/work/project"), false, "a script elsewhere");
 		assert.equal(bashWritesEvidence("echo x >> evidence/f.jsonl", dirs, "/h", "/work/project"), false);
 		assert.equal(bashWritesEvidence("echo x >> evidence/f.jsonl", dirs, "/h"), false);

@@ -8,7 +8,7 @@
 //   - credential stores by name (`security`, `.git-credentials`, `.netrc`, `.config/gh`, `hosts.yml`, `credential-osxkeychain`);
 //   - a shell that reads its program from stdin (a heredoc, a pipe): opaque, so blocked.
 // The verifier (read-only) also may not write through a flag (`--output`, `--ext-diff`, `--textconv`) or run an interpreter with inline code.
-import { basename, blankHeredocs, hiddenSubstitutions, SHELLS, shellReadsStdin, tokenize, unwrap } from "../../lib/command-classifier.ts";
+import { basename, blankHeredocs, hiddenSubstitutions, SHELLS, tokenize, unwrap } from "../../lib/command-classifier.ts";
 
 const BLOCK = (what: string, why = "the runner contains the agent's credentials"): string => `Blocked by brigadev guard: ${what} (${why}). Use plain git for local work and commit on the branch; the runner pushes and opens the PR.`;
 
@@ -188,6 +188,14 @@ function ghReason(args: string[]): string | undefined {
 	if (group === "api") return ghApiReason(args.slice(at + 1));
 	return undefined;
 }
+
+/** Positional words of a shell command line that are not flags or redirections: a script file. */
+const shellReadsStdin = (args: string[]): boolean => {
+	if (args.some((arg) => arg.startsWith("<"))) return true;
+	if (args.some((arg) => /^-[a-z]*c[a-z]*$/.test(arg))) return false; // `-c script`: expanded and read as commands
+	if (args.includes("-s")) return true;
+	return !args.some((arg) => !arg.startsWith("-"));
+};
 
 /**
  * Why a command may not run for an agent that holds the user's credentials (worker and verifier alike), or undefined. Best effort: see the file header.

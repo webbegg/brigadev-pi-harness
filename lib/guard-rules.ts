@@ -5,7 +5,7 @@
 import { existsSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { basename as executableName, blankHeredocs, classifyCommand, hiddenSubstitutions, SHELLS, shellReadsStdin, tokenize, unwrap } from "./command-classifier.ts";
+import { basename as executableName, blankComments, blankHeredocs, classifyCommand, hiddenSubstitutions, SHELLS, tokenize, unwrap } from "./command-classifier.ts";
 import { type BranchFacts, decideWithBranchRule } from "./commit-branch.ts";
 import { isWithinSurfaces } from "./edit-surfaces.ts";
 import { canonicalPath, expandHome, isInside } from "./paths.ts";
@@ -229,8 +229,11 @@ function evidenceReferences(evidenceDirs: readonly string[], home: string): { li
 	return { literals, pattern: /\.brigadev\/[^\s'"]*\/?evidence(?![\w-])/ };
 }
 
-/** A command that starts in `cwd` (a bg_start working directory) reaches the evidence folder by a relative word, or starts inside it. */
-function reachesEvidenceFromCwd(text: string, evidenceDirs: readonly string[], cwd: string): boolean {
+/**
+ * A command that starts in `cwd` (a bg_start working directory) reaches the evidence folder by a relative word, or starts inside it.
+ * `text` has its heredoc bodies blanked; when a shell reads its program from stdin, the bodies of `raw` are read too (`bash <<EOF`).
+ */
+function reachesEvidenceFromCwd(text: string, evidenceDirs: readonly string[], cwd: string, raw: string = text): boolean {
 	const dirs = evidenceDirs.map((dir) => canonicalPath(dir));
 	const inEvidence = (path: string) => dirs.some((dir) => isInside(dir, path));
 	if (inEvidence(canonicalPath(cwd))) return true;
@@ -244,7 +247,7 @@ function reachesEvidenceFromCwd(text: string, evidenceDirs: readonly string[], c
 		// A shell reading stdin may run any word of the command (`echo 'rm evidence/f' | sh`).
 		return [...inner, ...(stdinShell ? words : [])].some((next) => depth >= MAX_SUBSTITUTION_DEPTH || reaches(blankHeredocs(next), depth + 1));
 	};
-	return reaches(text, 0);
+	return reaches(text, 0) || (raw !== text && innerCommands(text).stdinShell && reaches(raw, 0));
 }
 
 /** How deep `shellWrites` follows substitutions and script strings inside each other; deeper ones count as a write (fail closed). */
@@ -252,30 +255,76 @@ const MAX_SUBSTITUTION_DEPTH = 4;
 
 /**
  * A word that may hold a command line of its own: one with a blank. A bare word is read where it stands, and a redirection in a script
- * is already seen in the raw text (`2>` alone is not a script).
+ * is already seen in the raw text (`2>` alone is not a script). A script that spells its blanks otherwise (`rm${IFS}f`) is not read.
  */
 const SCRIPT_LIKE = /\s/;
+
+/** Shells, which run a `-c` script or read their program from stdin. */
+const SCRIPT_SHELLS = new Set([...SHELLS, "ash", "csh", "tcsh", "mksh"]);
+/** Commands whose `-c` flag takes a script string: the shells, and `su`, `runuser`, `flock`, `script`. */
+const DASH_C_RUNNERS = new Set([...SCRIPT_SHELLS, "su", "runuser", "flock", "script"]);
+/** Commands whose arguments are a script string at a command's start: `eval "…"`, `watch '…'`. */
+const ARGUMENT_RUNNERS = new Set(["eval", "watch"]);
+const DASH_C = /^-[A-Za-z]*c[A-Za-z]*$/;
+
+/**
+ * Whether a shell given these arguments reads an inline program from stdin (`| bash`, `bash -s`, `bash <<EOF`, `bash <<< …`): no `-c`
+ * script and no script file. `sh < f` runs the file f, like `sh f`; another redirection and its target are not a script file, so
+ * `bash x.sh 2> log` runs x.sh.
+ */
+function programFromStdin(args: readonly string[]): boolean {
+	if (args.some((arg) => DASH_C.test(arg))) return false;
+	if (args.includes("-s")) return true;
+	for (let i = 0; i < args.length; i++) {
+		const redirection = /^(\d*)(<<<|<<-?|<>|<&|>&|&>>?|>>|<|>)(.*)$/.exec(args[i]);
+		if (redirection) {
+			if (redirection[2] === "<" && (redirection[1] === "" || redirection[1] === "0")) return false; // a script file
+			if (redirection[3] === "") i++; // its target is the next word
+			continue;
+		}
+		if (/^[-+][oO]$/.test(args[i])) i++; // `-o pipefail`: an option and its value
+		else if (!args[i].startsWith("-") && !args[i].startsWith("+")) return false;
+	}
+	return true;
+}
 
 /**
  * What else a shell command string runs, read like its own words:
  * - what a substitution runs (`hiddenSubstitutions`);
- * - the script string after a shell or `eval` word: `bash -c '…'`, `sh -c`, `eval "…"`, also behind `sudo`, `xargs`, or `find -exec`.
- *   It is textual, like WRITE_COMMANDS: every multi-word word after the shell or `eval` counts.
+ * - the script string of a `-c` flag after a shell or other `-c` runner word, anywhere in the command (`bash -c '…'`, `sudo -u root sh -c`,
+ *   `find -exec sh -c`, `su u -c`, `flock f -c`);
+ * - the arguments of `eval` and `watch` at a command's start (behind `command`, `exec`, `sudo`).
+ * Textual, like WRITE_COMMANDS: every multi-word word after the flag or the runner counts.
  * `stdinShell` is set when a shell at a command's start reads its program from stdin, which no word shows for sure (`| bash`, `bash <<EOF`,
  * `bash <<< …`). `words` are then the command's multi-word words, any of which may be that program.
  */
 function innerCommands(text: string): { inner: string[]; stdinShell: boolean; words: string[] } {
-	const inner = hiddenSubstitutions(text);
+	const inner = new Set(hiddenSubstitutions(text));
 	const words: string[] = [];
 	let stdinShell = false;
+	const scripts = (list: readonly string[]) => {
+		for (const word of list) if (SCRIPT_LIKE.test(word)) inner.add(word);
+	};
 	for (const segment of tokenize(text)) {
-		words.push(...segment.argv.filter((word) => SCRIPT_LIKE.test(word)));
-		const { argv } = unwrap(segment.argv, segment.dynamic);
-		if (argv.length > 0 && SHELLS.has(executableName(argv[0])) && shellReadsStdin(argv.slice(1))) stdinShell = true;
-		const at = segment.argv.findIndex((word) => SHELLS.has(executableName(word)) || executableName(word) === "eval");
-		if (at >= 0) inner.push(...segment.argv.slice(at + 1).filter((word) => SCRIPT_LIKE.test(word)));
+		const { argv } = segment;
+		words.push(...argv.filter((word) => SCRIPT_LIKE.test(word)));
+		const command = unwrap(argv, segment.dynamic).argv;
+		const name = command.length > 0 ? executableName(command[0]) : "";
+		if (ARGUMENT_RUNNERS.has(name)) scripts(command.slice(1));
+		for (let i = 0; i < argv.length; i++) {
+			if (!DASH_C_RUNNERS.has(executableName(argv[i]))) continue;
+			const flag = argv.findIndex((word, j) => j > i && DASH_C.test(word));
+			if (flag === -1) continue;
+			scripts(argv.slice(flag + 1));
+			break;
+		}
 	}
-	return { inner, stdinShell, words };
+	// Without comments, whose words would pass for a script file (`echo … | sh # note`): blanking can only find more stdin shells.
+	for (const segment of tokenize(blankComments(text))) {
+		const command = unwrap(segment.argv, segment.dynamic).argv;
+		if (command.length > 0 && SCRIPT_SHELLS.has(executableName(command[0])) && programFromStdin(command.slice(1))) stdinShell = true;
+	}
+	return { inner: [...inner], stdinShell, words };
 }
 
 /**
@@ -290,7 +339,7 @@ export function bashWritesEvidence(command: string, evidenceDirs: readonly strin
 	const references = evidenceReferences(evidenceDirs, home);
 	const text = blankHeredocs(command);
 	const named = references.literals.some((literal) => command.includes(literal)) || references.pattern.test(command);
-	if (!named && !(cwd !== undefined && reachesEvidenceFromCwd(text, evidenceDirs, cwd))) return false;
+	if (!named && !(cwd !== undefined && reachesEvidenceFromCwd(text, evidenceDirs, cwd, command))) return false;
 	return shellWrites(text);
 }
 
