@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { configuredTestCommand, detectTestCommand, evidenceOutcome, formatCounts, NO_PROGRESS_SAME_FAILURE, noProgressLine, parseCounts, resolveCommand, runCheck, shapeResult, withFocus } from "../lib/check.ts";
+import { configuredTestCommand, createOutputFile, detectTestCommand, evidenceOutcome, formatCounts, NO_PROGRESS_SAME_FAILURE, noProgressLine, parseCounts, resolveCommand, runCheck, runCommand, shapeResult, withFocus } from "../lib/check.ts";
 import { evidenceFile, readEvidence, type EvidenceRecord, type RunRecord } from "../lib/evidence.ts";
 import { repoDocsDir } from "../lib/repo-docs.ts";
 import { resetRiskNotices } from "../lib/risk-map.ts";
@@ -248,6 +248,7 @@ describe("noProgressLine (ecc map 1 S2)", () => {
 		assert.equal(line(rec("s1", "fail", f1), rec("s1", "pass")), undefined, "another outcome");
 		assert.equal(line(rec("s1", "pass", undefined, { command: "npm run lint" }), rec("s1", "pass")), undefined, "another command");
 		assert.equal(line(rec("s1", "pass", undefined, { kind: "check" }), rec("s1", "pass")), undefined, "not a test run");
+		assert.equal(line(rec("s1", "pass", undefined, { cwd: "/r/packages/a" }), rec("s1", "pass")), undefined, "another directory (review R3-002)");
 	});
 
 	it("the current record never matches itself", () => {
@@ -361,6 +362,29 @@ describe("runCheck risk notice (S5)", () => {
 		const again = await run();
 		const last = readEvidence(evidenceFile(repoDocsDir(repo), "feat/x")).at(-2) as RunRecord;
 		assert.ok(again.text.split("\n").includes(`unchanged code, same result as ${last.ts}`), again.text);
+	});
+
+	it("(b) end to end: the third failing run of the same tests on a new source tree gets the line (ecc map 1 S2, review R3-001)", async () => {
+		// The failing test lives outside the repository, so only the edits below change the source tree.
+		const red = join(root, "red.test.mjs");
+		writeFileSync(red, 'import { test } from "node:test";\ntest("same red", () => { throw new Error("no"); });\n');
+		const settings = { check: { test: `node --test --test-reporter=tap ${red}` } };
+		const lastRun = () => readEvidence(evidenceFile(repoDocsDir(repo), "feat/x")).at(-1) as RunRecord;
+		for (let edit = 1; edit <= 3; edit++) {
+			write(`src/red${edit}.ts`);
+			const result = await runCheck({}, { cwd: repo, exec, agent: "parent", settings });
+			assert.equal(lastRun().outcome, "fail");
+			assert.deepEqual(lastRun().failures, ["not ok - same red"]);
+			assert.equal(result.text.split("\n").includes(NO_PROGRESS_SAME_FAILURE), edit === 3, `edit ${edit}: ${result.text}`);
+		}
+	});
+
+	it("runCommand says when the output cap cut the kept output (review R3-001)", async () => {
+		const run = (bytes: number) => runCommand({ command: `node -e 'process.stdout.write("#".repeat(${bytes}))'`, cwd: repo, timeoutMs: 30_000, outputFile: createOutputFile() });
+		assert.equal((await run(10)).truncated, false);
+		const cut = await run(300 * 1024);
+		assert.equal(cut.truncated, true);
+		assert.equal(cut.output.length, 256 * 1024);
 	});
 
 	it("does not add the notice to a refusal", async () => {

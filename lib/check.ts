@@ -250,8 +250,8 @@ export const NO_PROGRESS_SAME_FAILURE = "same failure after 3 edits: rank hypoth
 
 /**
  * One advisory line when the current test run shows no progress, else undefined. `history` is the branch's evidence log, which may
- * hold `current` itself (it is never compared with itself). Compared records: earlier `test` runs of the same command with a
- * source tree. (a) one of them ran the same source tree with the same outcome. (b) this run fails, and so did the two compared
+ * hold `current` itself (it is never compared with itself). Compared records: earlier `test` runs of the same command, from the
+ * same directory (a whole-worktree source tree says nothing about `npm test` in another package), with a source tree. (a) one of them ran the same source tree with the same outcome. (b) this run fails, and so did the two compared
  * runs just before it (`unknown` ones skipped; a pass, or a failure without a `failures` list, ends the window), on three
  * different source trees with equal `failures`. (a) wins.
  */
@@ -259,7 +259,7 @@ export function noProgressLine(history: readonly EvidenceRecord[], current: RunR
 	if (!current.srcTree || current.outcome === "unknown") return undefined;
 	const isCurrent = (record: RunRecord) => record === current || (record.ts === current.ts && record.agent === current.agent && record.srcTree === current.srcTree && record.command === current.command);
 	const compared = history.filter(
-		(record): record is RunRecord => record.type === "run" && record.kind === "test" && record.command === current.command && !!record.srcTree && !isCurrent(record),
+		(record): record is RunRecord => record.type === "run" && record.kind === "test" && record.command === current.command && record.cwd === current.cwd && !!record.srcTree && !isCurrent(record),
 	);
 	const same = compared.findLast((record) => record.srcTree === current.srcTree && record.outcome === current.outcome);
 	if (same) return `unchanged code, same result as ${same.ts}`;

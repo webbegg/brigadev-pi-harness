@@ -87,6 +87,12 @@ describe("check tool (A3)", () => {
 		writeFileSync(join(ws.repo, "red.test.mjs"), 'import { test } from "node:test";\ntest("red", () => { throw new Error("no"); });\n');
 		await call({}, { command: "node --test --test-reporter=tap red.test.mjs" });
 		assert.deepEqual(runs().at(-1)?.failures, ["not ok - red"]);
+
+		// Past the output cap the inline TAP line is gone: no list (review R3-001).
+		const before = runs().length;
+		await call({}, { command: `node --test --test-reporter=tap red.test.mjs; s=$?; node -e 'process.stdout.write("#".repeat(300 * 1024))'; exit $s` });
+		assert.equal(runs().length, before + 1, "the cut run is recorded");
+		assert.equal("failures" in (runs().at(-1) ?? {}), false, JSON.stringify(runs().at(-1)));
 	});
 
 	it("appends the focus to the command", async () => {
