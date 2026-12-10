@@ -197,6 +197,8 @@ describe("bash decision", () => {
 describe("evidence log protection", () => {
 	const docs = "/h/.brigadev/repo";
 	const evidence = `${docs}/evidence`;
+	/** `core` run through `depth` nested `bash -c "…"` script strings, escaped as bash reads them. */
+	const nestShells = (depth: number, core: string) => Array.from({ length: depth }).reduce<string>((inner) => `bash -c "${inner.replace(/[\\"$`]/g, (ch) => `\\${ch}`)}"`, core);
 	const input = (overrides: Partial<FileAccessInput> & { absolutePath: string }): FileAccessInput => ({ isChild: false, projectRoot: "/work/project", docsDir: docs, sensitive: false, readOnly: false, surfaces: undefined, ...overrides });
 
 	it("blocks write and edit tool calls into the evidence folder and its children", () => {
@@ -242,24 +244,91 @@ describe("evidence log protection", () => {
 			`echo \`(cp x ${evidence}/b.jsonl)\``,
 			`true # \`\ncp x ${evidence}/b.jsonl`,
 			`\`true\` cp x ${evidence}/b.jsonl`,
+			// A write that only a substitution runs: a bare or quoted backtick, a quoted $(…), nested.
+			`echo \`cp x ${evidence}/b.jsonl\``,
+			`echo \`rm ${evidence}/b.jsonl\``,
+			`echo "\`tee ${evidence}/b.jsonl < /tmp/f\`"`,
+			`x="$(cp /tmp/f ${evidence}/b.jsonl)"`,
+			`echo "$(echo \`mv /tmp/f ${evidence}/b.jsonl\`)"`,
+			`echo \`cp x ~/.brigadev/repo/evidence/b.jsonl\``,
+			`echo \`echo \\\`cp x ${evidence}/b.jsonl\\\`\``,
+			// Deeper than four substitutions: counted as a write without reading it (fail closed).
+			`echo "$(echo "$(echo "$(echo "$(echo "$(cat ${evidence}/b.jsonl)")")")")"`,
+			// A script string a shell or eval runs, also behind a wrapper, xargs, or find -exec.
+			`bash -c 'cp x ${evidence}/b.jsonl'`,
+			`sh -c "rm ${evidence}/b.jsonl"`,
+			`/bin/bash -lc 'mv /tmp/f ${evidence}/b.jsonl'`,
+			`eval "cp x ${evidence}/b.jsonl"`,
+			`eval 'tee ${evidence}/b.jsonl < /tmp/f'`,
+			`sudo bash -c 'cp x ${evidence}/b.jsonl'`,
+			`find /tmp -name f -exec sh -c 'cp "$1" ${evidence}/b.jsonl' _ {} \\;`,
+			`echo /tmp/f | xargs -I{} sh -c 'cp {} ${evidence}/b.jsonl'`,
+			`bash -c "bash -c 'cp x ${evidence}/b.jsonl'"`,
+			`bash -c 'echo \`cp x ${evidence}/b.jsonl\`'`,
+			// A shell that reads its program from stdin: not inspected, a write (fail closed).
+			`echo 'cp x ${evidence}/b.jsonl' | bash`,
+			`bash <<< 'cp x ${evidence}/b.jsonl'`,
+			`bash <<EOF\ncp x ${evidence}/b.jsonl\nEOF`,
+			`cat /tmp/s.sh | sh # ${evidence}`,
+			`sh -s < /tmp/s.sh # ${evidence}`,
+			// A redirection beside a stdin shell is not its script file (round 2, R3-001).
+			`echo 'rm ${evidence}/b.jsonl' | bash 2>/dev/null`,
+			`echo 'rm ${evidence}/b.jsonl' | bash 2> /tmp/log`,
+			`echo 'rm ${evidence}/b.jsonl' | bash >> /tmp/log 2>&1`,
+			`bash <&3 # ${evidence}`,
+			// Two -c runners in one segment: the second script is read too.
+			`find /tmp -exec sh -c 'cat "$1"' sh {} \\; -exec bash -c 'rm ${evidence}/b.jsonl' \\;`,
+			`bash -o pipefail <<EOF\ncp x ${evidence}/b.jsonl\nEOF`,
+			// Other -c runners and argument runners, also behind a wrapper (round 1, R1-002).
+			`su root -c 'cp x ${evidence}/b.jsonl'`,
+			`flock /tmp/l -c 'cp x ${evidence}/b.jsonl'`,
+			`script -qc 'rm ${evidence}/b.jsonl' /dev/null`,
+			`watch 'cp x ${evidence}/b.jsonl'`,
+			`command eval "rm ${evidence}/b.jsonl"`,
+			`exec bash -c 'rm ${evidence}/b.jsonl'`,
+			`tcsh -c 'rm ${evidence}/b.jsonl'`,
+			`bash -c -- 'rm ${evidence}/b.jsonl'`,
+			`sudo -u root sh -c 'rm ${evidence}/b.jsonl'`,
+			// Five script strings deep: counted as a write without reading it (fail closed; R3-001).
+			nestShells(5, `cat ${evidence}/b.jsonl`),
+			nestShells(4, `cp x ${evidence}/b.jsonl`),
+			// Textual, like the bare spelling (`rm -rf build && cat …`): a write command in the script beside a named evidence path.
+			`sh -c 'cd /tmp && rm -rf build' && cat ${evidence}/b.jsonl`,
 		]) {
 			assert.equal(bashWritesEvidence(command, dirs), true, command);
 		}
 	});
 
 	it("lets bash read the evidence", () => {
-		for (const command of [`cat ${evidence}/b.jsonl`, `grep fail ${evidence}/b.jsonl | tail -3`, `ls -la ~/.brigadev/repo/evidence`, `jq . ${evidence}/b.jsonl 2>&1`, `tail -n 5 ${evidence}/b.jsonl 2>/dev/null`, `wc -l $HOME/.brigadev/repo/evidence/b.jsonl`]) {
+		for (const command of [`cat ${evidence}/b.jsonl`, `grep fail ${evidence}/b.jsonl | tail -3`, `ls -la ~/.brigadev/repo/evidence`, `jq . ${evidence}/b.jsonl 2>&1`, `tail -n 5 ${evidence}/b.jsonl 2>/dev/null`, `wc -l $HOME/.brigadev/repo/evidence/b.jsonl`, `echo \`cat ${evidence}/b.jsonl\``, `n="$(wc -l < ${evidence}/b.jsonl)"`, `echo "\`ls ~/.brigadev/repo/evidence\`"`, `echo '\`cp x ${evidence}/b.jsonl\`'`, `cat <<'X'\n\`cp x ${evidence}/b.jsonl\`\nX`, `echo "$(echo "$(echo "$(echo "$(cat ${evidence}/b.jsonl)")")")"`,
+			`bash -c 'cat ${evidence}/b.jsonl'`, `eval "wc -l ${evidence}/b.jsonl"`, `bash -c 'ls ${evidence}' 2>&1`, `grep -c bash ${evidence}/b.jsonl`, `jq . ${evidence}/b.jsonl | grep sh`, `bash scripts/report.sh ${evidence}/b.jsonl`,
+			// A script file with stdin redirected, a shell word that is data, shell options (round 1, R1-003, R1-004).
+			`bash scripts/report.sh < ${evidence}/b.jsonl`, `sh < scripts/report.sh # ${evidence}`, `grep -e bash -e "cp x" ${evidence}/b.jsonl`, `bash -o pipefail scripts/x.sh ${evidence}`, nestShells(4, `cat ${evidence}/b.jsonl`)]) {
 			assert.equal(bashWritesEvidence(command, dirs), false, command);
 		}
 	});
 
 	it("resolves relative paths against the bg_start cwd (docs folder or the evidence folder itself)", () => {
-		for (const command of ["echo x >> evidence/f.jsonl", "printf x | tee evidence/f.jsonl", "rm ./evidence/f.jsonl"]) {
+		for (const command of ["echo x >> evidence/f.jsonl", "printf x | tee evidence/f.jsonl", "rm ./evidence/f.jsonl", "echo `rm evidence/f.jsonl`", 'x="$(cp /tmp/f ./evidence/f.jsonl)"', "bash -c 'rm evidence/f.jsonl'", 'eval "rm ./evidence/f.jsonl"', "echo 'rm evidence/f.jsonl' | sh"]) {
 			assert.equal(bashWritesEvidence(command, dirs, "/h", docs), true, command);
 		}
+		const nest = (depth: number, core: string) => Array.from({ length: depth }).reduce<string>((inner) => `echo "$(${inner})"`, core);
+		assert.equal(bashWritesEvidence(nest(4, "rm evidence/f.jsonl"), dirs, "/h", docs), true, "four substitutions deep: read");
+		assert.equal(bashWritesEvidence(nest(4, "cat evidence/f.jsonl"), dirs, "/h", docs), false, "four deep: a read stays allowed");
+		assert.equal(bashWritesEvidence(nest(5, "echo hi"), dirs, "/h", docs), true, "deeper than four: reaches and writes (fail closed), with no evidence word");
+		assert.equal(bashWritesEvidence(nest(5, "echo hi"), dirs, "/h"), false, "without a cwd, nothing named: allowed");
 		assert.equal(bashWritesEvidence("echo x >> f.jsonl", dirs, "/h", evidence), true);
 		assert.equal(bashWritesEvidence("echo x >> ../evidence/f.jsonl", dirs, "/h", `${docs}/tasks`), true);
 		assert.equal(bashWritesEvidence("cat evidence/f.jsonl", dirs, "/h", docs), false);
+		assert.equal(bashWritesEvidence("bash -c 'cat evidence/f.jsonl'", dirs, "/h", docs), false);
+		// A heredoc a shell runs is its program; one that is data stays data (round 1, verify B1).
+		for (const command of ["bash <<EOF\nrm evidence/f.jsonl\nEOF", "cat <<EOF | sh\nrm evidence/f.jsonl\nEOF", "sh <<'X'\ncp /tmp/f ./evidence/f.jsonl\nX"]) {
+			assert.equal(bashWritesEvidence(command, dirs, "/h", docs), true, command);
+		}
+		assert.equal(bashWritesEvidence("cat <<EOF > out.txt\nsee evidence/f.jsonl\nEOF", dirs, "/h", docs), false);
+		// Fail closed (round 2, R1-004): beside a stdin shell, every heredoc body is read, a data one too.
+		assert.equal(bashWritesEvidence("cat <<EOF > out.txt\nsee evidence/f.jsonl\nEOF\necho hi | sh", dirs, "/h", docs), true);
+		assert.equal(bashWritesEvidence("bash -c 'rm f.jsonl'", dirs, "/h", "/work/project"), false, "a script elsewhere");
 		assert.equal(bashWritesEvidence("echo x >> evidence/f.jsonl", dirs, "/h", "/work/project"), false);
 		assert.equal(bashWritesEvidence("echo x >> evidence/f.jsonl", dirs, "/h"), false);
 	});

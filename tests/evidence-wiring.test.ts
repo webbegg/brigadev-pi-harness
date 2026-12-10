@@ -208,6 +208,11 @@ describe("guard wiring: the evidence log is written only by the recorder", () =>
 		assert.match(String(await s.call(`cp /tmp/forged.jsonl ${file}`)), /evidence log/);
 		assert.equal(await s.call(`cat ${file}`), undefined);
 		assert.equal(await s.call(`grep fail ${file} | tail -3`), undefined);
+		// A write that only a substitution or a script string runs, through the extension's tool_call.
+		for (const command of [`echo \`cp /tmp/forged.jsonl ${file}\``, `bash -c 'cp /tmp/forged.jsonl ${file}'`, `eval "rm ${file}"`, `echo 'rm ${file}' | sh`]) {
+			assert.match(String(await s.call(command)), /evidence log/, command);
+		}
+		assert.equal(await s.call(`bash -c 'cat ${file}'`), undefined);
 	});
 });
 
