@@ -267,6 +267,11 @@ describe("evidence log protection", () => {
 		for (const command of ["echo x >> evidence/f.jsonl", "printf x | tee evidence/f.jsonl", "rm ./evidence/f.jsonl", "echo `rm evidence/f.jsonl`", 'x="$(cp /tmp/f ./evidence/f.jsonl)"']) {
 			assert.equal(bashWritesEvidence(command, dirs, "/h", docs), true, command);
 		}
+		const nest = (depth: number, core: string) => Array.from({ length: depth }).reduce<string>((inner) => `echo "$(${inner})"`, core);
+		assert.equal(bashWritesEvidence(nest(4, "rm evidence/f.jsonl"), dirs, "/h", docs), true, "four substitutions deep: read");
+		assert.equal(bashWritesEvidence(nest(4, "cat evidence/f.jsonl"), dirs, "/h", docs), false, "four deep: a read stays allowed");
+		assert.equal(bashWritesEvidence(nest(5, "echo hi"), dirs, "/h", docs), true, "deeper than four: reaches and writes (fail closed), with no evidence word");
+		assert.equal(bashWritesEvidence(nest(5, "echo hi"), dirs, "/h"), false, "without a cwd, nothing named: allowed");
 		assert.equal(bashWritesEvidence("echo x >> f.jsonl", dirs, "/h", evidence), true);
 		assert.equal(bashWritesEvidence("echo x >> ../evidence/f.jsonl", dirs, "/h", `${docs}/tasks`), true);
 		assert.equal(bashWritesEvidence("cat evidence/f.jsonl", dirs, "/h", docs), false);
