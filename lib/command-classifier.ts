@@ -89,10 +89,19 @@ export interface Segment {
 	dynamic?: number[];
 }
 
-/** Index just past a variable expansion at `i` (`$NAME`, `${…}`, `$1`, `$@`, ...), or -1. */
+/** What a marked backtick or `${…}` may hold: no blank, separator, quote, escape, or backtick, so it stays inside one word of `tokenize`. */
+const SPLITS_OR_QUOTES = /[\s;&|()<>'"\\`]/;
+
+/**
+ * Index just past a variable expansion at `i` (`$NAME`, `${…}`, `$1`, `$@`, ...), or -1: also for an unclosed `${`, and for a `${…}`
+ * holding what `tokenize` splits or quotes (`${x:-$(rm -rf ~)}`), whose words are commands of their own there.
+ */
 function variableEnd(text: string, i: number): number {
 	if (text[i] !== "$") return -1;
-	if (text[i + 1] === "{") return opaqueEnd(text, i);
+	if (text[i + 1] === "{") {
+		const end = opaqueEnd(text, i);
+		return text[end - 1] === "}" && end - 1 > i + 2 && !SPLITS_OR_QUOTES.test(text.slice(i + 2, end - 1)) ? end : -1;
+	}
 	const name = /^[A-Za-z_][A-Za-z0-9_]*/.exec(text.slice(i + 1))?.[0];
 	if (name) return i + 1 + name.length;
 	return /[0-9@*#?$!-]/.test(text[i + 1] ?? "") ? i + 2 : -1;
@@ -666,9 +675,16 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 	let literal = false;
 	let expansionUntil = -1;
 	let dynamic: number[] = [];
-	// A plain character at `i`: part of a variable read at its `$`, or a literal one.
+	// A character at `at` that is not a quote's own: inside a variable or a backtick read at its start, or a literal one.
+	const lit = (at: number) => {
+		if (at < expansionUntil) expansion = true;
+		else literal = true;
+	};
 	const plain = (at: number) => {
-		if (at < expansionUntil) return;
+		if (at < expansionUntil) {
+			expansion = true;
+			return;
+		}
 		const end = variableEnd(command, at);
 		if (end > at) {
 			expansionUntil = end;
@@ -727,7 +743,7 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 			if (ch === quote) quote = null;
 			else if (ch === "\\" && quote === '"' && i + 1 < command.length) {
 				current += command[++i];
-				literal = true;
+				lit(i);
 			} else if (quote === '"' && (ch === "`" || (ch === "$" && command[i + 1] === "("))) {
 				expansion = true;
 				// A `$(…)` or a backtick nests its own quotes: a `"` in it (`"$(echo '"')"`) does not close this one.
@@ -739,7 +755,7 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 			} else {
 				current += ch;
 				if (quote === '"') plain(i);
-				else literal = true;
+				else lit(i);
 			}
 			continue;
 		}
@@ -758,7 +774,7 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 			current += decodeAnsiC(command.slice(start, i));
 			inToken = true;
 			quotedWord = true;
-			literal = true;
+			lit(start - 2);
 			continue;
 		}
 		if (ch === "\\" && i + 1 < command.length) {
@@ -766,19 +782,9 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 				current += command[i + 1];
 				inToken = true;
 				quotedWord = true;
-				literal = true;
+				lit(i);
 			}
 			i++;
-			continue;
-		}
-		if (ch === "`") {
-			// A backtick is one piece of the word, as in bash: its blanks, `;`, `(`, `)`, `<`, and `>` are its command's (what it runs
-			// is read by `hiddenSubstitutions`). Unclosed: to the end.
-			const end = opaqueEnd(command, i);
-			current += command.slice(i, end);
-			inToken = true;
-			expansion = true;
-			i = end - 1;
 			continue;
 		}
 		if (redirections && (ch === "<" || ch === ">") && command[i + 1] === "(") {
@@ -794,7 +800,7 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 			current += ch;
 			inToken = true;
 			inputWord = true;
-			literal = true;
+			lit(i);
 			// `<&` duplicates a descriptor: its `&` is part of the operator, not a background separator.
 			if (command[i + 1] === "&") current += command[++i];
 			continue;
@@ -805,6 +811,8 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 				current = "";
 				inToken = false;
 				joinNext = false;
+				literal = false;
+				expansion = false;
 			} else pushToken();
 			let op = ch;
 			let next = i + 1;
@@ -851,8 +859,15 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 			continue;
 		}
 		if (ch === "$") plainDollarAt = i;
+		// An unquoted backtick splits like any text (its words may be read as commands); only a closed one holding nothing but
+		// words and blanks marks its words as an expansion. Bash reads it as one piece of a word, but a backtick in a comment
+		// (which `tokenize` does not know) would then hide the lines after it.
+		if (ch === "`" && i >= expansionUntil) {
+			const end = opaqueEnd(command, i);
+			if (end - 1 > i && command[end - 1] === "`" && !SPLITS_OR_QUOTES.test(command.slice(i + 1, end - 1).replace(/[ \t]/g, ""))) expansionUntil = end;
+		}
 		// The `$` of an unquoted `$(` is the substitution's, not a literal character.
-		if (ch === "$" && command[i + 1] === "(") expansion = true;
+		if (ch === "$" && command[i + 1] === "(" && i >= expansionUntil) expansion = true;
 		else plain(i);
 		current += ch;
 		inToken = true;

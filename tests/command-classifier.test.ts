@@ -901,13 +901,31 @@ describe("a command name that only holds substitutions or variables", () => {
 		assert.deepEqual(dynamic("tee $(x) f")[0], [1], "the $ before an unquoted $( is not literal");
 	});
 
-	it("tokenize reads an unquoted backtick as one piece of a word, as bash does", () => {
-		assert.deepEqual(tokenize("`echo a b` tee f")[0].argv, ["`echo a b`", "tee", "f"]);
-		assert.deepEqual(tokenize("`true; git push` tee f", { redirections: true }).map((s) => s.argv), [["`true; git push`", "tee", "f"]]);
-		assert.deepEqual(tokenize("x`a > b`y > f", { redirections: true })[0], { argv: ["x`a > b`y"], before: "", redirects: [{ op: ">", target: "f" }], inputs: [] });
-		assert.deepEqual(tokenize("echo `a \\` b` c")[0].argv, ["echo", "`a \\` b`", "c"], "an escaped backtick does not close it");
-		assert.deepEqual(tokenize("echo `a")[0].argv, ["echo", "`a"], "unclosed: to the end");
-		assert.deepEqual(tokenize("tee `case a in a) :;; esac` f && g", { redirections: true }).map((s) => s.argv), [["tee", "`case a in a) :;; esac`", "f"], ["g"]], "its ) is not a paren of the command");
+	it("an unquoted backtick splits as before; only a closed one holding words and blanks marks its words (verify B1, B2)", () => {
+		const read = (command: string) => tokenize(command, { redirections: true }).map((s) => [s.argv, s.dynamic ?? []]);
+		assert.deepEqual(read("`echo a b` tee f"), [[["`echo", "a", "b`", "tee", "f"], [0, 1, 2]]]);
+		assert.deepEqual(read("`echo $x`x tee f"), [[["`echo", "$x`x", "tee", "f"], [0]]], "a literal after the closing backtick");
+		// A separator, quote, escape, parenthesis, or newline inside: the split words stay plain words (callers read them as commands).
+		for (const command of ["`true; git push` tee f", "`a | b` tee f", "`a 'b'` tee f", '`a "b"` tee f', "`a \\$b` tee f", "`(a)` tee f", "`a > b` tee f", "`a\nb` tee f", "`a` b `c"]) {
+			assert.ok(read(command).every(([argv, dynamic]) => dynamic.length === 0 || (argv[0] === "`a`" && dynamic.length === 1)), JSON.stringify(command));
+		}
+		// A comment's backtick never marks the next line's words.
+		assert.deepEqual(read("true # `\ntee f")[1], [["tee", "f"], []]);
+		assert.deepEqual(read("# a ` b\ntee f ` c")[1], [["tee", "f", "`", "c"], []]);
+		assert.deepEqual(read("echo `a")[0], [["echo", "`a"], []], "unclosed");
+	});
+
+	it("a $ that starts no variable, an unclosed ${, and a descriptor are literal (review R3-001)", () => {
+		for (const command of ["${A tee f", '$"x" tee f', '"$" tee f', "$ tee f", "$% tee f"]) {
+			assert.deepEqual(dynamic(command), [[]], command);
+		}
+		assert.deepEqual(dynamic("2>f $X tee g"), [[0]], "the descriptor's literal does not reach the next word");
+		assert.deepEqual(dynamic("$X 2>f tee g"), [[0]]);
+		assert.deepEqual(dynamic("${X:-a} tee f"), [[0]]);
+		// A ${…} that tokenize splits or quotes marks nothing: its words may be commands (`${x:-$(rm -rf ~)}`).
+		for (const command of ["${X:-'a'} tee f", "${x:-$(rm -rf ~)} tee f", "${x:-a b} tee f", '"${x:-a b}" tee f']) {
+			assert.ok(tokenize(command, { redirections: true }).every((s) => !s.dynamic), command);
+		}
 	});
 
 	it("unwrap skips a dynamic word only when asked and only when a command follows it", () => {
@@ -920,7 +938,7 @@ describe("a command name that only holds substitutions or variables", () => {
 
 	it("the classifier reads the command after it (a backtick, a quoted $(…), or a variable that prints nothing or a wrapper)", () => {
 		const kinds = (command: string) => classifyCommand(command).map((match) => match.kind);
-		for (const command of ["`true` git push", '"$(true)" git push', "$SUDO git push", "nice `true` git push origin main", "echo x && `true` git push", "`echo a; b` git push", '"${GIT_WRAP}" git push']) {
+		for (const command of ["`true` git push", '"$(true)" git push', "$SUDO git push", "nice `true` git push origin main", "echo x && `true` git push", "`echo a b` git push", '"${GIT_WRAP}" git push']) {
 			assert.ok(kinds(command).includes(COMMAND_KIND.DELIVERY), command);
 		}
 		assert.ok(kinds("`true` rm -rf /").includes(COMMAND_KIND.DESTRUCTIVE));

@@ -115,6 +115,11 @@ describe("commandChangesPr", () => {
 			"gh pr checkout 12",
 			"gh pr merge 12 --squash",
 			"FOO=1 git switch -c z",
+			// A name made only of a substitution or a variable may print nothing; a push inside a backtick is still seen (verify B1 advisory).
+			"`true` git push",
+			"$SUDO git switch main",
+			"echo `true; git push origin main`",
+			"true # `\ngit push",
 		]) assert.equal(commandChangesPr(command), true, command);
 	});
 

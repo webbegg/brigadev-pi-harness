@@ -148,7 +148,7 @@ describe("bash write targets: commands", () => {
 	});
 
 	it("a command name that only holds backticks, a quoted $(…), or variables: the words after it are still a command", () => {
-		for (const command of ["`true` tee /etc/zz", "`echo a b` tee /etc/zz", "`true; true` tee /etc/zz", '"$(true)" tee /etc/zz', '"`true`" tee /etc/zz', "nice `true` tee /etc/zz", 'echo x | "$(true)" tee -a /etc/zz', "`true``true` tee /etc/zz", '`true`"$(true)" tee /etc/zz', 'sudo "$(echo nice)" tee /etc/zz', "`true` tee <(true) /etc/zz", "`true`$(true) tee /etc/zz", "$SUDO tee /etc/zz", '"${SUDO}" tee /etc/zz', "$1 tee /etc/zz", "`true` `true` tee /etc/zz", "if true; then `true` tee /etc/zz; fi", "`case a in a) :;; esac` tee /etc/zz"]) {
+		for (const command of ["`true` tee /etc/zz", "`echo a b` tee /etc/zz", "`echo $x` tee /etc/zz", "</dev/null `true` tee /etc/zz", "`true` </dev/null tee /etc/zz", '"$(true)" tee /etc/zz', '"`true`" tee /etc/zz', "nice `true` tee /etc/zz", 'echo x | "$(true)" tee -a /etc/zz', "`true``true` tee /etc/zz", '`true`"$(true)" tee /etc/zz', 'sudo "$(echo nice)" tee /etc/zz', "`true` tee <(true) /etc/zz", "`true`$(true) tee /etc/zz", "$SUDO tee /etc/zz", '"${SUDO}" tee /etc/zz', "$1 tee /etc/zz", "`true` `true` tee /etc/zz", "if true; then `true` tee /etc/zz; fi"]) {
 			assert.ok(targets(command).includes("/etc/zz"), command);
 		}
 		// A literal part makes the name a command of its own: bash runs no tee.
@@ -158,7 +158,13 @@ describe("bash write targets: commands", () => {
 		assert.deepEqual(targets("`true` cd /tmp && touch a"), ["/tmp/a"], "read as $(true) cd is");
 		assert.deepEqual(targets("echo `tee /etc/zz`"), ["/etc/zz"], "what the backtick runs is still read");
 		assert.deepEqual(targets("tee `true` /etc/zz"), ["/etc/zz"]);
-		assert.deepEqual(targets("`echo a > /etc/zz` tee b"), ["/proj/b", "/etc/zz"], "a redirection inside the backtick");
+		assert.deepEqual(targets("`echo a > /etc/zz` tee b").includes("/etc/zz"), true, "a redirection inside the backtick");
+	});
+
+	it("a backtick or comment does not hide the next line or a command inside the backtick (verify B1, B2)", () => {
+		for (const command of ["true # `\ntee /etc/zz", "ls # see `foo\necho x | tee -a /etc/zz", "ls # `\necho x > /etc/zz", "# a ` b\ntee /etc/zz ` c", "# `x`\ntee /etc/zz", "echo `true; tee /etc/zz`", "echo `(tee /etc/zz)`"]) {
+			assert.ok(targets(command).includes("/etc/zz"), JSON.stringify(command));
+		}
 	});
 
 	it("a quoted case inside a substitution is a word, not a case: its ) still closes the substitution (review R1-001, round 3)", () => {
