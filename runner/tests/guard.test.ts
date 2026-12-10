@@ -54,6 +54,12 @@ const DELIVERY = /the runner owns PR delivery/;
 /** `command` five double-quoted substitutions deep: `echo "$(echo "$(…)")"`. */
 const nest = (command: string): string => Array.from({ length: 5 }).reduce<string>((inner) => `echo "$(${inner})"`, command);
 const COMMIT_ALONE = /a commit runs in its own bash call/;
+const tasksDir = () => join(repoDocsDir(ws.repo), "tasks");
+const PLAN_DOCS = /feature documents are changed with edit or write/;
+const PLAN_RECEIPT = /a plan's receipts are written only by code/;
+/** A plan receipt, spelled in pieces so this file holds none. */
+const RECEIPT = ["Appr", "oved: sha256:0123456789abcdef (2026-11-30)"].join("");
+const PLAN = (receipt?: string) => ["# F", "Objective: x.", ...(receipt ? [receipt] : []), "", "## Specs", "- S1: a. Check: `t`.", "", "## Log", ""].join("\n");
 
 const CASES: Case[] = [
 	// file tools: "blocks a subagent writing outside the project", evidence-folder writes, "blocks a sensitive path for a subagent"
@@ -80,6 +86,16 @@ const CASES: Case[] = [
 	{ name: "eval removes the evidence log", call: () => bash(`eval "rm ${evidenceDir()}/b.jsonl"`), expect: /evidence log is written only by the recorder/ },
 	{ name: "bash -c reads the evidence log", call: () => bash(`bash -c 'cat ${evidenceDir()}/b.jsonl'`), expect: "allow" },
 	{ name: "a backtick reads the evidence log", call: () => bash(`echo \`cat ${evidenceDir()}/b.jsonl\``), expect: "allow" },
+
+	// plan documents: bash never writes the docs tasks/ folder, and nothing writes a plan receipt (as in the extension)
+	{ name: "bash copies into the docs tasks folder", call: () => bash(`cp /tmp/f ${tasksDir()}/a.md`), expect: PLAN_DOCS },
+	{ name: "bash -c removes a feature document", call: () => bash(`bash -c 'rm ${tasksDir()}/a.md'`), expect: PLAN_DOCS },
+	{ name: "a stdin shell behind sudo -u names a feature document", call: () => bash(`echo 'rm ${tasksDir()}/a.md' | sudo -u root bash`), expect: PLAN_DOCS },
+	{ name: "bash reads a feature document", call: () => bash(`cat ${tasksDir()}/a.md`), expect: "allow" },
+	{ name: "bash writes a receipt into a plan in the worktree", call: () => bash(`printf '%s\\n' '${RECEIPT}' >> plan.md`), expect: PLAN_RECEIPT },
+	{ name: "a write sets a plan receipt in the worktree", call: () => ({ name: "write", arguments: { path: "plan.md", content: PLAN(RECEIPT) } }), expect: PLAN_RECEIPT },
+	{ name: "an edit adds a plan receipt in the worktree", call: () => ({ name: "edit", arguments: { path: "README.md", edits: [{ oldText: "fixture", newText: `fixture\n${RECEIPT}` }] } }), expect: PLAN_RECEIPT },
+	{ name: "a write of a plan without a receipt", call: () => ({ name: "write", arguments: { path: "plan.md", content: PLAN() } }), expect: "allow" },
 
 	// confirm-class commands: no one can answer, so they are denied as "needs you" (Q6; T5 turns them into signals)
 	{ name: "rm -rf build", call: () => bash("rm -rf build"), expect: NEEDS_YOU },

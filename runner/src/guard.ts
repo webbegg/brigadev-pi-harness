@@ -24,7 +24,7 @@ import { extractWriteTargets } from "../../lib/bash-writes.ts";
 import { basename, blankHeredocs, classifyCommand, COMMAND_KIND, HOOKS_BYPASS_REASON, HOOKS_PATH_REASON, hiddenSubstitutions, SHELLS, tokenize, unwrap } from "../../lib/command-classifier.ts";
 import { checkRefusal, resolveCommand } from "../../lib/check.ts";
 import { onFeatureBranch, readBranchFacts, type BranchFacts } from "../../lib/commit-branch.ts";
-import { bashWritesEvidence, CHECK_TOOL, decideBashCommand, decideFileAccess, EVIDENCE_BLOCK, isProtectedPath, sensitiveWords, shellCallOf } from "../../lib/guard-rules.ts";
+import { bashWritesEvidence, bashWritesPlanApproval, CHECK_TOOL, decideBashCommand, decideFileAccess, EVIDENCE_BLOCK, isProtectedPath, PLAN_APPROVAL_BLOCK, readReceiptTarget, sensitiveWords, shellCallOf, writesPlanApproval } from "../../lib/guard-rules.ts";
 import { canonicalPath, expandHome, isInside } from "../../lib/paths.ts";
 import { isPermissionMode, isSensitivePath, PERMISSION_MODE, type PermissionMode } from "../../lib/permission-policy.ts";
 import { brigadevHome, isRepoDocsPath, repoDocsDir as docsDirOf } from "../../lib/repo-docs.ts";
@@ -278,9 +278,11 @@ export function createGuard(options: GuardOptions) {
 		return isPermissionMode(saved) ? saved : PERMISSION_MODE.NORMAL;
 	};
 
-	const decideFile = (toolName: string, rawPath: string): string | undefined => {
+	const decideFile = (toolName: string, rawPath: string, input: Record<string, unknown>): string | undefined => {
 		const isWrite = toolName !== "read";
 		const absolute = canonicalPath(resolve(root, expandHome(rawPath)));
+		// Only the user approves a plan, with /brigadev:ready: no tool call sets or changes a receipt, in any file (as in the extension).
+		if (isWrite && writesPlanApproval(toolName, input, readReceiptTarget(absolute))) return PLAN_APPROVAL_BLOCK;
 		const decision = decideFileAccess({
 			isChild: true,
 			isWrite,
@@ -323,6 +325,9 @@ export function createGuard(options: GuardOptions) {
 		}
 		// Nobody forges a recorded test result: the evidence log is written only by the recorder.
 		if (command.includes("evidence") && bashWritesEvidence(command, [join(repoDocsDir(root), "evidence")])) return EVIDENCE_BLOCK;
+		// Nor a plan: bash never writes the docs tasks/ folder, nor anything while naming a receipt (as in the extension).
+		const planBlock = bashWritesPlanApproval(command, join(repoDocsDir(root), "tasks"));
+		if (planBlock) return planBlock;
 
 		const delivery = deliveryReason(command);
 		if (delivery) return DELIVERY_BLOCK(delivery);
@@ -375,7 +380,7 @@ export function createGuard(options: GuardOptions) {
 			// read, write, edit: a call without a path decides nothing, as in the extension. (A test tool outside these has no rule here.)
 			if (call.name !== "read" && call.name !== "write" && call.name !== "edit") return undefined;
 			const rawPath = String(args.path ?? "");
-			return rawPath ? decideFile(call.name, rawPath) : undefined;
+			return rawPath ? decideFile(call.name, rawPath, args) : undefined;
 		},
 	};
 }

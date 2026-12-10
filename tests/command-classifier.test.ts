@@ -1056,6 +1056,28 @@ describe("a command name that only holds substitutions or variables", () => {
 		assert.deepEqual(unwrap(["git", "$X"], [1]).argv, ["git", "$X"], "an argument is not skipped");
 	});
 
+	it("unwrap skips a wrapper option's value: the command is the word after it", () => {
+		const cases: Array<[string, string[]]> = [
+			["sudo -u root bash", ["bash"]],
+			["sudo -E -u root rm -rf x", ["rm", "-rf", "x"]],
+			["sudo -Eu root rm x", ["rm", "x"]],
+			["sudo -uroot rm x", ["rm", "x"]],
+			["sudo --user root rm x", ["rm", "x"]],
+			["sudo --user=root rm x", ["rm", "x"]],
+			["sudo -g wheel -D /tmp git push", ["git", "push"]],
+			["sudo -- rm x", ["rm", "x"]],
+			["doas -u root sh", ["sh"]],
+			["env -u HOME -C /tmp rm x", ["rm", "x"]],
+			["nice -n 10 rm x", ["rm", "x"]],
+			["timeout -s KILL -k 5 10 rm x", ["rm", "x"]],
+			["xargs -I {} -n 1 -P 4 rm {}", ["rm", "{}"]],
+			["exec -a name bash", ["bash"]],
+			["sudo -s", []],
+		];
+		for (const [command, argv] of cases) assert.deepEqual(unwrap(tokenize(command)[0].argv).argv, argv, command);
+		assert.equal(unwrap(tokenize("sudo -u root rm x")[0].argv).privileged, true);
+	});
+
 	it("the classifier reads the command after it (a backtick, a quoted $(…), or a variable that prints nothing or a wrapper)", () => {
 		const kinds = (command: string) => classifyCommand(command).map((match) => match.kind);
 		for (const command of ["`true` git push", '"$(true)" git push', "$SUDO git push", "nice `true` git push origin main", "echo x && `true` git push", "`echo a b` git push", '"${GIT_WRAP}" git push']) {

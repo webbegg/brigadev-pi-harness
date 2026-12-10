@@ -51,6 +51,30 @@ const SEPARATORS = new Set([";", "&&", "||", "|", "&", "\n", "(", ")"]);
 // Syntax words that can lead a segment (`then rm -rf x`, `{ git push; }`); the command follows them. `time` is a wrapper.
 const RESERVED_WORDS = new Set(["{", "}", "!", "if", "then", "elif", "else", "fi", "while", "until", "do", "done"]);
 const WRAPPERS = new Set(["sudo", "doas", "env", "command", "builtin", "nohup", "time", "nice", "exec", "xargs", "timeout", "caffeinate"]);
+
+/** A wrapper's options that take a value as the next word (`sudo -u root`, `nice -n 5`): short letters, and long names. */
+const WRAPPER_VALUE_OPTIONS: Record<string, { short: string; long: readonly string[] }> = {
+	sudo: { short: "CDgpRrtTUu", long: ["--close-from", "--chdir", "--group", "--prompt", "--chroot", "--role", "--type", "--command-timeout", "--other-user", "--user", "--host"] },
+	doas: { short: "Cu", long: [] },
+	env: { short: "uCS", long: ["--unset", "--chdir", "--split-string"] },
+	nice: { short: "n", long: ["--adjustment"] },
+	timeout: { short: "sk", long: ["--signal", "--kill-after"] },
+	xargs: { short: "IJLnPsEdaRS", long: ["--arg-file", "--delimiter", "--max-args", "--max-chars", "--max-procs", "--process-slot-var"] },
+	time: { short: "of", long: ["--output", "--format"] },
+	exec: { short: "a", long: [] },
+	caffeinate: { short: "tw", long: [] },
+};
+
+/** How many words a wrapper option takes at `args[0]`: 2 when its value is the next word, 1 otherwise. */
+function wrapperOptionWidth(wrapper: string, args: readonly string[]): number {
+	const options = WRAPPER_VALUE_OPTIONS[wrapper];
+	const option = args[0];
+	if (!options || args.length < 2) return 1;
+	if (option.startsWith("--")) return options.long.includes(option) ? 2 : 1;
+	// A short cluster: the first letter that takes a value takes the rest of the word, or the next word when it is last (`-Eu root`).
+	for (let i = 1; i < option.length; i++) if (options.short.includes(option[i])) return i === option.length - 1 ? 2 : 1;
+	return 1;
+}
 export const SHELLS = new Set(["sh", "bash", "zsh", "dash", "fish", "ksh"]);
 // Commands whose arguments are data (search patterns, text), not actions.
 const TEXT_COMMANDS = new Set(["grep", "rg", "ag", "echo", "printf", "cat", "less", "head", "tail", "sed", "awk", "jq", "wc"]);
@@ -910,8 +934,14 @@ export function unwrap(argv: string[], dynamic?: readonly number[]): { argv: str
 		if (!WRAPPERS.has(name)) break;
 		if (name === "sudo" || name === "doas") privileged = true;
 		rest = rest.slice(1);
-		// Skip wrapper options and the timeout duration.
-		while (rest.length > 0 && (rest[0].startsWith("-") || (name === "timeout" && /^\d/.test(rest[0])))) rest = rest.slice(1);
+		// Skip wrapper options with their values, and the timeout duration. `--` ends the options.
+		while (rest.length > 0 && (rest[0].startsWith("-") || (name === "timeout" && /^\d/.test(rest[0])))) {
+			if (rest[0] === "--") {
+				rest = rest.slice(1);
+				break;
+			}
+			rest = rest.slice(wrapperOptionWidth(name, rest));
+		}
 	}
 	return skipped ? { argv: rest, privileged, dynamic: true } : { argv: rest, privileged };
 }

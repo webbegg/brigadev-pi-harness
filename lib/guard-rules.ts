@@ -2,7 +2,7 @@
 // tests without the Pi packages that extensions/guard.ts imports. The
 // extension reads the facts (paths, environment, git) and acts on the answer.
 
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { basename as executableName, blankComments, blankHeredocs, classifyCommand, hiddenSubstitutions, SHELLS, tokenize, unwrap } from "./command-classifier.ts";
@@ -159,8 +159,32 @@ export function writesPlanApproval(toolName: string, input: unknown, current: st
  */
 export function bashWritesPlanApproval(command: string, tasksDir: string, home: string = homedir(), cwd?: string): string | undefined {
 	if (bashWritesEvidence(command, [tasksDir], home, cwd)) return PLAN_DOCS_BASH_BLOCK;
-	if (RECEIPT_TEXT.test(command) && shellWrites(blankHeredocs(command))) return PLAN_APPROVAL_BLOCK;
+	if (RECEIPT_TEXT.test(spellBlanks(command)) && shellWrites(blankHeredocs(command))) return PLAN_APPROVAL_BLOCK;
 	return undefined;
+}
+
+/** Larger files are not read for the plan-receipt rule: an edit of one is blocked (fails closed). */
+const RECEIPT_READ_MAX_BYTES = 64 * 1024 * 1024;
+
+/**
+ * A write target's text now, for `writesPlanApproval`: undefined when there is no such file, null when it exists but is not read (not a
+ * file, too large, unreadable).
+ */
+export function readReceiptTarget(path: string): string | undefined | null {
+	let size: number;
+	try {
+		const stats = statSync(path);
+		if (!stats.isFile()) return null;
+		size = stats.size;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ENOENT" ? undefined : null;
+	}
+	if (size > RECEIPT_READ_MAX_BYTES) return null;
+	try {
+		return readFileSync(path, "utf8");
+	} catch {
+		return null;
+	}
 }
 
 /** A write or edit that lands in `<docs>/evidence/` (the folder itself or anything under it). */
@@ -237,7 +261,8 @@ function reachesEvidenceFromCwd(text: string, evidenceDirs: readonly string[], c
 	const dirs = evidenceDirs.map((dir) => canonicalPath(dir));
 	const inEvidence = (path: string) => dirs.some((dir) => isInside(dir, path));
 	if (inEvidence(canonicalPath(cwd))) return true;
-	const reaches = (part: string, depth: number): boolean => {
+	const reaches = (unspelled: string, depth: number): boolean => {
+		const part = spellBlanks(unspelled);
 		for (const segment of tokenize(part, { redirections: true })) {
 			for (const word of [...segment.argv, ...segment.redirects.map((redirect) => redirect.target)]) {
 				if (word !== "" && inEvidence(canonicalPath(resolve(cwd, expandHome(word))))) return true;
@@ -247,7 +272,20 @@ function reachesEvidenceFromCwd(text: string, evidenceDirs: readonly string[], c
 		// A shell reading stdin may run any word of the command (`echo 'rm evidence/f' | sh`).
 		return [...inner, ...(stdinShell ? words : [])].some((next) => depth >= MAX_SUBSTITUTION_DEPTH || reaches(blankHeredocs(next), depth + 1));
 	};
-	return reaches(text, 0) || (raw !== text && innerCommands(text).stdinShell && reaches(raw, 0));
+	return reaches(text, 0) || (raw !== text && innerCommands(spellBlanks(text)).stdinShell && reaches(raw, 0));
+}
+
+/** `$IFS` (`$IFS`, `${IFS}`, `${IFS%?}`): it splits a word where the text shows no blank. */
+const IFS_EXPANSION = /\$(?:\{IFS[^}]*\}|IFS(?![A-Za-z0-9_]))/g;
+/** A brace list and the word around it (`{rm,f}`, `a{b,c}d`); not `${x,}`, and nothing quoted or blank inside. */
+const BRACE_LIST = /([^\s'"`{}()<>|&;$]*)(?<!\$)\{([^{}\s'"`]*,[^{}\s'"`]*)\}([^\s'"`{}()<>|&;]*)/g;
+
+/**
+ * The text with the blanks bash makes spelled out: `$IFS` as a blank, a brace list as its words (`rm${IFS}f` and `{rm,f}` run `rm f`).
+ * Textual, also inside quotes and script strings, where a shell reading them splits the same way; it only adds words to read.
+ */
+export function spellBlanks(text: string): string {
+	return text.replace(IFS_EXPANSION, " ").replace(BRACE_LIST, (_match, before: string, list: string, after: string) => list.split(",").map((part) => `${before}${part}${after}`).join(" "));
 }
 
 /** How deep `shellWrites` follows substitutions and script strings inside each other; deeper ones count as a write (fail closed). */
@@ -255,7 +293,8 @@ const MAX_SUBSTITUTION_DEPTH = 4;
 
 /**
  * A word that may hold a command line of its own: one with a blank. A bare word is read where it stands, and a redirection in a script
- * is already seen in the raw text (`2>` alone is not a script). A script that spells its blanks otherwise (`rm${IFS}f`) is not read.
+ * is already seen in the raw text (`2>` alone is not a script). Blanks spelled `$IFS` or by a brace list are spelled out first
+ * (`spellBlanks`), and the word a `-c` flag takes is read with or without one.
  */
 const SCRIPT_LIKE = /\s/;
 
@@ -266,6 +305,30 @@ const DASH_C_RUNNERS = new Set([...SCRIPT_SHELLS, "su", "runuser", "flock", "scr
 /** Commands whose arguments are a script string at a command's start: `eval "…"`, `watch '…'`. */
 const ARGUMENT_RUNNERS = new Set(["eval", "watch"]);
 const DASH_C = /^-[A-Za-z]*c[A-Za-z]*$/;
+/** `-c`, `-lc`, or `--command` (`su`, `flock`, `script`): the next word is the script. */
+const takesScript = (word: string) => DASH_C.test(word) || word === "--command";
+
+/** The replace strings of an xargs's options (`-I {}`, `-I%`, `-J @`, `-i`, `--replace[=R]`): where each stdin item goes in the command. */
+function xargsReplaceStrings(options: readonly string[]): string[] {
+	const found: string[] = [];
+	for (let i = 0; i < options.length; i++) {
+		const option = options[i];
+		const named = /^-[IJ](.*)$/.exec(option);
+		if (named) {
+			const value = named[1] || options[++i];
+			if (value) found.push(value);
+		} else if (/^-i/.test(option)) found.push(option.slice(2) || "{}");
+		else if (option === "--replace") found.push("{}");
+		else if (option.startsWith("--replace=")) found.push(option.slice("--replace=".length) || "{}");
+	}
+	return found;
+}
+
+/** Whether a sudo or doas in `argv` runs a shell of its own (`-s`, `-i`, `--shell`, `--login`) with no command: it reads stdin. */
+function privilegedShell(argv: readonly string[], command: readonly string[]): boolean {
+	const at = argv.findIndex((word) => executableName(word) === "sudo" || executableName(word) === "doas");
+	return at >= 0 && command.length === 0 && argv.slice(at + 1).some((word) => /^-[A-Za-z]*[si][A-Za-z]*$/.test(word) || word === "--shell" || word === "--login");
+}
 
 /**
  * Whether a shell given these arguments reads an inline program from stdin (`| bash`, `bash -s`, `bash <<EOF`, `bash <<< …`): no `-c`
@@ -293,11 +356,12 @@ function programFromStdin(args: readonly string[]): boolean {
  * What else a shell command string runs, read like its own words:
  * - what a substitution runs (`hiddenSubstitutions`);
  * - the script string of a `-c` flag after a shell or other `-c` runner word, anywhere in the command (`bash -c '…'`, `sudo -u root sh -c`,
- *   `find -exec sh -c`, `su u -c`, `flock f -c`);
+ *   `find -exec sh -c`, `su u -c`, `flock f -c`), and the string of `env -S`;
  * - the arguments of `eval` and `watch` at a command's start (behind `command`, `exec`, `sudo`).
  * Textual, like WRITE_COMMANDS: every multi-word word after the flag or the runner counts.
- * `stdinShell` is set when a shell at a command's start reads its program from stdin, which no word shows for sure (`| bash`, `bash <<EOF`,
- * `bash <<< …`). `words` are then the command's multi-word words, any of which may be that program.
+ * `stdinShell` is set when what runs comes from stdin, which no word shows for sure: a shell at a command's start reading its program
+ * (`| bash`, `bash <<EOF`, `bash <<< …`, `| sudo -u root bash`), `sudo -s`, `su` with no `-c`, or an xargs handing a `-c` runner its
+ * script (`| xargs sh -c`, `xargs -I{} sh -c '{}'`). `words` are then the command's multi-word words, any of which may be that program.
  */
 function innerCommands(text: string): { inner: string[]; stdinShell: boolean; words: string[] } {
 	const inner = new Set(hiddenSubstitutions(text));
@@ -313,17 +377,33 @@ function innerCommands(text: string): { inner: string[]; stdinShell: boolean; wo
 		const name = command.length > 0 ? executableName(command[0]) : "";
 		if (ARGUMENT_RUNNERS.has(name)) scripts(command.slice(1));
 		for (let i = 0; i < argv.length; i++) {
-			if (!DASH_C_RUNNERS.has(executableName(argv[i]))) continue;
-			const flag = argv.findIndex((word, j) => j > i && DASH_C.test(word));
+			const runner = executableName(argv[i]);
+			if (runner === "env") {
+				const split = argv.findIndex((word, j) => j > i && /^(?:-S|--split-string)(?:=|$)|^-S./.test(word));
+				if (split >= 0) inner.add(/^(?:-S|--split-string)$/.test(argv[split]) ? (argv[split + 1] ?? "") : argv[split].replace(/^(?:-S=?|--split-string=)/, ""));
+				continue;
+			}
+			if (!DASH_C_RUNNERS.has(runner)) continue;
+			const flag = argv.findIndex((word, j) => j > i && (takesScript(word) || word.startsWith("--command=")));
 			if (flag === -1) continue;
+			// The script word, with or without a blank (`sh -c 'rm${IFS}f'`), then any other multi-word word after it (textual).
+			const at = argv[flag].startsWith("--command=") ? flag : argv[flag + 1] === "--" ? flag + 2 : flag + 1;
+			const script = at === flag ? argv[flag].slice("--command=".length) : argv[at];
+			if (script !== undefined) inner.add(script);
 			scripts(argv.slice(flag + 1));
+			// xargs hands the runner stdin items: as the script itself when none follows, or into it through a replace string.
+			const xargs = argv.slice(0, i).findLastIndex((word) => executableName(word) === "xargs");
+			if (xargs >= 0 && (script === undefined || xargsReplaceStrings(argv.slice(xargs + 1, i)).some((replace) => script.includes(replace)))) stdinShell = true;
 			break;
 		}
 	}
 	// Without comments, whose words would pass for a script file (`echo … | sh # note`): blanking can only find more stdin shells.
 	for (const segment of tokenize(blankComments(text))) {
 		const command = unwrap(segment.argv, segment.dynamic).argv;
-		if (command.length > 0 && SCRIPT_SHELLS.has(executableName(command[0])) && programFromStdin(command.slice(1))) stdinShell = true;
+		const name = command.length > 0 ? executableName(command[0]) : "";
+		if (SCRIPT_SHELLS.has(name) && programFromStdin(command.slice(1))) stdinShell = true;
+		if ((name === "su" || name === "runuser") && !command.some((word) => takesScript(word) || word.startsWith("--command="))) stdinShell = true;
+		if (privilegedShell(segment.argv, command)) stdinShell = true;
 	}
 	return { inner: [...inner], stdinShell, words };
 }
@@ -349,7 +429,8 @@ export function bashWritesEvidence(command: string, evidenceDirs: readonly strin
  * or a script string runs (`` echo `cp x f` ``, `"$(rm f)"`, `bash -c 'cp x f'`, `eval "rm f"`): `tokenize` keeps those in one word, so
  * they are read through `innerCommands`. A shell that reads its program from stdin counts as a write (fail closed).
  */
-function shellWrites(text: string, depth = 0): boolean {
+function shellWrites(unspelled: string, depth = 0): boolean {
+	const text = spellBlanks(unspelled);
 	// File-descriptor duplication (`2>&1`) and `/dev/null` are not writes to a file.
 	const redirected = text.replace(/\d*>&[\d-]*/g, " ").replace(/\d*>>?\s*\/dev\/null/g, " ");
 	if (/&?>/.test(redirected)) return true;

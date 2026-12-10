@@ -294,6 +294,35 @@ describe("evidence log protection", () => {
 			nestShells(4, `cp x ${evidence}/b.jsonl`),
 			// Textual, like the bare spelling (`rm -rf build && cat …`): a write command in the script beside a named evidence path.
 			`sh -c 'cd /tmp && rm -rf build' && cat ${evidence}/b.jsonl`,
+			// A script with no blank: $IFS and a brace list split words, also outside a script string (script gaps, gap 1).
+			`sh -c 'rm\${IFS}${evidence}/b.jsonl'`,
+			`sh -c 'rm$IFS${evidence}/b.jsonl'`,
+			`sh -c 'cp\${IFS%?}x\${IFS}${evidence}/b.jsonl'`,
+			`sh -c '{rm,${evidence}/b.jsonl}'`,
+			`eval 'rm\${IFS}${evidence}/b.jsonl'`,
+			`rm\${IFS}${evidence}/b.jsonl`,
+			`{cp,/tmp/f,${evidence}/b.jsonl}`,
+			`sh -c $'rm\\x20${evidence}/b.jsonl'`,
+			`env -S 'rm ${evidence}/b.jsonl'`,
+			`su root --command='rm ${evidence}/b.jsonl'`,
+			// A stdin shell behind a wrapper option, and sudo or su running one with no command (gap 2).
+			`echo 'rm ${evidence}/b.jsonl' | sudo -u root bash`,
+			`echo 'rm ${evidence}/b.jsonl' | sudo -Eu root sh`,
+			`echo 'rm ${evidence}/b.jsonl' | sudo --user root bash -s`,
+			`echo 'rm ${evidence}/b.jsonl' | nice -n 5 bash`,
+			`echo 'rm ${evidence}/b.jsonl' | sudo -s`,
+			`echo 'rm ${evidence}/b.jsonl' | sudo -i`,
+			`echo 'rm ${evidence}/b.jsonl' | su root`,
+			`echo 'rm ${evidence}/b.jsonl' | sudo su -`,
+			// xargs feeding a -c runner its script from stdin (gap 3).
+			`echo 'rm ${evidence}/b.jsonl' | xargs sh -c`,
+			`echo 'rm ${evidence}/b.jsonl' | xargs -0 bash -c`,
+			`echo 'rm ${evidence}/b.jsonl' | xargs -I{} sh -c '{}'`,
+			`echo 'rm ${evidence}/b.jsonl' | xargs -I % sh -c 'true; %'`,
+			`echo 'rm ${evidence}/b.jsonl' | xargs -i sh -c 'x {}'`,
+			`echo 'rm ${evidence}/b.jsonl' | xargs --replace=@ sh -c '@'`,
+			// Accepted (fail closed): the replace string in a script is stdin text run as shell code, a file name too.
+			`ls ${evidence} | xargs -I{} sh -c 'wc -l {}'`,
 		]) {
 			assert.equal(bashWritesEvidence(command, dirs), true, command);
 		}
@@ -303,7 +332,10 @@ describe("evidence log protection", () => {
 		for (const command of [`cat ${evidence}/b.jsonl`, `grep fail ${evidence}/b.jsonl | tail -3`, `ls -la ~/.brigadev/repo/evidence`, `jq . ${evidence}/b.jsonl 2>&1`, `tail -n 5 ${evidence}/b.jsonl 2>/dev/null`, `wc -l $HOME/.brigadev/repo/evidence/b.jsonl`, `echo \`cat ${evidence}/b.jsonl\``, `n="$(wc -l < ${evidence}/b.jsonl)"`, `echo "\`ls ~/.brigadev/repo/evidence\`"`, `echo '\`cp x ${evidence}/b.jsonl\`'`, `cat <<'X'\n\`cp x ${evidence}/b.jsonl\`\nX`, `echo "$(echo "$(echo "$(echo "$(cat ${evidence}/b.jsonl)")")")"`,
 			`bash -c 'cat ${evidence}/b.jsonl'`, `eval "wc -l ${evidence}/b.jsonl"`, `bash -c 'ls ${evidence}' 2>&1`, `grep -c bash ${evidence}/b.jsonl`, `jq . ${evidence}/b.jsonl | grep sh`, `bash scripts/report.sh ${evidence}/b.jsonl`,
 			// A script file with stdin redirected, a shell word that is data, shell options (round 1, R1-003, R1-004).
-			`bash scripts/report.sh < ${evidence}/b.jsonl`, `sh < scripts/report.sh # ${evidence}`, `grep -e bash -e "cp x" ${evidence}/b.jsonl`, `bash -o pipefail scripts/x.sh ${evidence}`, nestShells(4, `cat ${evidence}/b.jsonl`)]) {
+			`bash scripts/report.sh < ${evidence}/b.jsonl`, `sh < scripts/report.sh # ${evidence}`, `grep -e bash -e "cp x" ${evidence}/b.jsonl`, `bash -o pipefail scripts/x.sh ${evidence}`, nestShells(4, `cat ${evidence}/b.jsonl`),
+			// Braces that are not a brace list, a wrapper option value, xargs passing items as arguments (script gaps).
+			`jq '{a,b}' ${evidence}/b.jsonl`, `grep -E '{a,b}' ${evidence}/b.jsonl`, `echo "\${HOME,,}"; cat ${evidence}/b.jsonl`, `sudo -u root cat ${evidence}/b.jsonl`,
+			`ls ${evidence} | xargs -n1 sh -c 'wc -l "$1"' sh`, `ls ${evidence} | xargs wc -l`]) {
 			assert.equal(bashWritesEvidence(command, dirs), false, command);
 		}
 	});
