@@ -5,7 +5,7 @@
 import { existsSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { basename as executableName, blankHeredocs, classifyCommand, tokenize } from "./command-classifier.ts";
+import { basename as executableName, blankHeredocs, classifyCommand, hiddenSubstitutions, tokenize } from "./command-classifier.ts";
 import { type BranchFacts, decideWithBranchRule } from "./commit-branch.ts";
 import { isWithinSurfaces } from "./edit-surfaces.ts";
 import { canonicalPath, expandHome, isInside } from "./paths.ts";
@@ -234,13 +234,19 @@ function reachesEvidenceFromCwd(text: string, evidenceDirs: readonly string[], c
 	const dirs = evidenceDirs.map((dir) => canonicalPath(dir));
 	const inEvidence = (path: string) => dirs.some((dir) => isInside(dir, path));
 	if (inEvidence(canonicalPath(cwd))) return true;
-	for (const segment of tokenize(text, { redirections: true })) {
-		for (const word of [...segment.argv, ...segment.redirects.map((redirect) => redirect.target)]) {
-			if (word !== "" && inEvidence(canonicalPath(resolve(cwd, expandHome(word))))) return true;
+	const reaches = (part: string, depth: number): boolean => {
+		for (const segment of tokenize(part, { redirections: true })) {
+			for (const word of [...segment.argv, ...segment.redirects.map((redirect) => redirect.target)]) {
+				if (word !== "" && inEvidence(canonicalPath(resolve(cwd, expandHome(word))))) return true;
+			}
 		}
-	}
-	return false;
+		return hiddenSubstitutions(part).some((inner) => depth >= MAX_SUBSTITUTION_DEPTH || reaches(blankHeredocs(inner), depth + 1));
+	};
+	return reaches(text, 0);
 }
+
+/** How deep `shellWrites` follows substitutions inside substitutions; deeper ones count as a write (fail closed). */
+const MAX_SUBSTITUTION_DEPTH = 4;
 
 /**
  * True when a command both names an evidence directory and writes: an output
@@ -258,12 +264,16 @@ export function bashWritesEvidence(command: string, evidenceDirs: readonly strin
 	return shellWrites(text);
 }
 
-/** True when a shell command string redirects into a file or runs a command that writes files. */
-function shellWrites(text: string): boolean {
+/**
+ * True when a shell command string redirects into a file or runs a command that writes files, also one that only a substitution
+ * runs (`` echo `cp x f` ``, `"$(rm f)"`): `tokenize` keeps those in one word, so their commands are read from `hiddenSubstitutions`.
+ */
+function shellWrites(text: string, depth = 0): boolean {
 	// File-descriptor duplication (`2>&1`) and `/dev/null` are not writes to a file.
 	const redirected = text.replace(/\d*>&[\d-]*/g, " ").replace(/\d*>>?\s*\/dev\/null/g, " ");
 	if (/&?>/.test(redirected)) return true;
-	return tokenize(text).some((segment) => segment.argv.some((word) => WRITE_COMMANDS.has(executableName(word))));
+	if (tokenize(text).some((segment) => segment.argv.some((word) => WRITE_COMMANDS.has(executableName(word))))) return true;
+	return hiddenSubstitutions(text).some((inner) => depth >= MAX_SUBSTITUTION_DEPTH || shellWrites(blankHeredocs(inner), depth + 1));
 }
 
 /** Tools that run a shell command string: `bash`, and `bg_start` (a background process, extensions/background-terminals.ts). One set of rules decides all of them. */
