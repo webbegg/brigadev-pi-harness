@@ -76,6 +76,9 @@ const CASES: Case[] = [
 	{ name: "bash reads the evidence log", call: () => bash(`cat ${evidenceDir()}/b.jsonl`), expect: "allow" },
 	{ name: "a backtick copies into the evidence log", call: () => bash(`echo \`cp /tmp/f ${evidenceDir()}/b.jsonl\``), expect: /evidence log is written only by the recorder/ },
 	{ name: "a quoted $(…) removes the evidence log", call: () => bash(`echo "$(rm ${evidenceDir()}/b.jsonl)"`), expect: /evidence log is written only by the recorder/ },
+	{ name: "bash -c copies into the evidence log", call: () => bash(`bash -c 'cp /tmp/f ${evidenceDir()}/b.jsonl'`), expect: /evidence log is written only by the recorder/ },
+	{ name: "eval removes the evidence log", call: () => bash(`eval "rm ${evidenceDir()}/b.jsonl"`), expect: /evidence log is written only by the recorder/ },
+	{ name: "bash -c reads the evidence log", call: () => bash(`bash -c 'cat ${evidenceDir()}/b.jsonl'`), expect: "allow" },
 	{ name: "a backtick reads the evidence log", call: () => bash(`echo \`cat ${evidenceDir()}/b.jsonl\``), expect: "allow" },
 
 	// confirm-class commands: no one can answer, so they are denied as "needs you" (Q6; T5 turns them into signals)

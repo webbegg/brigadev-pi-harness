@@ -33,6 +33,7 @@
 
 ### Fixed
 
+- The evidence-log and plan-doc bash rules read the script a shell or `eval` runs: `bash -c 'cp x …/evidence/b.jsonl'`, `eval "rm …/tasks/a.md"`, also behind `sudo`, `xargs`, or `find -exec`, and the `-c` of `su`, `flock`, and `script` and the arguments of `watch` are blocked like the bare command. A shell that reads an inline program from stdin (`echo '…' | sh`, `bash <<EOF`, `bash <<< …`) beside an evidence path counts as a write; under a `bg_start` cwd its heredoc is read for a relative path.
 - The evidence-log and plan-doc bash rules read what a substitution runs: `` echo `cp x …/evidence/b.jsonl` `` and `echo "$(rm …/tasks/a.md)"` are blocked like the bare command (the evidence rule in the guard and the runner, the plan-doc rule in the guard). Substitutions nested deeper than four count as a write. As with the bare command, a receipt beside a substitution that runs `awk`, `sed`, or `node` counts as a write.
 - A plan review with open P0–P2 findings was summarized `Status: CLEAN` (the review-4r status line, which knows no P0–P3). It now reads `Status: BLOCKING (P0 n, P1 n, P2 n)`, or `Status: CLEAN (P3 n)` when nothing blocks.
 
