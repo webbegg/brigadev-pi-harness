@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { blankHeredocs, classifyCommand, COMMAND_KIND, commitDirectory, segmentDirectories, shellComments, tokenize } from "../lib/command-classifier.ts";
+import { blankHeredocs, classifyCommand, COMMAND_KIND, commitDirectory, segmentDirectories, shellComments, tokenize, unwrap } from "../lib/command-classifier.ts";
 
 const kinds = (command: string) => classifyCommand(command).map((m) => m.kind);
 const hardDenied = (command: string) => classifyCommand(command).some((m) => m.hardDeny);
@@ -882,6 +882,83 @@ describe("heredocs: only what bash reads as a heredoc body is data (#113)", () =
 		assert.deepEqual(kinds("git commit -F - <<'EOF'\nfix(guard): it's \"done\"; rm -rf ~\nEOF"), [COMMAND_KIND.DELIVERY]);
 		assert.deepEqual(kinds("git commit -m \"$(cat <<'EOF'\nfix(guard): drop rm -rf ~ (#113)\nEOF\n)\""), [COMMAND_KIND.DELIVERY]);
 		assert.deepEqual(kinds("x=$(cat <<'EOF'\na #)\nrm -rf ~\nEOF\n)"), []);
+	});
+});
+
+describe("a command name that only holds substitutions or variables", () => {
+	const dynamic = (command: string, redirections = true) => tokenize(command, { redirections }).map((segment) => segment.dynamic ?? []);
+
+	it("tokenize lists the words with no literal part in dynamic, in both modes", () => {
+		for (const redirections of [true, false]) {
+			for (const command of ["`true` tee f", '"$(true)" tee f', '"`true`" tee f', "$SUDO tee f", '"${SUDO}" tee f', "$1 tee f", "`a``b` tee f", '`a`"$(b)"$c tee f']) {
+				assert.deepEqual(dynamic(command, redirections), [[0]], command);
+			}
+			for (const command of ["'$(true)' tee f", "\\`true\\` tee f", "x`true` tee f", '"$(true) " tee f', '"" tee f', "$HOME/bin/tee f", "$'x' tee f", "tee f"]) {
+				assert.deepEqual(dynamic(command, redirections), [[]], command);
+			}
+		}
+		assert.deepEqual(dynamic("nice `a` tee `b`"), [[1, 3]]);
+		assert.deepEqual(dynamic("tee $(x) f")[0], [1], "the $ before an unquoted $( is not literal");
+	});
+
+	it("an unquoted backtick splits as before; only a closed one holding words and blanks marks its words (verify B1, B2)", () => {
+		const read = (command: string) => tokenize(command, { redirections: true }).map((s) => [s.argv, s.dynamic ?? []]);
+		assert.deepEqual(read("`echo a b` tee f"), [[["`echo", "a", "b`", "tee", "f"], [0, 1, 2]]]);
+		assert.deepEqual(read("`echo $x`x tee f"), [[["`echo", "$x`x", "tee", "f"], [0]]], "a literal after the closing backtick");
+		// A separator, quote, escape, parenthesis, or newline inside: the split words stay plain words (callers read them as commands).
+		for (const command of ["`true; git push` tee f", "`a | b` tee f", "`a 'b'` tee f", '`a "b"` tee f', "`a \\$b` tee f", "`(a)` tee f", "`a > b` tee f", "`a\nb` tee f", "`a` b `c"]) {
+			assert.ok(read(command).every(([argv, dynamic]) => dynamic.length === 0 || (argv[0] === "`a`" && dynamic.length === 1)), JSON.stringify(command));
+		}
+		// A comment's backtick never marks the next line's words.
+		assert.deepEqual(read("true # `\ntee f")[1], [["tee", "f"], []]);
+		assert.deepEqual(read("# a ` b\ntee f ` c")[1], [["tee", "f", "`", "c"], []]);
+		assert.deepEqual(read("echo `a")[0], [["echo", "`a"], []], "unclosed");
+	});
+
+	it("a $ that starts no variable, an unclosed ${, and a descriptor are literal (review R3-001)", () => {
+		for (const command of ["${A tee f", '$"x" tee f', '"$" tee f', "$ tee f", "$% tee f"]) {
+			assert.deepEqual(dynamic(command), [[]], command);
+		}
+		assert.deepEqual(dynamic("2>f $X tee g"), [[0]], "the descriptor's literal does not reach the next word");
+		assert.deepEqual(dynamic("$X 2>f tee g"), [[0]]);
+		assert.deepEqual(dynamic("${X:-a} tee f"), [[0]]);
+		// A ${…} that tokenize splits or quotes marks nothing: its words may be commands (`${x:-$(rm -rf ~)}`).
+		for (const command of ["${X:-'a'} tee f", "${x:-$(rm -rf ~)} tee f", "${x:-a b} tee f", '"${x:-a b}" tee f']) {
+			assert.ok(tokenize(command, { redirections: true }).every((s) => !s.dynamic), command);
+		}
+	});
+
+	it("unwrap skips a dynamic word only when asked and only when a command follows it", () => {
+		assert.deepEqual(unwrap(["`true`", "git", "push"], [0]), { argv: ["git", "push"], privileged: false, dynamic: true });
+		assert.deepEqual(unwrap(["`true`", "git", "push"]).argv, ["`true`", "git", "push"]);
+		assert.deepEqual(unwrap(["`x`"], [0]).argv, ["`x`"]);
+		assert.deepEqual(unwrap(["sudo", "$X", "$Y", "git", "push"], [1, 2]), { argv: ["git", "push"], privileged: true, dynamic: true });
+		assert.deepEqual(unwrap(["git", "$X"], [1]).argv, ["git", "$X"], "an argument is not skipped");
+	});
+
+	it("the classifier reads the command after it (a backtick, a quoted $(…), or a variable that prints nothing or a wrapper)", () => {
+		const kinds = (command: string) => classifyCommand(command).map((match) => match.kind);
+		for (const command of ["`true` git push", '"$(true)" git push', "$SUDO git push", "nice `true` git push origin main", "echo x && `true` git push", "`echo a b` git push", '"${GIT_WRAP}" git push']) {
+			assert.ok(kinds(command).includes(COMMAND_KIND.DELIVERY), command);
+		}
+		assert.ok(kinds("`true` rm -rf /").includes(COMMAND_KIND.DESTRUCTIVE));
+		assert.ok(kinds('"$(true)" gh pr merge 1').includes(COMMAND_KIND.PUBLISH));
+		assert.deepEqual(kinds("'$(true)' git push"), [], "a literal name: bash runs no git");
+		assert.deepEqual(kinds("x`true` git push"), []);
+	});
+
+	it("a cd behind a dynamic name leaves the directory unknown; a commit or PR behind one is still found", async () => {
+		const { prCreateDirectory } = await import("../lib/pr-gate.ts");
+		assert.equal(prCreateDirectory("`true` cd /x && gh pr create", "/w"), undefined, "echo or nothing: the PR may open in /w or /x");
+		assert.equal(prCreateDirectory("`true` gh pr create", "/w"), "/w");
+		assert.equal(commitDirectory('"$(true)" git commit -m x', "/w", "/h"), "/w");
+		assert.deepEqual(segmentDirectories(tokenize("$X cd /x && ls", { redirections: true }), "/w", "/h"), ["/w", undefined]);
+	});
+
+	it("evidence does not take a dynamic name for a test run: it may print echo", async () => {
+		const { checkKind } = await import("../lib/evidence.ts");
+		assert.equal(checkKind("`true` npm test"), undefined);
+		assert.equal(checkKind('"$(echo echo)" npm test'), undefined);
 	});
 });
 

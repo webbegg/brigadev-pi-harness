@@ -236,6 +236,12 @@ describe("evidence log protection", () => {
 			`sed -i '' s/fail/pass/ ${evidence}/b.jsonl`,
 			`node -e "require('fs').appendFileSync('${evidence}/b.jsonl','x')"`,
 			`: > "${evidence}/b.jsonl"`,
+			// A write after a separator inside a backtick, or after a comment holding one (verify B1, B2 of the dynamic-name fix).
+			`echo \`true; cp x ${evidence}/b.jsonl\``,
+			`echo \`true | tee ${evidence}/b.jsonl\``,
+			`echo \`(cp x ${evidence}/b.jsonl)\``,
+			`true # \`\ncp x ${evidence}/b.jsonl`,
+			`\`true\` cp x ${evidence}/b.jsonl`,
 		]) {
 			assert.equal(bashWritesEvidence(command, dirs), true, command);
 		}

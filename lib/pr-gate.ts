@@ -138,7 +138,7 @@ export function prCreateDirectory(command: string, cwd: string): string | undefi
 	const dirs = segmentDirectories(segments, cwd);
 	let found: string | undefined;
 	for (let i = 0; i < segments.length; i++) {
-		const { argv } = unwrap(segments[i].argv);
+		const { argv } = unwrap(segments[i].argv, segments[i].dynamic);
 		const { group, action } = ghGroupAction(argv.slice(1));
 		if (basename(argv[0] ?? "") !== "gh" || group !== "pr" || action !== "create") continue;
 		if (dirs[i] === undefined || (found !== undefined && dirs[i] !== found)) return undefined;

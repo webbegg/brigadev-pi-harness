@@ -139,11 +139,32 @@ describe("bash write targets: commands", () => {
 		assert.ok(!targets("tee $(x) cd /tmp && touch a").includes("/tmp/a"));
 		// A substitution that is the command name may print nothing: `cd /tmp` then runs.
 		assert.deepEqual(targets("$(true) cd /tmp && touch a"), ["/tmp/a"]);
-		// A name that only holds a substitution (`a$(x)`, `$x$(y)`) is an unknown command: the words after ) are its arguments.
+		// A name with a literal part (`a$(x)`) is an unknown command: the words after ) are its arguments.
 		assert.deepEqual(targets("a$(x) cd /tmp && touch a"), ["/proj/a"]);
-		assert.deepEqual(targets("$x$(y) cd /tmp && touch a"), ["/proj/a"]);
+		// One made only of expansions (`$x$(y)`) may print nothing, as `$(true)` may: the cd runs.
+		assert.deepEqual(targets("$x$(y) cd /tmp && touch a"), ["/tmp/a"]);
 		assert.ok(targets("$(x) $(y) tee /etc/zz").includes("/etc/zz"), "two substitutions as the name: tee is still read");
 		assert.ok(targets("command nice $(true) tee /etc/zz").includes("/etc/zz"), "wrappers in a row");
+	});
+
+	it("a command name that only holds backticks, a quoted $(…), or variables: the words after it are still a command", () => {
+		for (const command of ["`true` tee /etc/zz", "`echo a b` tee /etc/zz", "`echo $x` tee /etc/zz", "</dev/null `true` tee /etc/zz", "`true` </dev/null tee /etc/zz", '"$(true)" tee /etc/zz', '"`true`" tee /etc/zz', "nice `true` tee /etc/zz", 'echo x | "$(true)" tee -a /etc/zz', "`true``true` tee /etc/zz", '`true`"$(true)" tee /etc/zz', 'sudo "$(echo nice)" tee /etc/zz', "`true` tee <(true) /etc/zz", "`true`$(true) tee /etc/zz", "$SUDO tee /etc/zz", '"${SUDO}" tee /etc/zz', "$1 tee /etc/zz", "`true` `true` tee /etc/zz", "if true; then `true` tee /etc/zz; fi"]) {
+			assert.ok(targets(command).includes("/etc/zz"), command);
+		}
+		// A literal part makes the name a command of its own: bash runs no tee.
+		for (const command of ["'$(true)' tee /etc/zz", "\\`true\\` tee /etc/zz", "x`true` tee /etc/zz", '"$(true) " tee /etc/zz', '"" tee /etc/zz']) {
+			assert.deepEqual(targets(command), [], command);
+		}
+		assert.deepEqual(targets("`true` cd /tmp && touch a"), ["/tmp/a"], "read as $(true) cd is");
+		assert.deepEqual(targets("echo `tee /etc/zz`"), ["/etc/zz"], "what the backtick runs is still read");
+		assert.deepEqual(targets("tee `true` /etc/zz"), ["/etc/zz"]);
+		assert.deepEqual(targets("`echo a > /etc/zz` tee b").includes("/etc/zz"), true, "a redirection inside the backtick");
+	});
+
+	it("a backtick or comment does not hide the next line or a command inside the backtick (verify B1, B2)", () => {
+		for (const command of ["true # `\ntee /etc/zz", "ls # see `foo\necho x | tee -a /etc/zz", "ls # `\necho x > /etc/zz", "# a ` b\ntee /etc/zz ` c", "# `x`\ntee /etc/zz", "echo `true; tee /etc/zz`", "echo `(tee /etc/zz)`"]) {
+			assert.ok(targets(command).includes("/etc/zz"), JSON.stringify(command));
+		}
 	});
 
 	it("a quoted case inside a substitution is a word, not a case: its ) still closes the substitution (review R1-001, round 3)", () => {

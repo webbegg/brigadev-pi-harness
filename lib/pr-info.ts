@@ -112,7 +112,7 @@ function gitSubcommand(args: string[]): string | undefined {
 /** True when a shell command pushes, switches branches, or creates/checks out/merges a PR, so the cached PR may be stale. */
 export function commandChangesPr(command: string): boolean {
 	return tokenize(command).some((segment) => {
-		const argv = unwrap(segment.argv).argv;
+		const argv = unwrap(segment.argv, segment.dynamic).argv;
 		if (argv.length === 0) return false;
 		const name = basename(argv[0]);
 		if (name === "git") return GIT_REFRESH_SUBCOMMANDS.has(gitSubcommand(argv.slice(1)) ?? "");

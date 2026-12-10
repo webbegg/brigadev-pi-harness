@@ -75,6 +75,8 @@ const has = (parsed: ParsedArgs, ...names: string[]) => names.some((n) => parsed
 interface Command {
 	name: string;
 	args: string[];
+	/** The name holds only substitutions or variables (the tokenizer's `dynamic`): `$` of `$(true) tee f`, `` `a`$ ``. */
+	dynamic?: true;
 }
 
 /** Raw (unresolved) file arguments the command writes. */
@@ -166,24 +168,29 @@ export function extractWriteTargets(command: string, cwd: string): string[] {
 
 			// A file an input redirection reads (`< in`, `<in`, `0< in`, `<<< text`) is not one the command writes.
 			// Nor is the rest of a substitution's word (`$(pwd)/x`): the word before the substitution already stands for it.
-			let words = segment.argv.filter((_, index) => !segment.inputs?.includes(index) && !(segment.joined && index === 0));
+			const kept = segment.argv.map((_, index) => index).filter((index) => !segment.inputs?.includes(index) && !(segment.joined && index === 0));
+			const words = kept.map((index) => segment.argv[index]);
+			const dynamic = kept.flatMap((index, at) => (segment.dynamic?.includes(index) ? [at] : []));
 			// `tee <(true) f`: f is tee's argument, read with the words before the substitution (a `cd` among them runs no cd).
-			// When the substitution was the whole command name (`$(true) tee f`, `nice $(true) tee f`), it may print nothing:
-			// the words are then a command of their own, read below.
-			if (segment.continues && resumed && !(resumed.name === "$" && resumed.args.length === 0 && !segment.joined)) {
+			// When the substitution was the whole command name (`$(true) tee f`, `nice $(true) tee f`, `` `a`$(b) tee f ``), it may
+			// print nothing: the words are then a command of their own, read below.
+			if (segment.continues && resumed && !(resumed.dynamic && resumed.args.length === 0 && !segment.joined)) {
 				last = { name: resumed.name, args: [...resumed.args, ...words] };
 				for (const raw of commandTargets(last.name, last.args)) add(raw);
 				continue;
 			}
-			while (words.length > 0 && LEADING_KEYWORDS.has(words[0])) words = words.slice(1);
-			const { argv } = unwrap(words);
+			let lead = 0;
+			while (lead < words.length && LEADING_KEYWORDS.has(words[lead])) lead++;
+			const command = words.slice(lead);
+			// A name made only of backticks, quoted substitutions, or variables may print nothing or a wrapper: unwrap reads past it.
+			const { argv } = unwrap(command, dynamic.map((at) => at - lead));
 			if (argv.length === 0) continue;
 			// `case WORD in` is one segment; a lone `case` is a pattern (`case) …;;`).
-			if (words[0] === "case" && words.length > 1) cases.push(scopes.length);
-			else if (words[0] === "esac") cases.pop();
+			if (command[0] === "case" && command.length > 1) cases.push(scopes.length);
+			else if (command[0] === "esac") cases.pop();
 			const name = basename(argv[0]);
 			const args = argv.slice(1);
-			last = { name, args };
+			last = dynamic.includes(lead + command.length - argv.length) ? { name, args, dynamic: true } : { name, args };
 
 			if (name === "cd") {
 				const target = args.find((a) => !a.startsWith("-"))?.replace(HOME_VARIABLE, "~");
