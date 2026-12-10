@@ -71,6 +71,12 @@ function parseArgs(args: readonly string[], spec: OptionSpec = {}): ParsedArgs {
 
 const has = (parsed: ParsedArgs, ...names: string[]) => names.some((n) => parsed.options.has(n));
 
+/** A command's name and its arguments, as `commandTargets` reads them. */
+interface Command {
+	name: string;
+	args: string[];
+}
+
 /** Raw (unresolved) file arguments the command writes. */
 function commandTargets(name: string, args: string[]): string[] {
 	switch (name) {
@@ -136,9 +142,22 @@ export function extractWriteTargets(command: string, cwd: string): string[] {
 		// Open `case` statements, as the scope depth they started at: while one is
 		// innermost, a `)` with no `(` to close ends a pattern, not a subshell.
 		const cases: number[] = [];
+		// The command each open `(` interrupted, and the last command read: after a substitution's `)` its words go on.
+		const interrupted: Array<Command | undefined> = [];
+		let last: Command | undefined;
 		for (const segment of tokenize(blankConditionals(blankHeredocs(text)), { redirections: true })) {
-			if (segment.before === "(") scopes.push(dir);
-			else if (segment.before === ")" && scopes.length > 0 && cases[cases.length - 1] !== scopes.length) dir = scopes.pop();
+			let resumed: Command | undefined;
+			if (segment.before === "(") {
+				scopes.push(dir);
+				interrupted.push(last);
+			} else if (segment.before === ")" && scopes.length > 0 && (segment.continues || cases[cases.length - 1] !== scopes.length)) {
+				// The tokenizer's `continues` settles it: that `)` closed a substitution (a quoted `'case'` inside it opened no case).
+				dir = scopes.pop();
+				resumed = interrupted.pop();
+				// A case cannot outlive the parens around it.
+				while (cases.length > 0 && cases[cases.length - 1] > scopes.length) cases.pop();
+			}
+			last = undefined;
 			dirs.add(dir);
 
 			for (const redirect of segment.redirects) {
@@ -146,14 +165,25 @@ export function extractWriteTargets(command: string, cwd: string): string[] {
 			}
 
 			// A file an input redirection reads (`< in`, `<in`, `0< in`, `<<< text`) is not one the command writes.
-			let words = segment.argv.filter((_, index) => !segment.inputs?.includes(index));
+			// Nor is the rest of a substitution's word (`$(pwd)/x`): the word before the substitution already stands for it.
+			let words = segment.argv.filter((_, index) => !segment.inputs?.includes(index) && !(segment.joined && index === 0));
+			// `tee <(true) f`: f is tee's argument, read with the words before the substitution (a `cd` among them runs no cd).
+			// When the substitution was the whole command name (`$(true) tee f`, `nice $(true) tee f`), it may print nothing:
+			// the words are then a command of their own, read below.
+			if (segment.continues && resumed && !(resumed.name === "$" && resumed.args.length === 0 && !segment.joined)) {
+				last = { name: resumed.name, args: [...resumed.args, ...words] };
+				for (const raw of commandTargets(last.name, last.args)) add(raw);
+				continue;
+			}
 			while (words.length > 0 && LEADING_KEYWORDS.has(words[0])) words = words.slice(1);
 			const { argv } = unwrap(words);
 			if (argv.length === 0) continue;
-			if (words[0] === "case") cases.push(scopes.length);
+			// `case WORD in` is one segment; a lone `case` is a pattern (`case) …;;`).
+			if (words[0] === "case" && words.length > 1) cases.push(scopes.length);
 			else if (words[0] === "esac") cases.pop();
 			const name = basename(argv[0]);
 			const args = argv.slice(1);
+			last = { name, args };
 
 			if (name === "cd") {
 				const target = args.find((a) => !a.startsWith("-"))?.replace(HOME_VARIABLE, "~");
