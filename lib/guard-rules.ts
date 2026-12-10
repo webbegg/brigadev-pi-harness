@@ -5,7 +5,7 @@
 import { existsSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { basename as executableName, blankHeredocs, classifyCommand, hiddenSubstitutions, tokenize } from "./command-classifier.ts";
+import { basename as executableName, blankHeredocs, classifyCommand, hiddenSubstitutions, SHELLS, shellReadsStdin, tokenize, unwrap } from "./command-classifier.ts";
 import { type BranchFacts, decideWithBranchRule } from "./commit-branch.ts";
 import { isWithinSurfaces } from "./edit-surfaces.ts";
 import { canonicalPath, expandHome, isInside } from "./paths.ts";
@@ -240,13 +240,43 @@ function reachesEvidenceFromCwd(text: string, evidenceDirs: readonly string[], c
 				if (word !== "" && inEvidence(canonicalPath(resolve(cwd, expandHome(word))))) return true;
 			}
 		}
-		return hiddenSubstitutions(part).some((inner) => depth >= MAX_SUBSTITUTION_DEPTH || reaches(blankHeredocs(inner), depth + 1));
+		const { inner, stdinShell, words } = innerCommands(part);
+		// A shell reading stdin may run any word of the command (`echo 'rm evidence/f' | sh`).
+		return [...inner, ...(stdinShell ? words : [])].some((next) => depth >= MAX_SUBSTITUTION_DEPTH || reaches(blankHeredocs(next), depth + 1));
 	};
 	return reaches(text, 0);
 }
 
-/** How deep `shellWrites` follows substitutions inside substitutions; deeper ones count as a write (fail closed). */
+/** How deep `shellWrites` follows substitutions and script strings inside each other; deeper ones count as a write (fail closed). */
 const MAX_SUBSTITUTION_DEPTH = 4;
+
+/**
+ * A word that may hold a command line of its own: one with a blank. A bare word is read where it stands, and a redirection in a script
+ * is already seen in the raw text (`2>` alone is not a script).
+ */
+const SCRIPT_LIKE = /\s/;
+
+/**
+ * What else a shell command string runs, read like its own words:
+ * - what a substitution runs (`hiddenSubstitutions`);
+ * - the script string after a shell or `eval` word: `bash -c '…'`, `sh -c`, `eval "…"`, also behind `sudo`, `xargs`, or `find -exec`.
+ *   It is textual, like WRITE_COMMANDS: every multi-word word after the shell or `eval` counts.
+ * `stdinShell` is set when a shell at a command's start reads its program from stdin, which no word shows for sure (`| bash`, `bash <<EOF`,
+ * `bash <<< …`). `words` are then the command's multi-word words, any of which may be that program.
+ */
+function innerCommands(text: string): { inner: string[]; stdinShell: boolean; words: string[] } {
+	const inner = hiddenSubstitutions(text);
+	const words: string[] = [];
+	let stdinShell = false;
+	for (const segment of tokenize(text)) {
+		words.push(...segment.argv.filter((word) => SCRIPT_LIKE.test(word)));
+		const { argv } = unwrap(segment.argv, segment.dynamic);
+		if (argv.length > 0 && SHELLS.has(executableName(argv[0])) && shellReadsStdin(argv.slice(1))) stdinShell = true;
+		const at = segment.argv.findIndex((word) => SHELLS.has(executableName(word)) || executableName(word) === "eval");
+		if (at >= 0) inner.push(...segment.argv.slice(at + 1).filter((word) => SCRIPT_LIKE.test(word)));
+	}
+	return { inner, stdinShell, words };
+}
 
 /**
  * True when a command both names an evidence directory and writes: an output
@@ -265,15 +295,18 @@ export function bashWritesEvidence(command: string, evidenceDirs: readonly strin
 }
 
 /**
- * True when a shell command string redirects into a file or runs a command that writes files, also one that only a substitution
- * runs (`` echo `cp x f` ``, `"$(rm f)"`): `tokenize` keeps those in one word, so their commands are read from `hiddenSubstitutions`.
+ * True when a shell command string redirects into a file or runs a command that writes files. That includes one that only a substitution
+ * or a script string runs (`` echo `cp x f` ``, `"$(rm f)"`, `bash -c 'cp x f'`, `eval "rm f"`): `tokenize` keeps those in one word, so
+ * they are read through `innerCommands`. A shell that reads its program from stdin counts as a write (fail closed).
  */
 function shellWrites(text: string, depth = 0): boolean {
 	// File-descriptor duplication (`2>&1`) and `/dev/null` are not writes to a file.
 	const redirected = text.replace(/\d*>&[\d-]*/g, " ").replace(/\d*>>?\s*\/dev\/null/g, " ");
 	if (/&?>/.test(redirected)) return true;
 	if (tokenize(text).some((segment) => segment.argv.some((word) => WRITE_COMMANDS.has(executableName(word))))) return true;
-	return hiddenSubstitutions(text).some((inner) => depth >= MAX_SUBSTITUTION_DEPTH || shellWrites(blankHeredocs(inner), depth + 1));
+	const { inner, stdinShell } = innerCommands(text);
+	if (stdinShell) return true;
+	return inner.some((next) => depth >= MAX_SUBSTITUTION_DEPTH || shellWrites(blankHeredocs(next), depth + 1));
 }
 
 /** Tools that run a shell command string: `bash`, and `bg_start` (a background process, extensions/background-terminals.ts). One set of rules decides all of them. */

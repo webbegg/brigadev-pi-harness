@@ -52,6 +52,17 @@ const SEPARATORS = new Set([";", "&&", "||", "|", "&", "\n", "(", ")"]);
 const RESERVED_WORDS = new Set(["{", "}", "!", "if", "then", "elif", "else", "fi", "while", "until", "do", "done"]);
 const WRAPPERS = new Set(["sudo", "doas", "env", "command", "builtin", "nohup", "time", "nice", "exec", "xargs", "timeout", "caffeinate"]);
 export const SHELLS = new Set(["sh", "bash", "zsh", "dash", "fish", "ksh"]);
+
+/**
+ * Whether a shell given these arguments reads its program from stdin (`| bash`, `bash -s`, `bash < f`, `bash <<EOF`, `bash <<< …`)
+ * rather than from `-c script` or a script file named by a positional word.
+ */
+export function shellReadsStdin(args: readonly string[]): boolean {
+	if (args.some((arg) => arg.startsWith("<"))) return true;
+	if (args.some((arg) => /^-[a-z]*c[a-z]*$/.test(arg))) return false; // `-c script`: expanded and read as commands
+	if (args.includes("-s")) return true;
+	return !args.some((arg) => !arg.startsWith("-"));
+}
 // Commands whose arguments are data (search patterns, text), not actions.
 const TEXT_COMMANDS = new Set(["grep", "rg", "ag", "echo", "printf", "cat", "less", "head", "tail", "sed", "awk", "jq", "wc"]);
 const PROTECTED_NAMES = new Set(["main", "master"]);

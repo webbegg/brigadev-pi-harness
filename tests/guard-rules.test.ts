@@ -252,19 +252,38 @@ describe("evidence log protection", () => {
 			`echo \`echo \\\`cp x ${evidence}/b.jsonl\\\`\``,
 			// Deeper than four substitutions: counted as a write without reading it (fail closed).
 			`echo "$(echo "$(echo "$(echo "$(echo "$(cat ${evidence}/b.jsonl)")")")")"`,
+			// A script string a shell or eval runs, also behind a wrapper, xargs, or find -exec.
+			`bash -c 'cp x ${evidence}/b.jsonl'`,
+			`sh -c "rm ${evidence}/b.jsonl"`,
+			`/bin/bash -lc 'mv /tmp/f ${evidence}/b.jsonl'`,
+			`eval "cp x ${evidence}/b.jsonl"`,
+			`eval 'tee ${evidence}/b.jsonl < /tmp/f'`,
+			`sudo bash -c 'cp x ${evidence}/b.jsonl'`,
+			`find /tmp -name f -exec sh -c 'cp "$1" ${evidence}/b.jsonl' _ {} \\;`,
+			`echo /tmp/f | xargs -I{} sh -c 'cp {} ${evidence}/b.jsonl'`,
+			`bash -c "bash -c 'cp x ${evidence}/b.jsonl'"`,
+			`bash -c 'echo \`cp x ${evidence}/b.jsonl\`'`,
+			// A shell that reads its program from stdin: not inspected, a write (fail closed).
+			`echo 'cp x ${evidence}/b.jsonl' | bash`,
+			`bash <<< 'cp x ${evidence}/b.jsonl'`,
+			`bash <<EOF\ncp x ${evidence}/b.jsonl\nEOF`,
+			`sh < /tmp/s.sh # ${evidence}`,
+			// Textual, like the bare spelling (`rm -rf build && cat …`): a write command in the script beside a named evidence path.
+			`sh -c 'cd /tmp && rm -rf build' && cat ${evidence}/b.jsonl`,
 		]) {
 			assert.equal(bashWritesEvidence(command, dirs), true, command);
 		}
 	});
 
 	it("lets bash read the evidence", () => {
-		for (const command of [`cat ${evidence}/b.jsonl`, `grep fail ${evidence}/b.jsonl | tail -3`, `ls -la ~/.brigadev/repo/evidence`, `jq . ${evidence}/b.jsonl 2>&1`, `tail -n 5 ${evidence}/b.jsonl 2>/dev/null`, `wc -l $HOME/.brigadev/repo/evidence/b.jsonl`, `echo \`cat ${evidence}/b.jsonl\``, `n="$(wc -l < ${evidence}/b.jsonl)"`, `echo "\`ls ~/.brigadev/repo/evidence\`"`, `echo '\`cp x ${evidence}/b.jsonl\`'`, `cat <<'X'\n\`cp x ${evidence}/b.jsonl\`\nX`, `echo "$(echo "$(echo "$(echo "$(cat ${evidence}/b.jsonl)")")")"`]) {
+		for (const command of [`cat ${evidence}/b.jsonl`, `grep fail ${evidence}/b.jsonl | tail -3`, `ls -la ~/.brigadev/repo/evidence`, `jq . ${evidence}/b.jsonl 2>&1`, `tail -n 5 ${evidence}/b.jsonl 2>/dev/null`, `wc -l $HOME/.brigadev/repo/evidence/b.jsonl`, `echo \`cat ${evidence}/b.jsonl\``, `n="$(wc -l < ${evidence}/b.jsonl)"`, `echo "\`ls ~/.brigadev/repo/evidence\`"`, `echo '\`cp x ${evidence}/b.jsonl\`'`, `cat <<'X'\n\`cp x ${evidence}/b.jsonl\`\nX`, `echo "$(echo "$(echo "$(echo "$(cat ${evidence}/b.jsonl)")")")"`,
+			`bash -c 'cat ${evidence}/b.jsonl'`, `eval "wc -l ${evidence}/b.jsonl"`, `bash -c 'ls ${evidence}' 2>&1`, `grep -c bash ${evidence}/b.jsonl`, `jq . ${evidence}/b.jsonl | grep sh`, `bash scripts/report.sh ${evidence}/b.jsonl`]) {
 			assert.equal(bashWritesEvidence(command, dirs), false, command);
 		}
 	});
 
 	it("resolves relative paths against the bg_start cwd (docs folder or the evidence folder itself)", () => {
-		for (const command of ["echo x >> evidence/f.jsonl", "printf x | tee evidence/f.jsonl", "rm ./evidence/f.jsonl", "echo `rm evidence/f.jsonl`", 'x="$(cp /tmp/f ./evidence/f.jsonl)"']) {
+		for (const command of ["echo x >> evidence/f.jsonl", "printf x | tee evidence/f.jsonl", "rm ./evidence/f.jsonl", "echo `rm evidence/f.jsonl`", 'x="$(cp /tmp/f ./evidence/f.jsonl)"', "bash -c 'rm evidence/f.jsonl'", 'eval "rm ./evidence/f.jsonl"', "echo 'rm evidence/f.jsonl' | sh"]) {
 			assert.equal(bashWritesEvidence(command, dirs, "/h", docs), true, command);
 		}
 		const nest = (depth: number, core: string) => Array.from({ length: depth }).reduce<string>((inner) => `echo "$(${inner})"`, core);
@@ -275,6 +294,8 @@ describe("evidence log protection", () => {
 		assert.equal(bashWritesEvidence("echo x >> f.jsonl", dirs, "/h", evidence), true);
 		assert.equal(bashWritesEvidence("echo x >> ../evidence/f.jsonl", dirs, "/h", `${docs}/tasks`), true);
 		assert.equal(bashWritesEvidence("cat evidence/f.jsonl", dirs, "/h", docs), false);
+		assert.equal(bashWritesEvidence("bash -c 'cat evidence/f.jsonl'", dirs, "/h", docs), false);
+		assert.equal(bashWritesEvidence("bash -c 'rm f.jsonl'", dirs, "/h", "/work/project"), false, "a script elsewhere");
 		assert.equal(bashWritesEvidence("echo x >> evidence/f.jsonl", dirs, "/h", "/work/project"), false);
 		assert.equal(bashWritesEvidence("echo x >> evidence/f.jsonl", dirs, "/h"), false);
 	});
