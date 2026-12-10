@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { after, before, describe, it } from "node:test";
 import type { BranchFacts } from "../lib/commit-branch.ts";
 import { canonicalPath } from "../lib/paths.ts";
-import { bashWritesEvidence, checkSecureDir, decideBashCommand, decideFileAccess, isGitConfigOrHooksPath, isProtectedPath, runYoloDirCommand, secureYoloDirs, shellCallOf, tempRoots, trustedTempRoots, type FileAccessInput } from "../lib/guard-rules.ts";
+import { bashWritesEvidence, checkSecureDir, decideBashCommand, decideFileAccess, isGitConfigOrHooksPath, isProtectedPath, runYoloDirCommand, secureYoloDirs, shellCallOf, spellBlanks, tempRoots, trustedTempRoots, type FileAccessInput } from "../lib/guard-rules.ts";
 import { PERMISSION_MODE } from "../lib/permission-policy.ts";
 import type { BrigadevSettings } from "../lib/runtime.ts";
 import { installPiStubs } from "./helpers/pi-stubs-loader.ts";
@@ -309,6 +309,15 @@ describe("evidence log protection", () => {
 			// A value option that swallows the command in one reading: the other reading still sees it (round 1, verify B1, B2).
 			`env -S rm ${evidence}/b.jsonl`,
 			`echo 'rm ${evidence}/b.jsonl' | timeout -- 5 bash`,
+			// Each needs one reading of the wrapper's options (round 2, R3-001): the value reading (`nice -n 5`), the one-word one (`nice -n bash`).
+			`echo 'rm ${evidence}/b.jsonl' | nice -n 5 bash`,
+			`echo 'rm ${evidence}/b.jsonl' | nice -n bash`,
+			`nice -n 5 watch 'cp x ${evidence}/b.jsonl'`,
+			`nice -n watch 'cp x ${evidence}/b.jsonl'`,
+			`echo 'rm ${evidence}/b.jsonl' | env -S 'sudo -u root bash'`,
+			// A brace word too large to expand counts as a write, whatever it hides (round 2, R1-001).
+			`{env,{A=1,B=1}${"{,}".repeat(11)},cp,/tmp/f,${evidence}/b.jsonl}`,
+			`cat ${evidence}/b.jsonl ${"{a,b}".repeat(11)}`,
 			`sh -c $'rm\\x20${evidence}/b.jsonl'`,
 			`env -S 'rm ${evidence}/b.jsonl'`,
 			`su root --command='rm ${evidence}/b.jsonl'`,
@@ -333,6 +342,21 @@ describe("evidence log protection", () => {
 		]) {
 			assert.equal(bashWritesEvidence(command, dirs), true, command);
 		}
+	});
+
+	it("spells the blanks $IFS and brace lists make, as bash expands them", () => {
+		assert.equal(spellBlanks("rm${IFS}f"), "rm f");
+		assert.equal(spellBlanks("rm$IFS/f ${IFS%?}x"), "rm /f  x");
+		assert.equal(spellBlanks("$IFSX ${HOME,,} {} {a..c} find . -exec x {} +"), "$IFSX ${HOME,,} {} {a..c} find . -exec x {} +");
+		assert.equal(spellBlanks("{rm,f}"), "rm f");
+		assert.equal(spellBlanks("a{b,c}d"), "abd acd");
+		assert.equal(spellBlanks("{r,x}{m,y}").split(" ").sort().join(" "), "rm ry xm xy");
+		assert.deepEqual(new Set(spellBlanks("{cp,x,{f,y}}").split(" ")), new Set(["cp", "x", "f", "y"]));
+		assert.equal(spellBlanks("{a{b,c}"), "{ab {ac", "an unbalanced { is text");
+		assert.equal(spellBlanks("'{a,b}' x;{c,d}"), "'a b' x;c d", "quotes and operators end a brace word");
+		assert.match(spellBlanks("{a,b}".repeat(11)), />/, "past 1024 words: a redirection (fail closed)");
+		assert.match(spellBlanks(`${"{".repeat(4000)}${"{a,b}".repeat(9)}`), />/, "past 64 KB of words: a redirection too");
+		assert.match(spellBlanks(`${"{a,b}x".repeat(1000)}`), />/, "a brace word past 4096 characters: not read");
 	});
 
 	it("lets bash read the evidence", () => {

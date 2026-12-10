@@ -279,45 +279,58 @@ function reachesEvidenceFromCwd(text: string, evidenceDirs: readonly string[], c
 const IFS_EXPANSION = /\$(?:\{IFS[^}]*\}|IFS(?![A-Za-z0-9_]))/g;
 /** A run of word characters holding a `{`: where a brace list may be. Quotes, blanks, and operators end it, as they end a bash word. */
 const BRACE_WORD = /[^\s'"`()<>|&;]*\{[^\s'"`()<>|&;]*/g;
-/** How many words one brace word may expand to; past it the rest are not read (a best-effort rule, like the rest). */
+/**
+ * How many words one brace word may expand to, how many characters they may hold, and how long it may be: past any it is not read, and
+ * counts as a write (fail closed).
+ */
 const MAX_BRACE_WORDS = 1024;
+const MAX_BRACE_CHARS = 64 * 1024;
+const MAX_BRACE_WORD_LENGTH = 4096;
 
 /**
  * The words bash makes of a brace word: each list (`{a,b}`, a comma at its own depth) gives one word per item, with the text around it,
- * nested and adjacent lists too (`{cp,x,{f,y}}`, `{r,x}{m,y}`). Not `${…}`, and not `{}` or `{a..b}` (no comma).
+ * nested and adjacent lists too (`{cp,x,{f,y}}`, `{r,x}{m,y}`). Not `${…}`, and not `{}` or `{a..b}` (no comma); an unbalanced `{` is
+ * text (`{a{b,c}` is `{ab {ac`). Undefined past MAX_BRACE_WORDS words or MAX_BRACE_CHARS characters.
  */
-function expandBraces(word: string): string[] {
-	for (let open = 0; open < word.length; open++) {
-		if (word[open] !== "{" || word[open - 1] === "$") continue;
-		let depth = 0;
-		let close = -1;
-		const commas: number[] = [];
-		for (let i = open; i < word.length && close === -1; i++) {
-			if (word[i] === "{") depth++;
-			else if (word[i] === "}" && --depth === 0) close = i;
-			else if (word[i] === "," && depth === 1) commas.push(i);
-		}
-		if (close === -1) return [word];
-		if (commas.length === 0) continue;
-		const before = word.slice(0, open);
+function expandBraces(word: string, budget = { words: MAX_BRACE_WORDS, chars: MAX_BRACE_CHARS }): string[] | undefined {
+	// One pass: the first list to close (innermost, leftmost) is expanded, and each of its words is read again. The order of expansion
+	// changes only the order and repeats of the words, not which ones there are.
+	const open: Array<{ at: number; commas: number[] }> = [];
+	for (let close = 0; close < word.length; close++) {
+		if (word[close] === "{") open.push({ at: close, commas: [] });
+		else if (word[close] === ",") open.at(-1)?.commas.push(close);
+		if (word[close] !== "}") continue;
+		const list = open.pop();
+		if (!list || list.commas.length === 0 || word[list.at - 1] === "$") continue;
+		const { commas } = list;
+		const before = word.slice(0, list.at);
 		const after = word.slice(close + 1);
-		const items = [open, ...commas].map((start, i) => word.slice(start + 1, [...commas, close][i]));
+		const items = [list.at, ...commas].map((start, i) => word.slice(start + 1, [...commas, close][i]));
 		const words: string[] = [];
 		for (const item of items) {
-			words.push(...expandBraces(`${before}${item}${after}`));
-			if (words.length >= MAX_BRACE_WORDS) return words.slice(0, MAX_BRACE_WORDS);
+			const expanded = expandBraces(`${before}${item}${after}`, budget);
+			if (!expanded) return undefined;
+			words.push(...expanded);
 		}
 		return words;
 	}
-	return [word];
+	budget.chars -= word.length + 1;
+	return --budget.words < 0 || budget.chars < 0 ? undefined : [word];
 }
+
+/** Marks a brace word too large to read: `>` makes `shellWrites` count the command as a write (fail closed, like MAX_SUBSTITUTION_DEPTH). */
+const UNREAD_BRACES = " >/dev/brigadev-unread-braces ";
 
 /**
  * The text with the blanks bash makes spelled out: `$IFS` as a blank, a brace list as its words (`rm${IFS}f` and `{rm,f}` run `rm f`).
- * Textual, also inside quotes and script strings, where a shell reading them splits the same way; it only adds words to read.
+ * Textual, also inside quotes and script strings, where a shell reading them splits the same way; it only adds words to read. A brace word
+ * too large to expand becomes a redirection, so the command counts as a write.
  */
 export function spellBlanks(text: string): string {
-	return text.replace(IFS_EXPANSION, " ").replace(BRACE_WORD, (word) => expandBraces(word).join(" "));
+	return text.replace(IFS_EXPANSION, " ").replace(BRACE_WORD, (word) => {
+		const words = word.length > MAX_BRACE_WORD_LENGTH ? undefined : expandBraces(word);
+		return words ? words.join(" ") : `${word}${UNREAD_BRACES}`;
+	});
 }
 
 /** How deep `shellWrites` follows substitutions and script strings inside each other; deeper ones count as a write (fail closed). */

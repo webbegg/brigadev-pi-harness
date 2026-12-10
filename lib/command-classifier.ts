@@ -928,56 +928,69 @@ export function basename(executable: string): string {
  * is wrong for an option the table does not know or a malformed call, where it may take the command for a value: judge both readings
  * (`unwrapReadings`) where reading more commands is the safe side.
  */
-export function unwrap(argv: string[], dynamic?: readonly number[], options: { values?: boolean } = {}): { argv: string[]; privileged: boolean; dynamic?: true } {
+export function unwrap(argv: string[], dynamic?: readonly number[], options: { values?: boolean } = {}): Unwrapped {
 	let rest = argv;
 	let privileged = false;
 	let skipped = false;
-	// After `env -S` the words are no longer argv's, so `dynamic` indexes no longer apply.
-	let reshaped = false;
+	// After `env -S`, `rest` ends with argv's last `tail` words: `dynamic` indexes apply again once only those are left.
+	let tail = argv.length;
+	// The words before the command, as the reading sees them (`env -S`'s split words in place of its string).
+	const prefix: string[] = [];
+	const drop = (count: number) => {
+		prefix.push(...rest.slice(0, count));
+		rest = rest.slice(count);
+	};
 	while (rest.length > 0) {
 		const head = rest[0];
-		if (!reshaped && rest.length > 1 && dynamic?.includes(argv.length - rest.length)) {
-			rest = rest.slice(1);
+		if (rest.length <= tail && rest.length > 1 && dynamic?.includes(argv.length - rest.length)) {
+			drop(1);
 			skipped = true;
 			continue;
 		}
 		if (RESERVED_WORDS.has(head)) {
-			rest = rest.slice(1);
+			drop(1);
 			continue;
 		}
 		if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(head)) {
-			rest = rest.slice(1);
+			drop(1);
 			continue;
 		}
 		const name = basename(head);
 		if (!WRAPPERS.has(name)) break;
 		if (name === "sudo" || name === "doas") privileged = true;
-		rest = rest.slice(1);
+		drop(1);
 		// Skip wrapper options and the timeout duration.
 		while (rest.length > 0 && (rest[0].startsWith("-") || (name === "timeout" && /^\d/.test(rest[0])))) {
 			if (!options.values) {
-				rest = rest.slice(1);
+				drop(1);
 				continue;
 			}
 			if (rest[0] === "--") {
-				rest = rest.slice(1);
-				if (name === "timeout" && rest.length > 0 && /^\d/.test(rest[0])) rest = rest.slice(1);
+				drop(1);
+				if (name === "timeout" && rest.length > 0 && /^\d/.test(rest[0])) drop(1);
 				break;
 			}
 			const split = name === "env" ? splitString(rest) : undefined;
-			if (split) reshaped = true;
-			rest = split ?? rest.slice(wrapperOptionWidth(name, rest));
+			if (split) {
+				const separate = rest[0] === "-S" || rest[0] === "--split-string";
+				prefix.push(rest[0]);
+				tail = Math.min(tail, rest.length - (separate ? 2 : 1));
+				rest = split;
+			} else drop(wrapperOptionWidth(name, rest));
 		}
 	}
-	return skipped ? { argv: rest, privileged, dynamic: true } : { argv: rest, privileged };
+	return { argv: rest, privileged, prefix, ...(skipped ? { dynamic: true as const } : {}) };
 }
+
+/** A segment's command behind its wrappers (`argv`), and the words before it (`prefix`): its env assignments, wrappers, and their options. */
+export type Unwrapped = { argv: string[]; privileged: boolean; prefix: string[]; dynamic?: true };
 
 /**
  * The commands a segment may run behind its wrappers: `unwrap`'s reading, and the one that skips option values when it differs
  * (`sudo -u root git push` is read as `root git push` and as `git push`). A rule that blocks or asks on what it finds judges both, so the
  * value reading only adds commands: never fewer than options read one word each.
  */
-export function unwrapReadings(argv: string[], dynamic?: readonly number[]): Array<{ argv: string[]; privileged: boolean; dynamic?: true }> {
+export function unwrapReadings(argv: string[], dynamic?: readonly number[]): Unwrapped[] {
 	const plain = unwrap(argv, dynamic);
 	const valued = unwrap(argv, dynamic, { values: true });
 	const same = valued.argv.length === plain.argv.length && valued.argv.every((word, i) => word === plain.argv[i]);
@@ -1604,7 +1617,9 @@ function classifySegment(rawArgv: string[], before: string, scratch: ScratchCont
 	const matches = classifyUnwrapped(rawArgv, plain, before, scratch, commentWords);
 	if (!valued) return matches;
 	const seen = new Set(matches.map(matchKey));
-	return [...matches, ...classifyUnwrapped(rawArgv, valued, before, scratch, commentWords).filter((match) => !seen.has(matchKey(match)))];
+	// The value reading's own words (`env -S` splits a string): the rules below read the words before the command from them.
+	const words = [...valued.prefix, ...valued.argv];
+	return [...matches, ...classifyUnwrapped(words, valued, before, scratch, commentWords).filter((match) => !seen.has(matchKey(match)))];
 }
 
 function classifyUnwrapped(rawArgv: string[], { argv, privileged }: { argv: string[]; privileged: boolean }, before: string, scratch: ScratchContext, commentWords: boolean): CommandMatch[] {
