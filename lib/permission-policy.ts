@@ -9,8 +9,8 @@ export function isPermissionMode(value: unknown): value is PermissionMode {
 
 /** One line per mode, sent to the model as a context message when a session starts and when the mode changes (never in the system prompt). */
 export const MODE_PROMPT: Record<PermissionMode, string> = {
-	normal: "Permission mode NORMAL: the guard asks before default-branch commits, pushes, PR/issue writes, and destructive, publish, privileged, or dependency commands. Run them with a `# why: <reason>` line; don't ask in chat.",
-	yolo: "Permission mode YOLO: commits and issue writes run unasked; pushes and PR creation always ask; destructive, publish, privileged, and dependency commands still ask. Give those a `# why: <reason>` line.",
+	normal: "Permission mode NORMAL: the guard asks before default-branch or hook-skipping commits, pushes, PR/issue writes, destructive, publish, privileged, or dependency commands. Add a `# why: <reason>` line; don't ask in chat.",
+	yolo: "Permission mode YOLO: commits and issue writes run unasked; pushes, PR creation, and hook-skipping commits always ask; destructive, publish, privileged, dependency commands still ask. Add a `# why: <reason>` line.",
 };
 
 /** A confirm carries the matches that need the user's yes, so the dialog explains only those. */
@@ -27,7 +27,8 @@ export type Decision = { action: "allow" } | { action: "confirm"; reason: string
  * - YOLO gives standing permission for ordinary delivery (commits, issue
  *   writes, PR comments) but still asks for destructive, publish, privileged,
  *   and dependency commands, and for every push and PR creation
- *   (`alwaysConfirm`): those leave the machine only with the user's yes.
+ *   (`alwaysConfirm`): those leave the machine only with the user's yes. So
+ *   does a commit or push that skips git hooks (`alwaysConfirm`, no `commit`).
  */
 export function decideCommand(matches: CommandMatch[], mode: PermissionMode, isChild: boolean): Decision {
 	if (matches.length === 0) return { action: "allow" };

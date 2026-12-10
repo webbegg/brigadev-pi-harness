@@ -550,6 +550,16 @@ describe("containment: the string layer (B1, B3; best effort)", { concurrency: 8
 	for (const [name, command] of ALLOWED_WORKER) {
 		it(`still allows for the worker: ${name}`, async () => assert.equal(await worker().decide(bash(command)), undefined));
 	}
+	// ecc map 1 S1: a hook bypass is not runner-owned delivery; it is blocked with its own reason, before the generic containment rules.
+	for (const command of ["git commit --no-verify -m x", "git config --unset core.hooksPath", "git -c core.hooksPath=/dev/null commit -m x", "HUSKY=0 git commit -m x"]) {
+		it(`blocks a hook bypass with its own reason: ${command}`, async () => {
+			for (const guard of [worker(), worker("yolo")]) {
+				const reason = (await guard.decide(bash(command))) ?? "";
+				assert.match(reason, /^Blocked by brigadev runner: skips git hooks/);
+				assert.doesNotMatch(reason, /owns PR delivery/);
+			}
+		});
+	}
 	it("`gh pr view` is unchanged: the runner owns PR commands, so it stays a delivery block", async () => {
 		assert.match((await worker("yolo").decide(bash("gh pr view 12"))) ?? "", DELIVERY);
 	});

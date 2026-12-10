@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { blankHeredocs, classifyCommand, COMMAND_KIND, commitDirectory, segmentDirectories, shellComments, tokenize, unwrap } from "../lib/command-classifier.ts";
+import { blankHeredocs, classifyCommand, COMMAND_KIND, commitDirectory, HOOKS_BYPASS_REASON, HOOKS_PATH_REASON, segmentDirectories, shellComments, tokenize, unwrap } from "../lib/command-classifier.ts";
 
 const kinds = (command: string) => classifyCommand(command).map((m) => m.kind);
 const hardDenied = (command: string) => classifyCommand(command).some((m) => m.hardDeny);
@@ -250,6 +250,124 @@ describe("classifyCommand", () => {
 	it("treats quoted text and heredoc bodies as data", () => {
 		assert.deepEqual(kinds(`git commit -m "docs: explain rm -rf guard"`), [COMMAND_KIND.DELIVERY]);
 		assert.deepEqual(kinds("cat <<'EOF' > notes.md\nrun git reset --hard\nEOF"), []);
+	});
+});
+
+describe("commits and pushes that skip git hooks (ecc map 1 S1)", () => {
+	const bypasses = (command: string) => classifyCommand(command).filter((m) => m.reason === HOOKS_BYPASS_REASON).length;
+	const pathChanges = (command: string) => classifyCommand(command).filter((m) => m.reason === HOOKS_PATH_REASON).length;
+
+	it("flags every covered form once", () => {
+		for (const command of [
+			"git commit --no-verify -m x",
+			"git commit --no-veri -m x",
+			"git commit --no-verif -m x",
+			"git commit -n -m x",
+			"git commit -an",
+			"git commit -anm x",
+			"git commit -m x -n",
+			"git commit -S -n -m x",
+			"git -c core.hooksPath=/dev/null commit -m x",
+			"git -c core.hookspath=/dev/null commit -m x",
+			"git -C . -c include.path=/tmp/x commit -m x",
+			"git -c includeIf.gitdir:/x/.path=/tmp/x commit -m x",
+			"git --config-env=core.hooksPath=H commit -m x",
+			"git --config-env core.hooksPath=H commit -m x",
+			"HUSKY=0 git commit -m x",
+			"HUSKY_SKIP_HOOKS=1 git commit -m x",
+			"SKIP=lint git commit -m x",
+			"LEFTHOOK=0 git commit -m x",
+			"LEFTHOOK_EXCLUDE=lint git commit -m x",
+			"GIT_CONFIG_PARAMETERS=\"'core.hooksPath=/dev/null'\" git commit -m x",
+			"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git commit -m x",
+			"GIT_CONFIG_GLOBAL=/tmp/g git commit -m x",
+			"GIT_CONFIG_SYSTEM=/tmp/g git commit -m x",
+			"env HUSKY=0 git commit -m x",
+			"export HUSKY=0 && git commit -m x",
+			"export HUSKY=0; git add -A; git commit -m x",
+			"HUSKY=0 bash -c 'git commit -m x'",
+			"HUSKY=0 bash -c 'bash -c \"git commit -m x\"'",
+			"git push --no-verify origin feat/x",
+			"git push --no-veri",
+			"git -c core.hooksPath=/dev/null push",
+			"HUSKY=0 git push",
+		]) assert.equal(bypasses(command), 1, command);
+	});
+
+	it("the bypass is its own always-confirm delivery match, beside the commit or push match", () => {
+		const matches = classifyCommand("git commit --no-verify -m x");
+		assert.deepEqual(matches.find((m) => m.reason === HOOKS_BYPASS_REASON), { kind: COMMAND_KIND.DELIVERY, reason: "skips git hooks", alwaysConfirm: true });
+		assert.ok(matches.some((m) => m.commit && m.reason === "git commit"));
+		assert.ok(classifyCommand("git push --no-verify").some((m) => m.reason === "git push"));
+	});
+
+	it("leaves look-alikes alone: messages, comments, push -n, other variables, ambiguous prefixes", () => {
+		for (const command of [
+			"git commit -m x",
+			"git commit -m -n",
+			"git commit -mnote",
+			'git commit -m "-n"',
+			"git commit -F -n",
+			"git commit --message -n",
+			"git commit -m x # why: no -n here",
+			"git commit -m x # why: --no-verify is not used",
+			"git commit --no-ver -m x",
+			"git commit -m x -- -n",
+			"HUSKY=1 git commit -m x",
+			"git commit -m x HUSKY=0",
+			"git -c user.name=x commit -m x",
+			"git push -n",
+			"git push --dry-run",
+			"HUSKY=0 npm test",
+			"git log --no-verify",
+		]) assert.equal(bypasses(command), 0, command);
+	});
+
+	it("a git config call that writes or removes a hooks key asks, naming the hooks path", () => {
+		for (const command of [
+			"git config core.hooksPath /dev/null",
+			"git config CORE.HOOKSPATH /dev/null",
+			"git config --local core.hooksPath /tmp/h",
+			"git config --global include.path /tmp/x",
+			"git config core.hooksPath x '.*'",
+			"git config --type path core.hooksPath x",
+			"git config --type=path core.hooksPath x",
+			"git config --file .git/config core.hooksPath x",
+			"git config -f .git/config --unset core.hooksPath",
+			"git config --add include.path /tmp/x",
+			"git config --replace-all core.hooksPath x",
+			"git config set core.hooksPath x",
+			"git config unset core.hooksPath",
+			"git config --unset core.hooksPath",
+			"git config --unset-all core.hooksPath",
+			"git config --remove-section core",
+			"git config --remove-section include",
+			"git config --remove-section includeIf.gitdir:~/x/",
+			"git config includeIf.gitdir:~/x/.path /tmp/x",
+		]) {
+			assert.equal(pathChanges(command), 1, command);
+			assert.deepEqual(classifyCommand(command).find((m) => m.reason === HOOKS_PATH_REASON), { kind: COMMAND_KIND.DELIVERY, reason: "changes the git hooks path", alwaysConfirm: true }, command);
+		}
+	});
+
+	it("reads and other keys are not a hooks path change", () => {
+		for (const command of [
+			"git config core.hooksPath",
+			"git config --get core.hooksPath",
+			"git config --get include.path",
+			"git config --get-all include.path",
+			"git config get core.hooksPath",
+			"git config --list",
+			"git config list",
+			"git config user.name x",
+			"git config --unset user.name",
+			"git config --remove-section alias",
+			"git config -f core.hooksPath user.name x",
+		]) assert.equal(pathChanges(command), 0, command);
+	});
+
+	it("a separate --config-env value is skipped when finding the subcommand", () => {
+		assert.ok(classifyCommand("git --config-env core.editor=E push").some((m) => m.reason === "git push"));
 	});
 });
 

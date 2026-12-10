@@ -33,6 +33,15 @@ describe("commits on feature branches", () => {
 		assert.equal((await decide("git add -A && git commit -m x")).action, "allow");
 	});
 
+	it("still ask when the commit skips git hooks, in both modes (ecc map 1 S1)", async () => {
+		const asked = await decide("git commit --no-verify -m x");
+		assert.equal(asked.action, "confirm");
+		assert.match(asked.reason, /skips git hooks/);
+		assert.equal((await decide("HUSKY=0 git commit -m x")).action, "confirm");
+		assert.equal((await decide("git commit -n -m x", FEATURE, PERMISSION_MODE.YOLO)).action, "confirm");
+		assert.equal((await decide("git commit -m -n")).action, "allow");
+	});
+
 	it("still ask on the default branch", async () => {
 		assert.equal((await decide("git commit -m x", facts("main", "main"))).action, "confirm");
 	});
