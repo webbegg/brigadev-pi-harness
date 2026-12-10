@@ -242,21 +242,36 @@ describe("evidence log protection", () => {
 			`echo \`(cp x ${evidence}/b.jsonl)\``,
 			`true # \`\ncp x ${evidence}/b.jsonl`,
 			`\`true\` cp x ${evidence}/b.jsonl`,
+			// A write that only a substitution runs: a bare or quoted backtick, a quoted $(…), nested.
+			`echo \`cp x ${evidence}/b.jsonl\``,
+			`echo \`rm ${evidence}/b.jsonl\``,
+			`echo "\`tee ${evidence}/b.jsonl < /tmp/f\`"`,
+			`x="$(cp /tmp/f ${evidence}/b.jsonl)"`,
+			`echo "$(echo \`mv /tmp/f ${evidence}/b.jsonl\`)"`,
+			`echo \`cp x ~/.brigadev/repo/evidence/b.jsonl\``,
+			`echo \`echo \\\`cp x ${evidence}/b.jsonl\\\`\``,
+			// Deeper than four substitutions: counted as a write without reading it (fail closed).
+			`echo "$(echo "$(echo "$(echo "$(echo "$(cat ${evidence}/b.jsonl)")")")")"`,
 		]) {
 			assert.equal(bashWritesEvidence(command, dirs), true, command);
 		}
 	});
 
 	it("lets bash read the evidence", () => {
-		for (const command of [`cat ${evidence}/b.jsonl`, `grep fail ${evidence}/b.jsonl | tail -3`, `ls -la ~/.brigadev/repo/evidence`, `jq . ${evidence}/b.jsonl 2>&1`, `tail -n 5 ${evidence}/b.jsonl 2>/dev/null`, `wc -l $HOME/.brigadev/repo/evidence/b.jsonl`]) {
+		for (const command of [`cat ${evidence}/b.jsonl`, `grep fail ${evidence}/b.jsonl | tail -3`, `ls -la ~/.brigadev/repo/evidence`, `jq . ${evidence}/b.jsonl 2>&1`, `tail -n 5 ${evidence}/b.jsonl 2>/dev/null`, `wc -l $HOME/.brigadev/repo/evidence/b.jsonl`, `echo \`cat ${evidence}/b.jsonl\``, `n="$(wc -l < ${evidence}/b.jsonl)"`, `echo "\`ls ~/.brigadev/repo/evidence\`"`, `echo '\`cp x ${evidence}/b.jsonl\`'`, `cat <<'X'\n\`cp x ${evidence}/b.jsonl\`\nX`, `echo "$(echo "$(echo "$(echo "$(cat ${evidence}/b.jsonl)")")")"`]) {
 			assert.equal(bashWritesEvidence(command, dirs), false, command);
 		}
 	});
 
 	it("resolves relative paths against the bg_start cwd (docs folder or the evidence folder itself)", () => {
-		for (const command of ["echo x >> evidence/f.jsonl", "printf x | tee evidence/f.jsonl", "rm ./evidence/f.jsonl"]) {
+		for (const command of ["echo x >> evidence/f.jsonl", "printf x | tee evidence/f.jsonl", "rm ./evidence/f.jsonl", "echo `rm evidence/f.jsonl`", 'x="$(cp /tmp/f ./evidence/f.jsonl)"']) {
 			assert.equal(bashWritesEvidence(command, dirs, "/h", docs), true, command);
 		}
+		const nest = (depth: number, core: string) => Array.from({ length: depth }).reduce<string>((inner) => `echo "$(${inner})"`, core);
+		assert.equal(bashWritesEvidence(nest(4, "rm evidence/f.jsonl"), dirs, "/h", docs), true, "four substitutions deep: read");
+		assert.equal(bashWritesEvidence(nest(4, "cat evidence/f.jsonl"), dirs, "/h", docs), false, "four deep: a read stays allowed");
+		assert.equal(bashWritesEvidence(nest(5, "echo hi"), dirs, "/h", docs), true, "deeper than four: reaches and writes (fail closed), with no evidence word");
+		assert.equal(bashWritesEvidence(nest(5, "echo hi"), dirs, "/h"), false, "without a cwd, nothing named: allowed");
 		assert.equal(bashWritesEvidence("echo x >> f.jsonl", dirs, "/h", evidence), true);
 		assert.equal(bashWritesEvidence("echo x >> ../evidence/f.jsonl", dirs, "/h", `${docs}/tasks`), true);
 		assert.equal(bashWritesEvidence("cat evidence/f.jsonl", dirs, "/h", docs), false);

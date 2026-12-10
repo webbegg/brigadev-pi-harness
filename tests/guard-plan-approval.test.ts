@@ -90,10 +90,20 @@ describe("bashWritesPlanApproval", () => {
 		assert.equal(bashWritesPlanApproval(`sed -i 's/aaaa/bbbb/' ${tasks}/feature.md`, tasks, "/home/u"), PLAN_DOCS_BASH_BLOCK);
 		assert.equal(bashWritesPlanApproval(`echo x >> ${tasks}/feature.md`, tasks, "/home/u"), PLAN_DOCS_BASH_BLOCK);
 		assert.equal(bashWritesPlanApproval(`printf '${RECEIPT}\\n' > plan.md`, tasks, "/home/u"), PLAN_APPROVAL_BLOCK);
+		// A write that only a substitution runs.
+		assert.equal(bashWritesPlanApproval(`echo \`cp x ${tasks}/a.md\``, tasks, "/home/u"), PLAN_DOCS_BASH_BLOCK);
+		assert.equal(bashWritesPlanApproval(`echo "$(rm ${tasks}/a.md)"`, tasks, "/home/u"), PLAN_DOCS_BASH_BLOCK);
+		assert.equal(bashWritesPlanApproval(`echo \`cp /tmp/receipt.md plan.md\` ${RECEIPT}`, tasks, "/home/u"), PLAN_APPROVAL_BLOCK);
+		// Textual, like the unquoted spelling: a write-capable tool (awk, sed, node) counts as a write even when it only reads.
+		assert.equal(bashWritesPlanApproval(`grep -c "${RECEIPT} $(shasum plan.md | awk '{print $1}')" plan.md`, tasks, "/home/u"), PLAN_APPROVAL_BLOCK);
 	});
 
 	it("lets reads and unrelated writes through", () => {
 		assert.equal(bashWritesPlanApproval(`cat ${tasks}/feature.md`, tasks, "/home/u"), undefined);
+		assert.equal(bashWritesPlanApproval(`echo \`cat ${tasks}/feature.md\``, tasks, "/home/u"), undefined);
+		// A receipt beside a substitution that runs no file-changing command.
+		assert.equal(bashWritesPlanApproval(`git commit -m "${RECEIPT} $(date)"`, tasks, "/home/u"), undefined);
+		assert.equal(bashWritesPlanApproval(`grep -c "${RECEIPT} \`git rev-parse HEAD\`" notes.md`, tasks, "/home/u"), undefined);
 		assert.equal(bashWritesPlanApproval("grep -n Approved: notes.md", tasks, "/home/u"), undefined);
 		assert.equal(bashWritesPlanApproval("grep Approved: notes.md > out.txt", tasks, "/home/u"), undefined, "names the word, not a receipt");
 		assert.equal(bashWritesPlanApproval("echo hi > out.txt", tasks, "/home/u"), undefined);
