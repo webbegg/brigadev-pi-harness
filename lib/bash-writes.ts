@@ -150,9 +150,12 @@ export function extractWriteTargets(command: string, cwd: string): string[] {
 			if (segment.before === "(") {
 				scopes.push(dir);
 				interrupted.push(last);
-			} else if (segment.before === ")" && scopes.length > 0 && cases[cases.length - 1] !== scopes.length) {
+			} else if (segment.before === ")" && scopes.length > 0 && (segment.continues || cases[cases.length - 1] !== scopes.length)) {
+				// The tokenizer's `continues` settles it: that `)` closed a substitution (a quoted `'case'` inside it opened no case).
 				dir = scopes.pop();
 				resumed = interrupted.pop();
+				// A case cannot outlive the parens around it.
+				while (cases.length > 0 && cases[cases.length - 1] > scopes.length) cases.pop();
 			}
 			last = undefined;
 			dirs.add(dir);

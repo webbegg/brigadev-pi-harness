@@ -139,6 +139,18 @@ describe("bash write targets: commands", () => {
 		assert.ok(!targets("tee $(x) cd /tmp && touch a").includes("/tmp/a"));
 		// A substitution that is the command name may print nothing: `cd /tmp` then runs.
 		assert.deepEqual(targets("$(true) cd /tmp && touch a"), ["/tmp/a"]);
+		// A name that only holds a substitution (`a$(x)`, `$x$(y)`) is an unknown command: the words after ) are its arguments.
+		assert.deepEqual(targets("a$(x) cd /tmp && touch a"), ["/proj/a"]);
+		assert.deepEqual(targets("$x$(y) cd /tmp && touch a"), ["/proj/a"]);
+		assert.ok(targets("$(x) $(y) tee /etc/zz").includes("/etc/zz"), "two substitutions as the name: tee is still read");
+		assert.ok(targets("command nice $(true) tee /etc/zz").includes("/etc/zz"), "wrappers in a row");
+	});
+
+	it("a quoted case inside a substitution is a word, not a case: its ) still closes the substitution (review R1-001, round 3)", () => {
+		assert.deepEqual(targets("echo x | tee $('case' a) /etc/zz"), ["/etc/zz"]);
+		assert.deepEqual(targets('echo x | tee $("case" a in a) /etc/zz'), ["/etc/zz"]);
+		assert.deepEqual(targets("echo x | tee <(\\case a) /etc/zz"), ["/etc/zz"]);
+		assert.deepEqual(targets("echo $('case' a); (cd /tmp; ls); touch a"), ["/proj/a"], "no case is left open for a later subshell");
 	});
 
 	it("<& duplicates a descriptor: the word after it is still a target (verify advisory)", () => {
