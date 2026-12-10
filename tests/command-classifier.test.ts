@@ -1056,7 +1056,7 @@ describe("a command name that only holds substitutions or variables", () => {
 		assert.deepEqual(unwrap(["git", "$X"], [1]).argv, ["git", "$X"], "an argument is not skipped");
 	});
 
-	it("unwrap skips a wrapper option's value: the command is the word after it", () => {
+	it("unwrap with values skips a wrapper option's value: the command is the word after it", () => {
 		const cases: Array<[string, string[]]> = [
 			["sudo -u root bash", ["bash"]],
 			["sudo -E -u root rm -rf x", ["rm", "-rf", "x"]],
@@ -1073,9 +1073,33 @@ describe("a command name that only holds substitutions or variables", () => {
 			["xargs -I {} -n 1 -P 4 rm {}", ["rm", "{}"]],
 			["exec -a name bash", ["bash"]],
 			["sudo -s", []],
+			// env -S runs its split string; timeout keeps its duration after `--` (round 1, verify B1, B2).
+			["env -S rm -rf build", ["rm", "-rf", "build"]],
+			["env -S 'rm -rf' build", ["rm", "-rf", "build"]],
+			["env -Srm x", ["rm", "x"]],
+			["env --split-string='git push' origin", ["git", "push", "origin"]],
+			["timeout -- 5 rm -rf /", ["rm", "-rf", "/"]],
+			["time -p rm x", ["rm", "x"]],
 		];
-		for (const [command, argv] of cases) assert.deepEqual(unwrap(tokenize(command)[0].argv).argv, argv, command);
-		assert.equal(unwrap(tokenize("sudo -u root rm x")[0].argv).privileged, true);
+		for (const [command, argv] of cases) assert.deepEqual(unwrap(tokenize(command)[0].argv, undefined, { values: true }).argv, argv, command);
+		assert.equal(unwrap(tokenize("sudo -u root rm x")[0].argv, undefined, { values: true }).privileged, true);
+		// Without values, every option is one word, as before: `sudo -u root bash` reads `root bash`.
+		assert.deepEqual(unwrap(tokenize("sudo -u root bash")[0].argv).argv, ["root", "bash"]);
+		assert.deepEqual(unwrap(tokenize("nice -n rm -rf /")[0].argv).argv, ["rm", "-rf", "/"]);
+	});
+
+	it("the classifier judges both readings of a wrapper's options: never looser than one word per option (round 1, verify A4)", () => {
+		const kinds = (command: string) => classifyCommand(command).map((match) => match.kind);
+		// The value reading adds what hides behind an option value.
+		assert.ok(kinds("nice -n 5 rm -rf build").includes(COMMAND_KIND.DESTRUCTIVE));
+		assert.ok(kinds("env -u X rm -rf build").includes(COMMAND_KIND.DESTRUCTIVE));
+		assert.ok(kinds("sudo -u root git push origin main").includes(COMMAND_KIND.DELIVERY));
+		// A value option that would swallow the command (malformed, or env -S): the one-word reading still sees it.
+		for (const command of ["env -S rm -rf build", "timeout -- 5 rm -rf build", "nice -n rm -rf build", "xargs -s rm -rf build", "sudo -u rm -rf build"]) {
+			assert.ok(kinds(command).includes(COMMAND_KIND.DESTRUCTIVE), command);
+		}
+		assert.ok(classifyCommand("nice -n rm -rf /").some((match) => match.hardDeny), "rm -rf / stays a hard deny");
+		assert.ok(kinds("env -S git push origin HEAD").includes(COMMAND_KIND.DELIVERY));
 	});
 
 	it("the classifier reads the command after it (a backtick, a quoted $(…), or a variable that prints nothing or a wrapper)", () => {

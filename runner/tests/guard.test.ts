@@ -111,6 +111,10 @@ const CASES: Case[] = [
 	{ name: "git push", call: () => bash("git push"), expect: DELIVERY },
 	{ name: "git push origin HEAD in yolo", call: () => bash("git push origin HEAD"), expect: DELIVERY, mode: "yolo" },
 	{ name: "git push --force", call: () => bash("git push --force"), expect: DELIVERY },
+	// A wrapper option that takes a value in one reading does not hide the push (verify B1, B2 of the script gaps).
+	{ name: "env -S git push", call: () => bash("env -S git push origin HEAD"), expect: DELIVERY, mode: "yolo" },
+	{ name: "timeout -- 60 git push", call: () => bash("timeout -- 60 git push origin HEAD"), expect: DELIVERY, mode: "yolo" },
+	{ name: "nice -n 5 rm -rf src asks", call: () => bash("nice -n 5 rm -rf src"), expect: NEEDS_YOU, mode: "yolo" },
 	// A command name that only holds a backtick, a quoted `$(…)`, or a variable may print nothing or a wrapper: git still runs.
 	{ name: "`true` git push", call: () => bash("`true` git push"), expect: DELIVERY, mode: "yolo" },
 	{ name: '"$(true)" git push', call: () => bash('"$(true)" git push origin main'), expect: DELIVERY, mode: "yolo" },

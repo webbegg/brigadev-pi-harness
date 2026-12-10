@@ -52,11 +52,14 @@ const SEPARATORS = new Set([";", "&&", "||", "|", "&", "\n", "(", ")"]);
 const RESERVED_WORDS = new Set(["{", "}", "!", "if", "then", "elif", "else", "fi", "while", "until", "do", "done"]);
 const WRAPPERS = new Set(["sudo", "doas", "env", "command", "builtin", "nohup", "time", "nice", "exec", "xargs", "timeout", "caffeinate"]);
 
-/** A wrapper's options that take a value as the next word (`sudo -u root`, `nice -n 5`): short letters, and long names. */
+/**
+ * A wrapper's options that take a value as the next word (`sudo -u root`, `nice -n 5`): short letters, and long names. `env -S` is not one:
+ * its value is the command (`splitString`).
+ */
 const WRAPPER_VALUE_OPTIONS: Record<string, { short: string; long: readonly string[] }> = {
 	sudo: { short: "CDgpRrtTUu", long: ["--close-from", "--chdir", "--group", "--prompt", "--chroot", "--role", "--type", "--command-timeout", "--other-user", "--user", "--host"] },
 	doas: { short: "Cu", long: [] },
-	env: { short: "uCS", long: ["--unset", "--chdir", "--split-string"] },
+	env: { short: "uCPLU", long: ["--unset", "--chdir"] },
 	nice: { short: "n", long: ["--adjustment"] },
 	timeout: { short: "sk", long: ["--signal", "--kill-after"] },
 	xargs: { short: "IJLnPsEdaRS", long: ["--arg-file", "--delimiter", "--max-args", "--max-chars", "--max-procs", "--process-slot-var"] },
@@ -74,6 +77,15 @@ function wrapperOptionWidth(wrapper: string, args: readonly string[]): number {
 	// A short cluster: the first letter that takes a value takes the rest of the word, or the next word when it is last (`-Eu root`).
 	for (let i = 1; i < option.length; i++) if (options.short.includes(option[i])) return i === option.length - 1 ? 2 : 1;
 	return 1;
+}
+
+/** `env -S '<cmd> …'` (`-S<cmd>`, `--split-string[=]`) at `args[0]`: the words env runs, split at blanks, then the rest; undefined otherwise. */
+function splitString(args: readonly string[]): string[] | undefined {
+	const option = args[0];
+	const separate = option === "-S" || option === "--split-string";
+	if (!separate && !/^-S.|^--split-string=/.test(option)) return undefined;
+	const value = separate ? (args[1] ?? "") : option.replace(/^-S|^--split-string=/, "");
+	return [...value.split(/\s+/).filter(Boolean), ...args.slice(separate ? 2 : 1)];
 }
 export const SHELLS = new Set(["sh", "bash", "zsh", "dash", "fish", "ksh"]);
 // Commands whose arguments are data (search patterns, text), not actions.
@@ -910,14 +922,21 @@ export function basename(executable: string): string {
  * `dynamic`, indexes in `argv`), a word made only of substitutions or variables is stripped too when a word follows it: it may print
  * nothing or a wrapper, so the words after it may be the command (`` `true` git push ``, `$SUDO tee f`). Pass it where reading more
  * commands is the safe side (an ask, a write target), not where a match vouches for the command (a test run as evidence).
+ *
+ * A wrapper's options are skipped one word each. With `values`, the other reading: an option that takes a value skips that word too
+ * (`sudo -u root bash`, `nice -n 5 rm`), `--` ends the options (then timeout's duration), and `env -S '<cmd> …'` runs its split words. It
+ * is wrong for an option the table does not know or a malformed call, where it may take the command for a value: judge both readings
+ * (`unwrapReadings`) where reading more commands is the safe side.
  */
-export function unwrap(argv: string[], dynamic?: readonly number[]): { argv: string[]; privileged: boolean; dynamic?: true } {
+export function unwrap(argv: string[], dynamic?: readonly number[], options: { values?: boolean } = {}): { argv: string[]; privileged: boolean; dynamic?: true } {
 	let rest = argv;
 	let privileged = false;
 	let skipped = false;
+	// After `env -S` the words are no longer argv's, so `dynamic` indexes no longer apply.
+	let reshaped = false;
 	while (rest.length > 0) {
 		const head = rest[0];
-		if (rest.length > 1 && dynamic?.includes(argv.length - rest.length)) {
+		if (!reshaped && rest.length > 1 && dynamic?.includes(argv.length - rest.length)) {
 			rest = rest.slice(1);
 			skipped = true;
 			continue;
@@ -934,16 +953,35 @@ export function unwrap(argv: string[], dynamic?: readonly number[]): { argv: str
 		if (!WRAPPERS.has(name)) break;
 		if (name === "sudo" || name === "doas") privileged = true;
 		rest = rest.slice(1);
-		// Skip wrapper options with their values, and the timeout duration. `--` ends the options.
+		// Skip wrapper options and the timeout duration.
 		while (rest.length > 0 && (rest[0].startsWith("-") || (name === "timeout" && /^\d/.test(rest[0])))) {
+			if (!options.values) {
+				rest = rest.slice(1);
+				continue;
+			}
 			if (rest[0] === "--") {
 				rest = rest.slice(1);
+				if (name === "timeout" && rest.length > 0 && /^\d/.test(rest[0])) rest = rest.slice(1);
 				break;
 			}
-			rest = rest.slice(wrapperOptionWidth(name, rest));
+			const split = name === "env" ? splitString(rest) : undefined;
+			if (split) reshaped = true;
+			rest = split ?? rest.slice(wrapperOptionWidth(name, rest));
 		}
 	}
 	return skipped ? { argv: rest, privileged, dynamic: true } : { argv: rest, privileged };
+}
+
+/**
+ * The commands a segment may run behind its wrappers: `unwrap`'s reading, and the one that skips option values when it differs
+ * (`sudo -u root git push` is read as `root git push` and as `git push`). A rule that blocks or asks on what it finds judges both, so the
+ * value reading only adds commands: never fewer than options read one word each.
+ */
+export function unwrapReadings(argv: string[], dynamic?: readonly number[]): Array<{ argv: string[]; privileged: boolean; dynamic?: true }> {
+	const plain = unwrap(argv, dynamic);
+	const valued = unwrap(argv, dynamic, { values: true });
+	const same = valued.argv.length === plain.argv.length && valued.argv.every((word, i) => word === plain.argv[i]);
+	return same ? [plain] : [plain, valued];
 }
 
 function hasShortFlag(args: string[], letter: string): boolean {
@@ -1560,8 +1598,16 @@ const SQL_PATTERNS: Array<[RegExp, string]> = [
 	[/\bFLUSH(ALL|DB)\b/i, "Redis flush"],
 ];
 
+/** Classifies both readings of a segment's wrappers (`unwrapReadings`) and combines their matches (fail closed). */
 function classifySegment(rawArgv: string[], before: string, scratch: ScratchContext, commentWords = false, dynamic?: readonly number[]): CommandMatch[] {
-	const { argv, privileged } = unwrap(rawArgv, dynamic);
+	const [plain, valued] = unwrapReadings(rawArgv, dynamic);
+	const matches = classifyUnwrapped(rawArgv, plain, before, scratch, commentWords);
+	if (!valued) return matches;
+	const seen = new Set(matches.map(matchKey));
+	return [...matches, ...classifyUnwrapped(rawArgv, valued, before, scratch, commentWords).filter((match) => !seen.has(matchKey(match)))];
+}
+
+function classifyUnwrapped(rawArgv: string[], { argv, privileged }: { argv: string[]; privileged: boolean }, before: string, scratch: ScratchContext, commentWords: boolean): CommandMatch[] {
 	const matches: CommandMatch[] = [];
 	if (privileged) matches.push({ kind: COMMAND_KIND.PRIVILEGED, reason: "elevated privileges (sudo)" });
 	if (argv.length === 0) return matches;

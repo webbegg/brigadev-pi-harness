@@ -302,6 +302,13 @@ describe("evidence log protection", () => {
 			`eval 'rm\${IFS}${evidence}/b.jsonl'`,
 			`rm\${IFS}${evidence}/b.jsonl`,
 			`{cp,/tmp/f,${evidence}/b.jsonl}`,
+			// Nested and adjacent brace lists (round 1, R1-001).
+			`{cp,/tmp/f,{${evidence}/b.jsonl,/tmp/y}}`,
+			`{r,r}{m,m} ${evidence}/b.jsonl`,
+			`sh -c '{t,x}{ee,y} ${evidence}/b.jsonl'`,
+			// A value option that swallows the command in one reading: the other reading still sees it (round 1, verify B1, B2).
+			`env -S rm ${evidence}/b.jsonl`,
+			`echo 'rm ${evidence}/b.jsonl' | timeout -- 5 bash`,
 			`sh -c $'rm\\x20${evidence}/b.jsonl'`,
 			`env -S 'rm ${evidence}/b.jsonl'`,
 			`su root --command='rm ${evidence}/b.jsonl'`,
@@ -334,7 +341,7 @@ describe("evidence log protection", () => {
 			// A script file with stdin redirected, a shell word that is data, shell options (round 1, R1-003, R1-004).
 			`bash scripts/report.sh < ${evidence}/b.jsonl`, `sh < scripts/report.sh # ${evidence}`, `grep -e bash -e "cp x" ${evidence}/b.jsonl`, `bash -o pipefail scripts/x.sh ${evidence}`, nestShells(4, `cat ${evidence}/b.jsonl`),
 			// Braces that are not a brace list, a wrapper option value, xargs passing items as arguments (script gaps).
-			`jq '{a,b}' ${evidence}/b.jsonl`, `grep -E '{a,b}' ${evidence}/b.jsonl`, `echo "\${HOME,,}"; cat ${evidence}/b.jsonl`, `sudo -u root cat ${evidence}/b.jsonl`,
+			`jq '{a,b}' ${evidence}/b.jsonl`, `grep -E '{a,b}' ${evidence}/b.jsonl`, `jq '{cp,rm}' ${evidence}/b.jsonl`, `find ${evidence} -name '*.jsonl' -exec wc -l {} +`, `echo {1..3}; cat ${evidence}/b.jsonl`, `echo "\${HOME,,}"; cat ${evidence}/b.jsonl`, `sudo -u root cat ${evidence}/b.jsonl`,
 			`ls ${evidence} | xargs -n1 sh -c 'wc -l "$1"' sh`, `ls ${evidence} | xargs wc -l`]) {
 			assert.equal(bashWritesEvidence(command, dirs), false, command);
 		}

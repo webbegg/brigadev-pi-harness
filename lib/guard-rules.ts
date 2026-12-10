@@ -5,7 +5,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { basename as executableName, blankComments, blankHeredocs, classifyCommand, hiddenSubstitutions, SHELLS, tokenize, unwrap } from "./command-classifier.ts";
+import { basename as executableName, blankComments, blankHeredocs, classifyCommand, hiddenSubstitutions, SHELLS, tokenize, unwrapReadings } from "./command-classifier.ts";
 import { type BranchFacts, decideWithBranchRule } from "./commit-branch.ts";
 import { isWithinSurfaces } from "./edit-surfaces.ts";
 import { canonicalPath, expandHome, isInside } from "./paths.ts";
@@ -277,15 +277,47 @@ function reachesEvidenceFromCwd(text: string, evidenceDirs: readonly string[], c
 
 /** `$IFS` (`$IFS`, `${IFS}`, `${IFS%?}`): it splits a word where the text shows no blank. */
 const IFS_EXPANSION = /\$(?:\{IFS[^}]*\}|IFS(?![A-Za-z0-9_]))/g;
-/** A brace list and the word around it (`{rm,f}`, `a{b,c}d`); not `${x,}`, and nothing quoted or blank inside. */
-const BRACE_LIST = /([^\s'"`{}()<>|&;$]*)(?<!\$)\{([^{}\s'"`]*,[^{}\s'"`]*)\}([^\s'"`{}()<>|&;]*)/g;
+/** A run of word characters holding a `{`: where a brace list may be. Quotes, blanks, and operators end it, as they end a bash word. */
+const BRACE_WORD = /[^\s'"`()<>|&;]*\{[^\s'"`()<>|&;]*/g;
+/** How many words one brace word may expand to; past it the rest are not read (a best-effort rule, like the rest). */
+const MAX_BRACE_WORDS = 1024;
+
+/**
+ * The words bash makes of a brace word: each list (`{a,b}`, a comma at its own depth) gives one word per item, with the text around it,
+ * nested and adjacent lists too (`{cp,x,{f,y}}`, `{r,x}{m,y}`). Not `${…}`, and not `{}` or `{a..b}` (no comma).
+ */
+function expandBraces(word: string): string[] {
+	for (let open = 0; open < word.length; open++) {
+		if (word[open] !== "{" || word[open - 1] === "$") continue;
+		let depth = 0;
+		let close = -1;
+		const commas: number[] = [];
+		for (let i = open; i < word.length && close === -1; i++) {
+			if (word[i] === "{") depth++;
+			else if (word[i] === "}" && --depth === 0) close = i;
+			else if (word[i] === "," && depth === 1) commas.push(i);
+		}
+		if (close === -1) return [word];
+		if (commas.length === 0) continue;
+		const before = word.slice(0, open);
+		const after = word.slice(close + 1);
+		const items = [open, ...commas].map((start, i) => word.slice(start + 1, [...commas, close][i]));
+		const words: string[] = [];
+		for (const item of items) {
+			words.push(...expandBraces(`${before}${item}${after}`));
+			if (words.length >= MAX_BRACE_WORDS) return words.slice(0, MAX_BRACE_WORDS);
+		}
+		return words;
+	}
+	return [word];
+}
 
 /**
  * The text with the blanks bash makes spelled out: `$IFS` as a blank, a brace list as its words (`rm${IFS}f` and `{rm,f}` run `rm f`).
  * Textual, also inside quotes and script strings, where a shell reading them splits the same way; it only adds words to read.
  */
 export function spellBlanks(text: string): string {
-	return text.replace(IFS_EXPANSION, " ").replace(BRACE_LIST, (_match, before: string, list: string, after: string) => list.split(",").map((part) => `${before}${part}${after}`).join(" "));
+	return text.replace(IFS_EXPANSION, " ").replace(BRACE_WORD, (word) => expandBraces(word).join(" "));
 }
 
 /** How deep `shellWrites` follows substitutions and script strings inside each other; deeper ones count as a write (fail closed). */
@@ -373,9 +405,9 @@ function innerCommands(text: string): { inner: string[]; stdinShell: boolean; wo
 	for (const segment of tokenize(text)) {
 		const { argv } = segment;
 		words.push(...argv.filter((word) => SCRIPT_LIKE.test(word)));
-		const command = unwrap(argv, segment.dynamic).argv;
-		const name = command.length > 0 ? executableName(command[0]) : "";
-		if (ARGUMENT_RUNNERS.has(name)) scripts(command.slice(1));
+		for (const { argv: command } of unwrapReadings(argv, segment.dynamic)) {
+			if (command.length > 0 && ARGUMENT_RUNNERS.has(executableName(command[0]))) scripts(command.slice(1));
+		}
 		for (let i = 0; i < argv.length; i++) {
 			const runner = executableName(argv[i]);
 			if (runner === "env") {
@@ -399,11 +431,13 @@ function innerCommands(text: string): { inner: string[]; stdinShell: boolean; wo
 	}
 	// Without comments, whose words would pass for a script file (`echo … | sh # note`): blanking can only find more stdin shells.
 	for (const segment of tokenize(blankComments(text))) {
-		const command = unwrap(segment.argv, segment.dynamic).argv;
-		const name = command.length > 0 ? executableName(command[0]) : "";
-		if (SCRIPT_SHELLS.has(name) && programFromStdin(command.slice(1))) stdinShell = true;
-		if ((name === "su" || name === "runuser") && !command.some((word) => takesScript(word) || word.startsWith("--command="))) stdinShell = true;
-		if (privilegedShell(segment.argv, command)) stdinShell = true;
+		for (const { argv: command } of unwrapReadings(segment.argv, segment.dynamic)) {
+			const name = command.length > 0 ? executableName(command[0]) : "";
+			if (SCRIPT_SHELLS.has(name) && programFromStdin(command.slice(1))) stdinShell = true;
+			// `su` with no `-c` runs a shell, `su -s /bin/sh` too: its commands come from stdin.
+			if ((name === "su" || name === "runuser") && !command.some((word) => takesScript(word) || word.startsWith("--command="))) stdinShell = true;
+			if (privilegedShell(segment.argv, command)) stdinShell = true;
+		}
 	}
 	return { inner: [...inner], stdinShell, words };
 }
