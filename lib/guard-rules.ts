@@ -5,7 +5,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { basename as executableName, blankComments, blankHeredocs, classifyCommand, collapseExpansions, hiddenSubstitutions, isStdinFile, type Segment, SHELLS, sourcesStdin, tokenize, unwrapReadings } from "./command-classifier.ts";
+import { basename as executableName, blankComments, blankHeredocs, classifyCommand, collapseExpansions, hiddenSubstitutions, isStdinFile, type Segment, SHELL_VALUE_OPTION, SHELLS, sourcesStdin, tokenize, unwrapReadings } from "./command-classifier.ts";
 import { type BranchFacts, decideWithBranchRule } from "./commit-branch.ts";
 import { isWithinSurfaces } from "./edit-surfaces.ts";
 import { canonicalPath, expandHome, isInside } from "./paths.ts";
@@ -393,7 +393,7 @@ function programFromStdin(args: readonly string[]): boolean {
 			if (redirection[3] === "") i++; // its target is the next word
 			continue;
 		}
-		if (/^[-+][oO]$/.test(args[i])) i++; // `-o pipefail`: an option and its value
+		if (SHELL_VALUE_OPTION.test(args[i])) i++; // `-o pipefail`, `-euo pipefail`, `--rcfile f`: an option and its value
 		else if (!args[i].startsWith("-") && !args[i].startsWith("+")) return false;
 	}
 	return true;
@@ -501,29 +501,34 @@ function shellWrites(unspelled: string, depth = 0): boolean {
  * is one (`sh -c "$X"`) is read as its own command.
  */
 function runsDynamicCommand(segment: Segment): boolean {
-	const dynamic = segment.dynamic ?? [];
+	// Without the words of input redirections (`< /dev/null $CMD f`): they are not the command.
+	const kept = segment.argv.map((_, k) => k).filter((k) => !segment.inputs?.includes(k));
+	const argv = kept.map((k) => segment.argv[k]);
+	const dynamic = kept.flatMap((k, at) => (segment.dynamic?.includes(k) ? [at] : []));
 	if (dynamic.length === 0) return false;
 	// `find … -exec $CMD {} \;` runs it too.
-	if (segment.argv.some((word, k) => /^-(?:exec|execdir|ok|okdir)$/.test(word) && dynamic.includes(k + 1))) return true;
-	return unwrapReadings(segment.argv, dynamic).some((reading) => {
+	if (argv.some((word, k) => /^-(?:exec|execdir|ok|okdir)$/.test(word) && dynamic.includes(k + 1))) return true;
+	return unwrapReadings(argv, dynamic).some((reading) => {
 		if (reading.dynamic) return true;
 		// Where the command name stands in the segment; unknown when env -S split its words.
-		if (reading.prefix.length + reading.argv.length !== segment.argv.length || reading.argv.length === 0) return false;
+		if (reading.prefix.length + reading.argv.length !== argv.length || reading.argv.length === 0) return false;
 		const at = reading.prefix.length;
 		return dynamic.includes(at) || (ARGUMENT_RUNNERS.has(executableName(reading.argv[0])) && dynamic.some((index) => index > at));
 	});
 }
 
 /**
- * `runsDynamicCommand` over a text's segments. An unquoted `$(…)` ends its segment at its `$`: with literal text right after its `)`
- * (`$(pwd)/x.sh`), that `$` starts a path, not a name made only of a substitution.
+ * `runsDynamicCommand` over a text's segments. An unquoted `$(…)` ends its segment at its `$`: with a literal path right after its `)`
+ * that ends in a literal name (`$(pwd)/scripts/x.sh`), that `$` starts a path whose name shows, not a name made only of a
+ * substitution. Other text after it may complete the name (`$(echo r)m`, `$(pwd)/$X`): still dynamic.
  */
 function runsDynamicCommandIn(text: string): boolean {
 	const segments = tokenize(text, { redirections: true });
 	return segments.some((segment, index) => {
 		if (!runsDynamicCommand(segment)) return false;
 		const last = segment.argv.length - 1;
-		if (segment.argv[last] !== "$" || !segment.dynamic?.includes(last) || !substitutionRest(segments, index)?.joined) return true;
+		const rest = segment.argv[last] === "$" && segment.dynamic?.includes(last) ? substitutionRest(segments, index) : undefined;
+		if (!rest?.joined || !/^\/[^$`]*[^/$`]$/.test(rest.argv[0] ?? "")) return true;
 		return runsDynamicCommand({ ...segment, dynamic: segment.dynamic.filter((at) => at !== last) });
 	});
 }

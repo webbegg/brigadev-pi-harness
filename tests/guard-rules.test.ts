@@ -385,6 +385,18 @@ describe("evidence log protection", () => {
 			`echo 'cp x ${evidence}/b.jsonl' | \${X:+"}"} sh`,
 			`find ${evidence}/ -exec $CMD {} \\;`,
 			`find ${evidence} -execdir "$CMD" {} +`,
+			// Round 2: a lone - before the stdin file (verify B1), option values with no file (R1-002), more fd 0 aliases (R1-003).
+			`echo 'rm ${evidence}/b.jsonl' | bash - /dev/stdin`,
+			`echo 'rm ${evidence}/b.jsonl' | sh - /dev/fd/0`,
+			`echo 'rm ${evidence}/b.jsonl' | bash -euo pipefail`,
+			`echo 'rm ${evidence}/b.jsonl' | bash --rcfile x`,
+			`echo 'rm ${evidence}/b.jsonl' | source /proc/self/task/1/fd/0`,
+			// Text after a $(…) that completes the name (R1-001), and an input redirection before a dynamic name.
+			`$(echo c)p /tmp/f ${evidence}/b.jsonl`,
+			`$(echo /bin/r)m -f ${evidence}/b.jsonl`,
+			`$(pwd)/$X ${evidence}/b.jsonl`,
+			`< /dev/null $CMD ${evidence}/b.jsonl`,
+			`<<<x \${X:-a b} ${evidence}/b.jsonl`,
 		]) {
 			assert.equal(bashWritesEvidence(command, dirs), true, command);
 		}

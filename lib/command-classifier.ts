@@ -966,13 +966,13 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 }
 
 /** A file that is the shell's stdin (what a pipe, `<<<`, or a heredoc feeds it), as a normalized path: `/dev/stdin`, `/dev/fd/0`, `/proc/<pid>/fd/0`. */
-const STDIN_FILE = /^\/(?:dev\/stdin|dev\/fd\/0|proc\/[^/]+\/fd\/0)$/;
+const STDIN_FILE = /^\/(?:dev\/stdin|dev\/fd\/0|proc\/[^/]+\/(?:task\/[^/]+\/)?fd\/0)$/;
 
 /** Whether a word names the shell's stdin (`//dev/stdin` and `/dev/./stdin` too). */
 export const isStdinFile = (word: string): boolean => word.startsWith("/") && STDIN_FILE.test(posix.normalize(word));
 
 /** Shell options whose value is the next word: `-o pipefail`, `-euo pipefail`, `+O extglob`, `--rcfile f`. */
-const SHELL_VALUE_OPTION = /^(?:[-+][A-Za-z]*[oO]|--(?:rcfile|init-file))$/;
+export const SHELL_VALUE_OPTION = /^(?:[-+][A-Za-z]*[oO]|--(?:rcfile|init-file))$/;
 
 /**
  * Whether the file a `source`, `.`, or shell reads its program from (the first word after its options and their values) is stdin
@@ -982,7 +982,8 @@ const SHELL_VALUE_OPTION = /^(?:[-+][A-Za-z]*[oO]|--(?:rcfile|init-file))$/;
 export function sourcesStdin(args: readonly string[]): boolean {
 	const stdin = (at: number) => at < args.length && (isStdinFile(args[at]) || (args[at] === "<" && at === args.length - 1));
 	for (let i = 0; i < args.length; i++) {
-		if (args[i] === "--") return stdin(i + 1);
+		// A lone `-` ends the options too.
+		if (args[i] === "--" || args[i] === "-") return stdin(i + 1);
 		if (SHELL_VALUE_OPTION.test(args[i])) i++;
 		else if (!/^[-+]./.test(args[i])) return stdin(i);
 	}
