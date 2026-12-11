@@ -145,6 +145,20 @@ describe("starting", () => {
 		assert.deepEqual([1, 2, 3].map(() => manager.start({ command: "x", cwd: "/w" }).id), ["bg-1", "bg-2", "bg-3"]);
 	});
 
+	it("passes the command the way the shell takes it: appended to its arguments, or in PI_BASH_COMMAND (Pi's Git Bash on Windows)", () => {
+		const argv = harness({ shell: () => ({ shell: "/bin/test-sh", args: ["-c"], commandTransport: "argv" }) });
+		argv.manager.start({ command: "npm run dev", cwd: "/w" });
+		assert.deepEqual(argv.spawns[0]?.args, ["-c", "npm run dev"]);
+		assert.equal(argv.spawns[0]?.options.env.PI_BASH_COMMAND, undefined);
+		const runner = ': "${PI_BASH_COMMAND?}"; eval -- "unset PI_BASH_COMMAND; $PI_BASH_COMMAND"';
+		const env = harness({ shell: () => ({ shell: "bash.exe", args: ["-c", runner], commandTransport: "env" }) });
+		env.manager.start({ command: "npm run dev", cwd: "/w" });
+		assert.deepEqual(env.spawns[0]?.args, ["-c", runner]);
+		assert.deepEqual(env.spawns[0]?.options.env, { PATH: "/x", PI_BASH_COMMAND: "npm run dev" });
+		env.manager.start({ command: "x", cwd: "/w", env: { HOME: "/h" } });
+		assert.deepEqual(env.spawns[1]?.options.env, { HOME: "/h", PI_BASH_COMMAND: "x" });
+	});
+
 	it("rejects an empty command and a stdin-fed shell", () => {
 		const { manager, spawns } = harness();
 		assert.throws(() => manager.start({ command: "   ", cwd: "/w" }), BgError);
