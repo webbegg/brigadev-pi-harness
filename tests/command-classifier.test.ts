@@ -1184,11 +1184,17 @@ describe("a command name that only holds substitutions or variables", () => {
 		assert.equal(collapseExpansions('"${X}"git push', true), '"${X}" git push');
 		assert.equal(collapseExpansions('"$(true)"git push', true), '"$(true)" git push');
 		assert.equal(collapseExpansions("${X}$'git' push", true), "${X} $'git' push");
-		// "word": a word that begins with expansions glued to more than a path is one dynamic word (verify B2).
+		// "word": a word that begins with expansions glued to more than a path is one dynamic word (verify B2), not a redirection's target (R3-001).
 		assert.equal(collapseExpansions('$X"rm" f', "word"), "${_} f");
+		assert.equal(collapseExpansions('x > $X"rm" f; y 2>&1 $X"rm" f', "word"), 'x > $X"rm" f; y 2>&1 ${_} f');
+		assert.equal(collapseExpansions('{ $X"rm" f; }; (${X}m f)', "word"), "{ ${_} f; }; (${_} f)");
 		assert.equal(collapseExpansions("cat ${X}m f; ${X}$(a)b c", "word"), "cat ${_} f; ${_} c");
 		for (const text of ["${X}/x.sh f", "$X f", "x${X}y f", '"${X}x" f']) assert.equal(collapseExpansions(text, "word"), text, text);
 		// Linear time (verify B1): 200 KB of words and of glued expansions.
+		// Nested unclosed substitutions in double quotes (round 1): a quoted run is scanned only to its closing quote.
+		const nested = performance.now();
+		classifyCommand('$X"$('.repeat(500));
+		assert.ok(performance.now() - nested < 2000, `nested: ${Math.round(performance.now() - nested)} ms`);
 		for (const long of ["printf %s " + "ab ".repeat(70_000), '$X"y" '.repeat(30_000)]) {
 			const began = performance.now();
 			collapseExpansions(long, true);

@@ -284,7 +284,7 @@ export function collapseExpansions(text: string, detach: boolean | "word" = fals
 		}
 		if (lead && ch === '"') {
 			const end = opaqueEnd(text, i);
-			if (text[end - 1] === '"' && end - 1 > i && onlyExpansions(text, i + 1, end - 1)) {
+			if (text[end - 1] === '"' && end - 1 > i && onlyExpansions(text.slice(i + 1, end - 1))) {
 				out.push(collapseExpansions(text.slice(i, end)));
 				i = expanded(end);
 				continue;
@@ -309,12 +309,16 @@ function startsExpansion(text: string, i: number): boolean {
 	if (text[i] === "$") return variableEnd(text, i) > 0;
 	if (text[i] !== '"') return false;
 	const end = opaqueEnd(text, i);
-	return text[end - 1] === '"' && end - 1 > i && onlyExpansions(text, i + 1, end - 1);
+	return text[end - 1] === '"' && end - 1 > i && onlyExpansions(text.slice(i + 1, end - 1));
 }
 
-/** Whether `text` from `from` to `to` (a double-quoted body) holds only expansions: backticks, `${…}`, `$(…)`, `$NAME`. */
-function onlyExpansions(text: string, from: number, to: number): boolean {
-	let j = from;
+/**
+ * Whether a double-quoted body holds only expansions: backticks, `${…}`, `$(…)`, `$NAME`. Scanned alone, so an unclosed `$(` stops
+ * at the body's end, not the command's.
+ */
+function onlyExpansions(text: string): boolean {
+	const to = text.length;
+	let j = 0;
 	while (j < to) {
 		let end = -1;
 		if (text[j] === "`") end = opaqueEnd(text, j);
@@ -324,7 +328,7 @@ function onlyExpansions(text: string, from: number, to: number): boolean {
 		if (end <= j || end > to) return false;
 		j = end;
 	}
-	return j > from;
+	return to > 0;
 }
 
 /** Index just past the unquoted word that goes on at `from`. */
