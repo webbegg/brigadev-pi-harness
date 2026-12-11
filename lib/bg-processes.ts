@@ -503,7 +503,8 @@ export function createBgProcesses(deps: BgProcessDeps = {}): BgProcesses {
 							// The group is already gone.
 						}
 					}
-					settle(e, leftover && !e.killRequested ? { ...e.exitInfo, forced: true, error: LEFTOVER_NOTE } : e.exitInfo);
+					const info = e.exitInfo ?? {};
+					settle(e, leftover && !e.killRequested ? { ...info, forced: true, error: LEFTOVER_NOTE } : info);
 				}, CLOSE_DRAIN_MS);
 			});
 			child.on("close", (code: number | null, signal: string | null) => settle(e, { code, signal }));

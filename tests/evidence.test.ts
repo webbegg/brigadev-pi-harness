@@ -182,7 +182,7 @@ describe("records", () => {
 		writeFileSync(file, `${readFileSync(file, "utf8")}{not json\n`);
 		appendEvidence(file, { ...record, outcome: "pass" });
 		assert.deepEqual(
-			readEvidence(file).map((r) => r.outcome),
+			readEvidence(file).map((r) => (r.type === "force" ? undefined : r.outcome)),
 			["fail", "pass"],
 		);
 		assert.deepEqual(readEvidence(join(dir, "missing.jsonl")), []);

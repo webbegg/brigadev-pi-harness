@@ -52,7 +52,7 @@ before(async () => {
 			return { stdout: String(error.stdout ?? ""), stderr: String(error.stderr ?? ""), code: error.status ?? 1, killed: false };
 		}
 	};
-	extension(pi);
+	extension(pi as any);
 });
 
 after(() => {

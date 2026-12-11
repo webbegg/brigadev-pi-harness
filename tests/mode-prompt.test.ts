@@ -51,7 +51,7 @@ async function session(branch: unknown[] = []) {
 			const options: { appendSystemPrompt?: string } = {};
 			const messages: any[] = [];
 			for (const handler of pi.handlers.get("before_agent_start") ?? []) {
-				const result = await handler({ systemPromptOptions: options }, ctx);
+				const result = (await handler({ systemPromptOptions: options }, ctx)) as { message?: unknown } | undefined;
 				if (result?.message) messages.push(result.message);
 			}
 			return { appended: options.appendSystemPrompt, messages };

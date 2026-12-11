@@ -408,7 +408,7 @@ function heredocScan(command: string, comments: boolean): { text: string; commen
 	let dquote = false;
 	for (let i = 0; i < command.length; i++) {
 		const ch = command[i];
-		const wordStart = !inWord;
+		const wordStart: boolean = !inWord;
 		inWord = !WORD_END.has(ch);
 		if (ch === "\\") {
 			// A line continuation joins the lines, so it leaves the word as it was.
@@ -468,8 +468,9 @@ function heredocScan(command: string, comments: boolean): { text: string; commen
 			let start = i + 1;
 			// Bodies follow one another in operator order; one that cannot be read ends the blanking for the line.
 			for (const { word, strip } of here) {
-				const line = word && heredocEnd(command, start, word, strip);
-				if (line === undefined || line === -1) break;
+				if (!word) break;
+				const line = heredocEnd(command, start, word, strip);
+				if (line === -1) break;
 				const body = command.slice(start, line);
 				if (inSubstitution && !balancedForSubstitution(body)) break;
 				const stop = command.indexOf("\n", line) === -1 ? command.length : command.indexOf("\n", line);
@@ -2062,6 +2063,7 @@ export function segmentDirectories(segments: readonly Segment[], cwd: string, ho
 		if (!chained && (moved || segment.before === "(" || segment.before === ")")) dir = undefined;
 		dirs.push(dir);
 		if (dir === undefined) return;
+		const from = dir;
 		const { argv, dynamic } = unwrap(segment.argv, segment.dynamic);
 		const name = basename(argv[0] ?? "");
 		// `` `x` cd /d ``: x may print nothing (the cd runs) or `echo` (it does not), so the directory after it is not known.
@@ -2070,7 +2072,7 @@ export function segmentDirectories(segments: readonly Segment[], cwd: string, ho
 		const words = argv.slice(1).filter((word) => word === "-" || !word.startsWith("-"));
 		const next = segments[index + 1];
 		const starts = chained || segment.before === ";" || segment.before === "\n";
-		dir = starts && (!next || next.before === "&&") && words.length <= 1 ? moveDirectory(dir, words[0], home) : undefined;
+		dir = starts && (!next || next.before === "&&") && words.length <= 1 ? moveDirectory(from, words[0], home) : undefined;
 		moved = true;
 	});
 	return dirs;

@@ -81,7 +81,7 @@ export interface CheckState {
 	command: string;
 	outcome: string;
 	exitCode?: number;
-	counts?: unknown;
+	counts?: { pass?: number; fail?: number; skipped?: number };
 	durationMs?: number;
 	at: number;
 }

@@ -36,7 +36,8 @@ export default function (pi: ExtensionAPI) {
 				command: redact(details.command),
 				outcome: String(details.outcome ?? "unknown"),
 				exitCode: typeof details.exitCode === "number" ? details.exitCode : undefined,
-				counts: details.counts,
+				// The check tool's own details (lib/check.ts `Counts`).
+				counts: details.counts as CheckState["counts"],
 				durationMs: typeof details.durationMs === "number" ? details.durationMs : event.durationMs,
 				at: Date.now(),
 			};

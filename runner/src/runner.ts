@@ -220,7 +220,8 @@ export async function openRunner(options: RunnerOptions): Promise<Runner> {
 	const prStatusOf = async (childId: TaskId): Promise<PrStatus | undefined> => {
 		const child = await harness.getTask(childId, context);
 		if (!child || child.state.status === "terminal" || child.state.status === "completing") return undefined;
-		const state = child.state.checkpoint as PrState;
+		// A stored checkpoint is plain JSON: the PR task wrote it as a PrState.
+		const state = child.state.checkpoint as unknown as PrState;
 		return {
 			taskId: childId,
 			phase: prPhaseLabel(state),
@@ -327,7 +328,8 @@ export async function openRunner(options: RunnerOptions): Promise<Runner> {
 				if (outcome.status === "failed") return { ...base, state: "failed", reason: outcome.error.message };
 				return { ...base, state: "aborted" };
 			}
-			const checkpoint = record.state.checkpoint as LoopState;
+			// A stored checkpoint is plain JSON: the loop task wrote it as a LoopState.
+			const checkpoint = record.state.checkpoint as unknown as LoopState;
 			const working = checkpoint.phase === "resume" ? checkpoint.next : checkpoint;
 			const carried = {
 				decisions: working.decisions ?? [],
@@ -335,7 +337,7 @@ export async function openRunner(options: RunnerOptions): Promise<Runner> {
 				epoch: working.epoch ?? 0,
 			};
 			if (checkpoint.phase === "resume") return { ...base, ...carried, state: "paused", reason: checkpoint.reason, kind: checkpoint.kind, resumeKey: checkpoint.key };
-			const pr = checkpoint.phase === "pr-record" ? await prStatusOf(checkpoint.childId as TaskId) : undefined;
+			const pr = checkpoint.phase === "pr-record" ? await prStatusOf(checkpoint.childId) : undefined;
 			return { ...base, ...carried, ...(pr ? { pr } : {}), state: record.state.status === "sleeping" ? "sleeping" : "running" };
 		},
 		deliver: (taskId, token, key, value, deliverOptions) =>

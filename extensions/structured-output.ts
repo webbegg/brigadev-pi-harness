@@ -29,7 +29,7 @@ export default function (pi: ExtensionAPI) {
 		label: "Structured output",
 		description: "Return your final result in the required shape. Call it once, last; the call ends your run.",
 		parameters: Type.Unsafe<Record<string, unknown>>(schema),
-		async execute(_id, params) {
+		async execute(_id, params): Promise<{ content: Array<{ type: "text"; text: string }>; details: { errors?: string[] }; isError?: boolean; terminate?: boolean }> {
 			const errors = validateAgainstSchema(schema, params);
 			if (errors.length > 0) {
 				return { content: [{ type: "text", text: `Rejected; fix and call again:\n- ${errors.join("\n- ")}` }], details: { errors }, isError: true };

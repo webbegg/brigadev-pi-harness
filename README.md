@@ -130,6 +130,7 @@ The harness runs in T3 Code as it is: T3 drives Pi over RPC, so guard confirmati
 
 ```bash
 npm test   # node --test tests/*.test.ts t3/tests/*.test.ts; no build step (Node >= 22.19 runs TypeScript directly)
+npm install && (cd runner && npm ci) && npm run typecheck   # strict tsc on the harness and the runner (pinned devDependencies; the tests need none of them)
 npm run eval -- [agent] [--model provider/id] [--pass-env NAME,...]   # agent evals in evals/<agent>/<case>/: real model calls, not part of npm test; children get an allowlisted env (docs/subagents.md)
 ```
 

@@ -17,6 +17,8 @@ export const Type = {
 	Literal: (value: string | number | boolean, options?: Options): Schema => ({ const: value, ...options }),
 	Array: (items: Schema, options?: Options): Schema => ({ type: "array", items, ...options }),
 	Union: (anyOf: Schema[], options?: Options): Schema => ({ anyOf, ...options }),
+	// The real one returns the schema it is given, typed as the caller says.
+	Unsafe: (schema: Schema): Schema => ({ ...schema }),
 	Optional: (schema: Schema): Schema => {
 		const copy = { ...schema };
 		Object.defineProperty(copy, OptionalKind, { value: true, enumerable: false });

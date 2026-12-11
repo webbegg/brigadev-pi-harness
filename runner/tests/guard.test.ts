@@ -265,7 +265,7 @@ describe("worker guard: a throwing decision blocks (A1)", () => {
 
 	it("fails closed: the hook returns a block when the rules cannot decide", async () => {
 		const extension = guardExtension({ cwd: ws.repo, settings: () => { throw new Error("settings exploded"); } });
-		const hooks = extension.hooks as Array<{ handlers: { beforeTool?: (call: unknown, api: unknown, context: unknown) => Promise<{ block?: string } | undefined> } }>;
+		const hooks = extension.hooks as ReadonlyArray<{ handlers: { beforeTool?: (call: unknown, api: unknown, context: unknown) => Promise<{ block?: string } | undefined> } }>;
 		const result = await hooks[0].handlers.beforeTool!({ name: "bash", arguments: { command: "npm test" } }, {}, BACKGROUND_CONTEXT);
 		assert.match(result?.block ?? "", /could not decide.*settings exploded/);
 	});

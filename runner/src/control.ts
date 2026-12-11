@@ -20,7 +20,10 @@ const failure = (text: string, code: 1 | 2 = 1, result?: SignalResult): ControlR
 const startAgain = (docPath: string) => `Run \`brigadev-runner start ${docPath}\` to continue the loop (answers are picked up when it starts).`;
 
 /** The loop for a doc and its status, or the failure to report: never started, or finished (a final `closed`). */
-async function liveLoop(runner: Runner, docPath: string) {
+async function liveLoop(
+	runner: Runner,
+	docPath: string,
+): Promise<{ failure: ControlResult } | { id: NonNullable<Awaited<ReturnType<Runner["find"]>>>; status: Awaited<ReturnType<Runner["status"]>> }> {
 	const id = await runner.find(docPath);
 	if (id === undefined) return { failure: failure(`not_found: no runner state for ${docPath}; it was never started`, 1, "not_found") };
 	const status = await runner.status(id);

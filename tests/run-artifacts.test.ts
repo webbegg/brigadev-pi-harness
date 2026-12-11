@@ -37,15 +37,15 @@ describe("newRunId", () => {
 
 describe("pruneWarning", () => {
 	it("is undefined when nothing failed", () => {
-		assert.equal(pruneWarning({ removed: ["x"], errors: [] }), undefined);
+		assert.equal(pruneWarning({ errors: [] }), undefined);
 	});
 
 	it("gives the count and the first error, once", () => {
-		assert.equal(pruneWarning({ removed: [], errors: ["a: EACCES", "b: EBUSY", "c: EIO"] }), "brigadev: 3 problems while pruning old run folders; first: a: EACCES");
+		assert.equal(pruneWarning({ errors: ["a: EACCES", "b: EBUSY", "c: EIO"] }), "brigadev: 3 problems while pruning old run folders; first: a: EACCES");
 	});
 
 	it("says problem, not problems, for one error", () => {
-		assert.equal(pruneWarning({ removed: ["x"], errors: ["a: EACCES"] }), "brigadev: 1 problem while pruning old run folders; first: a: EACCES");
+		assert.equal(pruneWarning({ errors: ["a: EACCES"] }), "brigadev: 1 problem while pruning old run folders; first: a: EACCES");
 	});
 });
 

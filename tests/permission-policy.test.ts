@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { classifyCommand } from "../lib/command-classifier.ts";
-import { commandPreview, decideCommand, isSensitivePath, MODE_PROMPT, PERMISSION_MODE, SENSITIVE_RULES } from "../lib/permission-policy.ts";
+import { commandPreview, decideCommand, isSensitivePath, MODE_PROMPT, PERMISSION_MODE, type PermissionMode, SENSITIVE_RULES } from "../lib/permission-policy.ts";
 
-const decide = (command: string, mode = PERMISSION_MODE.NORMAL, isChild = false) => decideCommand(classifyCommand(command), mode, isChild).action;
+const decide = (command: string, mode: PermissionMode = PERMISSION_MODE.NORMAL, isChild = false) => decideCommand(classifyCommand(command), mode, isChild).action;
 
 describe("decideCommand", () => {
 	it("allows ordinary commands in every mode", () => {

@@ -301,7 +301,7 @@ describe("guard: PR risk gate", () => {
 		const { cwd } = repo(["lib/guard-rules.ts"]);
 		const s = await session(cwd, { mode: "yolo", answer: true });
 		assert.equal(await s.bash("gh pr view"), undefined);
-		assert.deepEqual(s.dialogs, []);
+		assert.equal(s.dialogs.length, 0);
 		assert.equal(await s.bash("git push -u origin feat/x"), undefined);
 		assert.equal(s.dialogs.length, 1, "a push asks, but carries no PR gate reason");
 		assert.doesNotMatch(s.dialogs[0].body, /PR risk gate/);

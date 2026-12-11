@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { configure, defineTask, SubmissionSettled } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
-import type { ModelRef, TaskId, TaskRuntime, ToolRegistration } from "@earendil-works/pi-durable";
+import type { ConversationId, ModelRef, TaskId, TaskRuntime, ToolRegistration } from "@earendil-works/pi-durable";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import {
 	appendLogLine,
@@ -111,7 +111,7 @@ export type TicketInput = {
 	acceptance?: boolean;
 };
 
-export type TicketState = { phase: "start"; attempt: number; failure?: string } | { phase: "check"; attempt: number; key: string; conversationId: string };
+export type TicketState = { phase: "start"; attempt: number; failure?: string } | { phase: "check"; attempt: number; key: string; conversationId: ConversationId };
 
 /**
  * Finished (`commit`), the worker asked a question (`decision`: it uses no attempt, so `attempts` counts the ones before it), or the worker's run changed what it must
@@ -194,7 +194,7 @@ function createTicketTask(deps: TicketDeps, worker: Worker, extraTools: readonly
 					...(input.acceptance ? { acceptance: true } : {}),
 				};
 				// One worker conversation per attempt, owned by this task and found again by position after a rerun.
-				let conversationId!: string;
+				let conversationId!: ConversationId;
 				await runtime.commit(async (tx) => {
 					const owned = (await tx.scanConversations({ ownerTaskId: task.id }, 100)).items;
 					if (owned.length >= attempt) {
@@ -340,11 +340,11 @@ type PickState = { phase: "pick"; first: boolean } & Carry;
 /** `since`: set when the ticket parked on an integrity change; the rerun measures "HEAD moved" from there. */
 type LaunchState = { phase: "launch"; ticketId: string; since?: string } & Carry;
 /** `answered`: the decision the child was launched with (it left `answers` then), so a park that relaunches the ticket gives it back. */
-type RecordState = { phase: "record"; ticketId: string; childId: string; done: string; answered?: AnsweredDecision } & Carry;
+type RecordState = { phase: "record"; ticketId: string; childId: TaskId<TicketResult>; done: string; answered?: AnsweredDecision } & Carry;
 type Working = PickState | LaunchState | RecordState;
 /** With every ticket done and `pr` set: launch the PR loop, then wait for it. The PR loop is a child task; it parks and resumes on its own signals. */
 type PrLaunchState = { phase: "pr" } & Carry;
-type PrRecordState = { phase: "pr-record"; childId: string } & Carry;
+type PrRecordState = { phase: "pr-record"; childId: TaskId<PrResult> } & Carry;
 
 export type PauseKind = "user" | "conflict" | "failures" | "integrity" | "cost" | "plan";
 
@@ -447,7 +447,7 @@ function createLoopTask(ticketTask: TicketTask, prTask: ReturnType<typeof create
 				const fail = (message: string, errors: string[] = []) =>
 					runtime.commit(() => ({ status: "terminal", outcome: { status: "failed", error: { message, detail: { errors } } } }), context);
 				const end = (result: LoopResult) => runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result } }), context);
-				const run = (next: Working) => runtime.commit(() => ({ status: "running", checkpoint: next }), context);
+				const run = (next: Working | PrLaunchState) => runtime.commit(() => ({ status: "running", checkpoint: next }), context);
 
 				let text: string;
 				try {
@@ -576,7 +576,7 @@ function createLoopTask(ticketTask: TicketTask, prTask: ReturnType<typeof create
 			record: async (task, runtime, context) => {
 				const state = withDefaults(task.state.checkpoint);
 				const date = new Date(runtime.now()).toISOString().slice(0, 10);
-				const [outcome] = await runtime.outcomes([state.childId as TaskId<TicketResult>], context);
+				const [outcome] = await runtime.outcomes([state.childId], context);
 				// An acceptance ticket's files committed so far (plan-first S10): kept per ticket until it finishes, then locked. A rerun (after a decision, a pause,
 				// or a reset) starts from a later commit, so each run's files are added, never replaced.
 				const reported = outcome.status === "completed" ? ("locks" in outcome.result ? outcome.result.locks : undefined) : outcome.status === "failed" ? (outcome.error.detail as { locks?: string[] } | undefined)?.locks : undefined;
