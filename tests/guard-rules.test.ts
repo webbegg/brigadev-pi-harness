@@ -414,6 +414,13 @@ describe("evidence log protection", () => {
 			`echo 'rm ${evidence}/b.jsonl' | bash /proc/self/root/dev/stdin`,
 			`echo 'rm ${evidence}/b.jsonl' | source /proc/self/root/proc/self/fd/0`,
 			`echo 'rm ${evidence}/b.jsonl' | . /proc/1/task/1/root/dev/fd/0`,
+			// Round 1: a $NAME glued to a quoted or escaped name (verify B2), a second -exec, a .. after a root link (R1-002).
+			`$X"rm" ${evidence}/b.jsonl`,
+			`$X'm' ${evidence}/b.jsonl`,
+			`$X\\rm ${evidence}/b.jsonl`,
+			`\${X}\${Y}"tee" ${evidence}/b.jsonl`,
+			`find ${evidence} -exec wc -l {} \\; -exec env $CMD {} +`,
+			`echo 'rm ${evidence}/b.jsonl' | bash /proc/self/root/../dev/stdin`,
 		]) {
 			assert.equal(bashWritesEvidence(command, dirs), true, command);
 		}
@@ -424,7 +431,9 @@ describe("evidence log protection", () => {
 			`\${DIR}/scripts/check.sh ${evidence}/b.jsonl`, `\`pwd\`/scripts/check.sh ${evidence}/b.jsonl`, `$HOME/bin/report ${evidence}/b.jsonl`, `cat \${X}m ${evidence}/b.jsonl`,
 			`bash -euo pipefail scripts/x.sh ${evidence}/b.jsonl`, `bash --rcfile r scripts/x.sh ${evidence}/b.jsonl`, `bash - scripts/x.sh ${evidence}/b.jsonl`,
 			`cat ${evidence}/b.jsonl | bash -euo pipefail scripts/x.sh`, `cat ${evidence}/b.jsonl | bash --rcfile r scripts/x.sh`, `cat ${evidence}/b.jsonl | bash - scripts/x.sh`,
-			`bash scripts/x.sh "$F" ${evidence}/b.jsonl`, `source scripts/env.sh; cat ${evidence}/b.jsonl`, `find ${evidence} -exec env wc -l {} +`]) {
+			`bash scripts/x.sh "$F" ${evidence}/b.jsonl`, `source scripts/env.sh; cat ${evidence}/b.jsonl`, `find ${evidence} -exec env wc -l {} +`,
+			// Round 1 (R3-001): a dynamic word after the -exec's ; is find's, not the command's.
+			`find ${evidence} -exec wc -l {} \\; -name "$X"`, `find ${evidence} -name "$X" -exec wc -l {} +`, `cat "$X"m ${evidence}/b.jsonl`]) {
 			assert.equal(bashWritesEvidence(command, dirs), false, command);
 		}
 		assert.equal(bashWritesEvidence("$CMD evidence/f.jsonl", dirs, "/h", docs), true, "a relative path from a bg_start cwd");

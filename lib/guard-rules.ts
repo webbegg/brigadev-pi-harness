@@ -489,7 +489,8 @@ function shellWrites(unspelled: string, depth = 0): boolean {
 	if (/&?>/.test(redirected)) return true;
 	if (tokenize(text).some((segment) => segment.argv.some((word) => WRITE_COMMANDS.has(executableName(word))))) return true;
 	// A command whose name is only a substitution or variable may be any write (`$CMD f`, `` `echo rm` f ``): fail closed.
-	if ([...new Set([text, collapseExpansions(text)])].some(runsDynamicCommandIn)) return true;
+	// Also with a word that begins with expansions read as one dynamic word (`$X"rm" f`, which `tokenize` joins into `$Xrm`).
+	if ([...new Set([text, collapseExpansions(text), collapseExpansions(text, "word")])].some(runsDynamicCommandIn)) return true;
 	const { inner, stdinShell } = innerCommands(text);
 	if (stdinShell) return true;
 	return inner.some((next) => depth >= MAX_SUBSTITUTION_DEPTH || shellWrites(blankHeredocs(next), depth + 1));

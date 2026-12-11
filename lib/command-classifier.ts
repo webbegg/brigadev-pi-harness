@@ -4,7 +4,7 @@
 
 import { existsSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, posix, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { canonicalPath } from "./paths.ts";
 
 export const COMMAND_KIND = {
@@ -221,17 +221,47 @@ export function leadingExpansionRest(word: string): string | undefined {
  * commands, and marks the others itself: callers read this text beside the original one, never instead of it. A backtick in double
  * quotes is already one word; single quotes, `$'…'`, and escapes keep their text.
  *
- * With `detach`, an unquoted backtick, `${…}`, or `$NAME` that begins a word and is glued to a name, a quote, or an escape stands apart
- * from it (`` `true`git push `` reads `` `true` git push ``): it may print nothing, so the text after it may be the command.
+ * With `detach`, the expansions a word begins with (unquoted backticks, `${…}`, `$NAME`, or a double-quoted run of them; not a
+ * redirection's target) may print nothing, so the text glued after them may be the command name:
+ * - `true`: they stand apart from a glued name, quote, or escape (`` `true`git push `` reads `` `true` git push ``);
+ * - `"word"`: the whole word is read as one dynamic word when anything but a `/` path follows them (`$X"rm" f` reads `${_} f`), as
+ *   `tokenize` joins `$X"rm"` into the one variable `$Xrm`.
  */
-export function collapseExpansions(text: string, detach = false): string {
-	let out = "";
+export function collapseExpansions(text: string, detach: boolean | "word" = false): string {
+	// Chunks, not one string: a word read as one dynamic word drops what it emitted (linear time on long commands).
+	const out: string[] = [];
 	let dquote = false;
+	// For detach: `boundary` when the next character begins a word, `target` when that word is a redirection's (`> ${X}git`), `lead`
+	// while the word so far holds only expansions, from chunk `start` of `out`.
+	let boundary = true;
+	let target = false;
+	let lead = false;
+	let start = 0;
+	// After an expansion that ends at `end`: the index of the last character consumed.
+	const expanded = (end: number): number => {
+		boundary = false;
+		target = false;
+		if (!lead) return end - 1;
+		const next = text[end] ?? "";
+		if (startsExpansion(text, end)) return end - 1;
+		lead = false;
+		if (detach === "word") {
+			if (next === "" || WORD_END.has(next) || next === "/") return end - 1;
+			out.length = start;
+			out.push(COLLAPSED);
+			return wordEnd(text, end) - 1;
+		}
+		if (!GLUED.test(next) && !(next === "$" && /['"]/.test(text[end + 1] ?? ""))) return end - 1;
+		out.push(" ");
+		boundary = true;
+		return end - 1;
+	};
 	for (let i = 0; i < text.length; i++) {
 		const ch = text[i];
-		// A word after a blank or an operator, not a redirection's target (`> ${X}git`).
-		const wordStart = detach && !dquote && (out === "" || (/[\s;&|()]$/.test(out) && !/[<>]&?\s*$/.test(out)));
-		const glued = (end: number) => (wordStart && GLUED.test(text[end] ?? "") ? " " : "");
+		if (detach && !dquote && boundary && !target && !/[\s;&|()<>]/.test(ch)) {
+			lead = true;
+			start = out.length;
+		}
 		const quoted = !dquote && (ch === "'" || (ch === "$" && text[i + 1] === "'"));
 		const collapsible = (ch === "`" && !dquote) || (ch === "$" && text[i + 1] === "{");
 		if (ch === "\\" || quoted || collapsible || (dquote && ch === "`")) {
@@ -239,20 +269,77 @@ export function collapseExpansions(text: string, detach = false): string {
 			const body = text.slice(ch === "$" ? i + 2 : i + 1, end - 1);
 			const splits = SPLITS_OR_QUOTES.test(ch === "$" ? body : body.replace(/[ \t]/g, ""));
 			const closed = collapsible && text[end - 1] === (ch === "$" ? "}" : "`") && end - 1 > i;
-			out += (closed && splits ? COLLAPSED : text.slice(i, end)) + (closed ? glued(end) : "");
-			i = end - 1;
+			out.push(closed && splits ? COLLAPSED : text.slice(i, end));
+			if (!closed || dquote) lead = boundary = target = false;
+			i = closed && !dquote ? expanded(end) : end - 1;
 			continue;
 		}
-		const variable = wordStart && ch === "$" ? variableEnd(text, i) : -1;
-		if (variable > 0) {
-			out += text.slice(i, variable) + glued(variable);
-			i = variable - 1;
-			continue;
+		if (lead && ch === "$") {
+			const end = variableEnd(text, i);
+			if (end > 0) {
+				out.push(text.slice(i, end));
+				i = expanded(end);
+				continue;
+			}
+		}
+		if (lead && ch === '"') {
+			const end = opaqueEnd(text, i);
+			if (text[end - 1] === '"' && end - 1 > i && onlyExpansions(text, i + 1, end - 1)) {
+				out.push(collapseExpansions(text.slice(i, end)));
+				i = expanded(end);
+				continue;
+			}
 		}
 		if (ch === '"') dquote = !dquote;
-		out += ch;
+		out.push(ch);
+		if (!detach) continue;
+		lead = false;
+		if (dquote || ch === '"') boundary = target = false;
+		else if (/[<>]/.test(ch) || (ch === "&" && /[<>]/.test(text[i - 1] ?? ""))) boundary = target = true;
+		else if (/[;&|()]/.test(ch)) [boundary, target] = [true, false];
+		else if (/\s/.test(ch)) boundary = true;
+		else boundary = target = false;
 	}
-	return out;
+	return out.join("");
+}
+
+/** Whether an unquoted backtick, `${…}`, `$NAME`, or double-quoted run of only expansions opens at `i`. */
+function startsExpansion(text: string, i: number): boolean {
+	if (text[i] === "`" || (text[i] === "$" && text[i + 1] === "{")) return true;
+	if (text[i] === "$") return variableEnd(text, i) > 0;
+	if (text[i] !== '"') return false;
+	const end = opaqueEnd(text, i);
+	return text[end - 1] === '"' && end - 1 > i && onlyExpansions(text, i + 1, end - 1);
+}
+
+/** Whether `text` from `from` to `to` (a double-quoted body) holds only expansions: backticks, `${…}`, `$(…)`, `$NAME`. */
+function onlyExpansions(text: string, from: number, to: number): boolean {
+	let j = from;
+	while (j < to) {
+		let end = -1;
+		if (text[j] === "`") end = opaqueEnd(text, j);
+		else if (text[j] === "$" && text[j + 1] === "{") end = braceEnd(text, j, true);
+		else if (text[j] === "$" && text[j + 1] === "(") end = substitutionEnd(text, j + 2);
+		else if (text[j] === "$") end = variableEnd(text, j);
+		if (end <= j || end > to) return false;
+		j = end;
+	}
+	return j > from;
+}
+
+/** Index just past the unquoted word that goes on at `from`. */
+function wordEnd(text: string, from: number): number {
+	let j = from;
+	while (j < text.length && !WORD_END.has(text[j])) {
+		if (text[j] === "$" && text[j + 1] === "(") {
+			const end = substitutionEnd(text, j + 2);
+			j = end === -1 ? text.length : end;
+		} else {
+			const end = opaqueEnd(text, j);
+			j = end > j ? end : j + 1;
+		}
+	}
+	return j;
 }
 
 /**
@@ -1000,11 +1087,23 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 /** A file that is the shell's stdin (what a pipe, `<<<`, or a heredoc feeds it), as a normalized path: `/dev/stdin`, `/dev/fd/0`, `/proc/<pid>/fd/0`. */
 const STDIN_FILE = /^\/(?:dev\/stdin|dev\/fd\/0|proc\/[^/]+\/(?:task\/[^/]+\/)?fd\/0)$/;
 
-/** A process's view of the root directory (`/proc/self/root`), which a path may go through any number of times. */
-const PROC_ROOT = /^(?:\/proc\/[^/]+(?:\/task\/[^/]+)?\/root)+(?=\/)/;
+/**
+ * An absolute path resolved as the kernel walks it, lexically: `.` and empty parts are skipped, `..` goes up, and a process's view of
+ * the root directory (`/proc/self/root`, `/proc/<pid>/task/<tid>/root`) goes back to `/` (`/proc/self/root/../dev/stdin` is `/dev/stdin`).
+ */
+function resolvePath(path: string): string {
+	const parts: string[] = [];
+	for (const part of path.split("/")) {
+		if (part === "" || part === ".") continue;
+		if (part === "..") parts.pop();
+		else parts.push(part);
+		if (part === "root" && parts[0] === "proc" && (parts.length === 3 || (parts.length === 5 && parts[2] === "task"))) parts.length = 0;
+	}
+	return `/${parts.join("/")}`;
+}
 
 /** Whether a word names the shell's stdin (`//dev/stdin`, `/dev/./stdin`, `/proc/self/root/dev/stdin` too). */
-export const isStdinFile = (word: string): boolean => word.startsWith("/") && STDIN_FILE.test(posix.normalize(word).replace(PROC_ROOT, ""));
+export const isStdinFile = (word: string): boolean => word.startsWith("/") && STDIN_FILE.test(resolvePath(word));
 
 /** Shell options whose value is the next word: `-o pipefail`, `-euo pipefail`, `+O extglob`, `--rcfile f`. */
 export const SHELL_VALUE_OPTION = /^(?:[-+][A-Za-z]*[oO]|--(?:rcfile|init-file))$/;
