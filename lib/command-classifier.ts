@@ -195,26 +195,58 @@ function braceEnd(text: string, i: number, dquote: boolean): number {
 /** The dynamic word `collapseExpansions` puts in place of a backtick or `${…}`: `tokenize` marks it `dynamic`. */
 const COLLAPSED = "${_}";
 
+/** What, glued after an expansion that begins a word, may be the start of a command name: a name character, a quote, an escape. */
+const GLUED = /[A-Za-z_"'\\]/;
+
+/** A literal path that ends in a literal name (`/scripts/x.sh`): after an expansion, the name it runs shows. */
+export const LITERAL_PATH = /^\/[^$`]*[^/$`]$/;
+
+/**
+ * The text of a word after the closed backtick, `${…}`, or `$NAME` it begins with, when text follows it (`${X}m` gives `m`):
+ * that word's value is partly dynamic. Undefined when the word does not begin with one, or is only one.
+ */
+export function leadingExpansionRest(word: string): string | undefined {
+	let end = -1;
+	if (word[0] === "`") end = opaqueEnd(word, 0);
+	else if (word.startsWith("${")) end = braceEnd(word, 0, false);
+	else if (word[0] === "$") end = variableEnd(word, 0);
+	const closed = end > 1 && (word[0] !== "$" || word[1] !== "{" || word[end - 1] === "}") && (word[0] !== "`" || word[end - 1] === "`");
+	return closed && end < word.length ? word.slice(end) : undefined;
+}
+
 /**
  * The text with each closed unquoted backtick that holds a separator, quote, or escape, and each closed `${…}` (also in double quotes)
  * that holds one or a blank, read as one dynamic word (`${_}`), what bash makes of it: `` `true; true` git push `` and
  * `${X:-a b} git push` may print nothing or a wrapper, so `git push` may run. `tokenize` splits those, so their words can be read as
  * commands, and marks the others itself: callers read this text beside the original one, never instead of it. A backtick in double
  * quotes is already one word; single quotes, `$'…'`, and escapes keep their text.
+ *
+ * With `detach`, an unquoted backtick, `${…}`, or `$NAME` that begins a word and is glued to a name, a quote, or an escape stands apart
+ * from it (`` `true`git push `` reads `` `true` git push ``): it may print nothing, so the text after it may be the command.
  */
-export function collapseExpansions(text: string): string {
+export function collapseExpansions(text: string, detach = false): string {
 	let out = "";
 	let dquote = false;
 	for (let i = 0; i < text.length; i++) {
 		const ch = text[i];
+		// A word after a blank or an operator, not a redirection's target (`> ${X}git`).
+		const wordStart = detach && !dquote && (out === "" || (/[\s;&|()]$/.test(out) && !/[<>]&?\s*$/.test(out)));
+		const glued = (end: number) => (wordStart && GLUED.test(text[end] ?? "") ? " " : "");
 		const quoted = !dquote && (ch === "'" || (ch === "$" && text[i + 1] === "'"));
 		const collapsible = (ch === "`" && !dquote) || (ch === "$" && text[i + 1] === "{");
 		if (ch === "\\" || quoted || collapsible || (dquote && ch === "`")) {
 			const end = ch === "$" && text[i + 1] === "{" ? braceEnd(text, i, dquote) : opaqueEnd(text, i);
 			const body = text.slice(ch === "$" ? i + 2 : i + 1, end - 1);
 			const splits = SPLITS_OR_QUOTES.test(ch === "$" ? body : body.replace(/[ \t]/g, ""));
-			out += collapsible && text[end - 1] === (ch === "$" ? "}" : "`") && end - 1 > i && splits ? COLLAPSED : text.slice(i, end);
+			const closed = collapsible && text[end - 1] === (ch === "$" ? "}" : "`") && end - 1 > i;
+			out += (closed && splits ? COLLAPSED : text.slice(i, end)) + (closed ? glued(end) : "");
 			i = end - 1;
+			continue;
+		}
+		const variable = wordStart && ch === "$" ? variableEnd(text, i) : -1;
+		if (variable > 0) {
+			out += text.slice(i, variable) + glued(variable);
+			i = variable - 1;
 			continue;
 		}
 		if (ch === '"') dquote = !dquote;
@@ -968,8 +1000,11 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 /** A file that is the shell's stdin (what a pipe, `<<<`, or a heredoc feeds it), as a normalized path: `/dev/stdin`, `/dev/fd/0`, `/proc/<pid>/fd/0`. */
 const STDIN_FILE = /^\/(?:dev\/stdin|dev\/fd\/0|proc\/[^/]+\/(?:task\/[^/]+\/)?fd\/0)$/;
 
-/** Whether a word names the shell's stdin (`//dev/stdin` and `/dev/./stdin` too). */
-export const isStdinFile = (word: string): boolean => word.startsWith("/") && STDIN_FILE.test(posix.normalize(word));
+/** A process's view of the root directory (`/proc/self/root`), which a path may go through any number of times. */
+const PROC_ROOT = /^(?:\/proc\/[^/]+(?:\/task\/[^/]+)?\/root)+(?=\/)/;
+
+/** Whether a word names the shell's stdin (`//dev/stdin`, `/dev/./stdin`, `/proc/self/root/dev/stdin` too). */
+export const isStdinFile = (word: string): boolean => word.startsWith("/") && STDIN_FILE.test(posix.normalize(word).replace(PROC_ROOT, ""));
 
 /** Shell options whose value is the next word: `-o pipefail`, `-euo pipefail`, `+O extglob`, `--rcfile f`. */
 export const SHELL_VALUE_OPTION = /^(?:[-+][A-Za-z]*[oO]|--(?:rcfile|init-file))$/;
@@ -980,14 +1015,19 @@ export const SHELL_VALUE_OPTION = /^(?:[-+][A-Za-z]*[oO]|--(?:rcfile|init-file))
  * no word shows.
  */
 export function sourcesStdin(args: readonly string[]): boolean {
-	const stdin = (at: number) => at < args.length && (isStdinFile(args[at]) || (args[at] === "<" && at === args.length - 1));
+	const at = scriptFileIndex(args);
+	return at < args.length && (isStdinFile(args[at]) || (args[at] === "<" && at === args.length - 1));
+}
+
+/** Where the file a `source`, `.`, or shell reads its program from stands in its arguments: the first word after its options and their values (`args.length` if none). */
+export function scriptFileIndex(args: readonly string[]): number {
 	for (let i = 0; i < args.length; i++) {
 		// A lone `-` ends the options too.
-		if (args[i] === "--" || args[i] === "-") return stdin(i + 1);
+		if (args[i] === "--" || args[i] === "-") return i + 1;
 		if (SHELL_VALUE_OPTION.test(args[i])) i++;
-		else if (!/^[-+]./.test(args[i])) return stdin(i);
+		else if (!/^[-+]./.test(args[i])) return i;
 	}
-	return false;
+	return args.length;
 }
 
 export function basename(executable: string): string {
@@ -1845,7 +1885,7 @@ export function classifyCommand(command: string): CommandMatch[] {
 	// A push's remote and ref are part of its key: a reading that shows another push keeps it, so the guard checks where each one lands.
 	const readings: Array<[string, boolean, boolean]> = blanked === command ? [[command, false, false]] : [[command, true, false], [blanked, false, false]];
 	for (const [text, commentWords] of [...readings]) {
-		const collapsed = collapseExpansions(blankHeredocs(text));
+		const collapsed = collapseExpansions(blankHeredocs(text), true);
 		if (collapsed !== blankHeredocs(text)) readings.push([collapsed, commentWords, true]);
 	}
 	const [[first, firstWords], ...others] = readings;

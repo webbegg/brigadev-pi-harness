@@ -5,7 +5,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { basename as executableName, blankComments, blankHeredocs, classifyCommand, collapseExpansions, hiddenSubstitutions, isStdinFile, type Segment, SHELL_VALUE_OPTION, SHELLS, sourcesStdin, tokenize, unwrapReadings } from "./command-classifier.ts";
+import { basename as executableName, blankComments, blankHeredocs, classifyCommand, collapseExpansions, hiddenSubstitutions, isStdinFile, leadingExpansionRest, LITERAL_PATH, scriptFileIndex, type Segment, SHELL_VALUE_OPTION, SHELLS, sourcesStdin, tokenize, unwrapReadings } from "./command-classifier.ts";
 import { type BranchFacts, decideWithBranchRule } from "./commit-branch.ts";
 import { isWithinSurfaces } from "./edit-surfaces.ts";
 import { canonicalPath, expandHome, isInside } from "./paths.ts";
@@ -497,23 +497,42 @@ function shellWrites(unspelled: string, depth = 0): boolean {
 
 /**
  * Whether what a segment runs is not in its text: its command name holds only substitutions or variables (`$CMD f`, `"$(echo rm)" f`,
- * `$X` alone), also behind a wrapper (`sudo $CMD f`), or an `eval` or `watch` runs such a word (`eval "$(cat)"`). A `-c` script that
- * is one (`sh -c "$X"`) is read as its own command.
+ * `$X` alone), or begins with one glued to more text that is no literal path (`${X}m f`, `` `a`rm f ``), also behind a wrapper
+ * (`sudo $CMD f`) or a `find -exec`; an `eval` or `watch` runs such a word (`eval "$(cat)"`); or a `source` or shell runs such a script
+ * file (`source "$F"`, `bash $F`). A `-c` script that is one (`sh -c "$X"`) is read as its own command.
  */
 function runsDynamicCommand(segment: Segment): boolean {
 	// Without the words of input redirections (`< /dev/null $CMD f`): they are not the command.
 	const kept = segment.argv.map((_, k) => k).filter((k) => !segment.inputs?.includes(k));
 	const argv = kept.map((k) => segment.argv[k]);
-	const dynamic = kept.flatMap((k, at) => (segment.dynamic?.includes(k) ? [at] : []));
+	const dynamic = kept.flatMap((k, at) => {
+		const rest = leadingExpansionRest(argv[at]);
+		return segment.dynamic?.includes(k) || (rest !== undefined && !LITERAL_PATH.test(rest)) ? [at] : [];
+	});
+	return dynamic.length > 0 && runsDynamicArgv(argv, dynamic);
+}
+
+/** `runsDynamicCommand` over a command's words and the indexes of its dynamic ones. */
+function runsDynamicArgv(argv: readonly string[], dynamic: readonly number[]): boolean {
+	// `find … -exec $CMD {} \;` runs it too, also behind a wrapper (`-exec env $CMD {} +`).
+	for (let k = 0; k < argv.length; k++) {
+		if (!/^-(?:exec|execdir|ok|okdir)$/.test(argv[k])) continue;
+		const end = argv.findIndex((word, j) => j > k && (word === ";" || word === "+"));
+		const stop = end === -1 ? argv.length : end;
+		if (runsDynamicArgv(argv.slice(k + 1, stop), dynamic.filter((at) => at > k && at < stop).map((at) => at - k - 1))) return true;
+	}
 	if (dynamic.length === 0) return false;
-	// `find … -exec $CMD {} \;` runs it too.
-	if (argv.some((word, k) => /^-(?:exec|execdir|ok|okdir)$/.test(word) && dynamic.includes(k + 1))) return true;
-	return unwrapReadings(argv, dynamic).some((reading) => {
+	return unwrapReadings([...argv], dynamic).some((reading) => {
 		if (reading.dynamic) return true;
 		// Where the command name stands in the segment; unknown when env -S split its words.
 		if (reading.prefix.length + reading.argv.length !== argv.length || reading.argv.length === 0) return false;
 		const at = reading.prefix.length;
-		return dynamic.includes(at) || (ARGUMENT_RUNNERS.has(executableName(reading.argv[0])) && dynamic.some((index) => index > at));
+		const name = executableName(reading.argv[0]);
+		if (dynamic.includes(at) || (ARGUMENT_RUNNERS.has(name) && dynamic.some((index) => index > at))) return true;
+		// The script file of a `source` or a shell with no `-c`.
+		const args = reading.argv.slice(1);
+		const sources = name === "source" || name === "." || (SCRIPT_SHELLS.has(name) && !args.some((arg) => DASH_C.test(arg)));
+		return sources && dynamic.includes(at + 1 + scriptFileIndex(args));
 	});
 }
 
@@ -528,7 +547,7 @@ function runsDynamicCommandIn(text: string): boolean {
 		if (!runsDynamicCommand(segment)) return false;
 		const last = segment.argv.length - 1;
 		const rest = segment.argv[last] === "$" && segment.dynamic?.includes(last) ? substitutionRest(segments, index) : undefined;
-		if (!rest?.joined || !/^\/[^$`]*[^/$`]$/.test(rest.argv[0] ?? "")) return true;
+		if (!rest?.joined || !LITERAL_PATH.test(rest.argv[0] ?? "")) return true;
 		return runsDynamicCommand({ ...segment, dynamic: segment.dynamic.filter((at) => at !== last) });
 	});
 }

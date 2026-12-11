@@ -114,7 +114,7 @@ function ghGroup(args: string[]): string | undefined {
 function textualDelivery(command: string, depth = 0): string | undefined {
 	// Also with backticks and `${…}` as one dynamic word, as the classifier reads them: the command after one runs (`` `a; b` git merge ``).
 	const text = blankHeredocs(command);
-	for (const segment of [...new Set([text, collapseExpansions(text)])].flatMap((reading) => tokenize(reading))) {
+	for (const segment of [...new Set([text, collapseExpansions(text, true)])].flatMap((reading) => tokenize(reading))) {
 		const { argv } = unwrap(segment.argv, segment.dynamic);
 		if (argv.length === 0) continue;
 		const name = basename(argv[0]);
