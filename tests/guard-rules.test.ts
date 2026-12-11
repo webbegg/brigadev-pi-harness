@@ -397,12 +397,43 @@ describe("evidence log protection", () => {
 			`$(pwd)/$X ${evidence}/b.jsonl`,
 			`< /dev/null $CMD ${evidence}/b.jsonl`,
 			`<<<x \${X:-a b} ${evidence}/b.jsonl`,
+			// Follow-ups: an expansion glued to the name's text (the name is partly dynamic).
+			`\`a\`rm ${evidence}/b.jsonl`,
+			`\`true; true\`rm ${evidence}/b.jsonl`,
+			`\${X}m ${evidence}/b.jsonl`,
+			`\${X:-a b}m ${evidence}/b.jsonl`,
+			`$X.sh ${evidence}/b.jsonl`,
+			`sudo \${X}p /tmp/f ${evidence}/b.jsonl`,
+			// find -exec through a wrapper, a source or shell of a dynamic script file, stdin through /proc/<x>/root.
+			`find ${evidence} -exec env $CMD {} \\;`,
+			`find ${evidence} -exec sudo -u x "$CMD" {} +`,
+			`source "$F" ${evidence}/b.jsonl`,
+			`. \${F} # ${evidence}`,
+			`bash $F ${evidence}/b.jsonl`,
+			`sudo sh -e -o pipefail "$F" ${evidence}/b.jsonl`,
+			`echo 'rm ${evidence}/b.jsonl' | bash /proc/self/root/dev/stdin`,
+			`echo 'rm ${evidence}/b.jsonl' | source /proc/self/root/proc/self/fd/0`,
+			`echo 'rm ${evidence}/b.jsonl' | . /proc/1/task/1/root/dev/fd/0`,
+			// Round 1: a $NAME glued to a quoted or escaped name (verify B2), a second -exec, a .. after a root link (R1-002).
+			`$X"rm" ${evidence}/b.jsonl`,
+			`$X'm' ${evidence}/b.jsonl`,
+			`$X\\rm ${evidence}/b.jsonl`,
+			`\${X}\${Y}"tee" ${evidence}/b.jsonl`,
+			`find ${evidence} -exec wc -l {} \\; -exec env $CMD {} +`,
+			`echo 'rm ${evidence}/b.jsonl' | bash /proc/self/root/../dev/stdin`,
 		]) {
 			assert.equal(bashWritesEvidence(command, dirs), true, command);
 		}
 		for (const command of [`source ~/.nvm/nvm.sh; cat ${evidence}/b.jsonl`, `echo $X; cat ${evidence}/b.jsonl`, `cat "$F" ${evidence}/b.jsonl`, `cat ${evidence}/b.jsonl | bash scripts/report.sh /dev/stdin`, `echo \`date\`; cat ${evidence}/b.jsonl`, `cat \${X:-a b} ${evidence}/b.jsonl`,
 			// A $(…) followed by literal text is a path, not a dynamic name (B3); a script file redirected into a shell (R3-001).
-			`$(pwd)/scripts/check.sh ${evidence}/b.jsonl`, `$(git rev-parse --show-toplevel)/scripts/check.sh ${evidence}/b.jsonl`, `cat ${evidence}/b.jsonl | bash -o pipefail scripts/x.sh /dev/stdin`, `sh 0< scripts/x.sh # ${evidence}`]) {
+			`$(pwd)/scripts/check.sh ${evidence}/b.jsonl`, `$(git rev-parse --show-toplevel)/scripts/check.sh ${evidence}/b.jsonl`, `cat ${evidence}/b.jsonl | bash -o pipefail scripts/x.sh /dev/stdin`, `sh 0< scripts/x.sh # ${evidence}`,
+			// Follow-ups: an expansion before a literal path is a path; shells with option values and a script file; a dynamic argument.
+			`\${DIR}/scripts/check.sh ${evidence}/b.jsonl`, `\`pwd\`/scripts/check.sh ${evidence}/b.jsonl`, `$HOME/bin/report ${evidence}/b.jsonl`, `cat \${X}m ${evidence}/b.jsonl`,
+			`bash -euo pipefail scripts/x.sh ${evidence}/b.jsonl`, `bash --rcfile r scripts/x.sh ${evidence}/b.jsonl`, `bash - scripts/x.sh ${evidence}/b.jsonl`,
+			`cat ${evidence}/b.jsonl | bash -euo pipefail scripts/x.sh`, `cat ${evidence}/b.jsonl | bash --rcfile r scripts/x.sh`, `cat ${evidence}/b.jsonl | bash - scripts/x.sh`,
+			`bash scripts/x.sh "$F" ${evidence}/b.jsonl`, `source scripts/env.sh; cat ${evidence}/b.jsonl`, `find ${evidence} -exec env wc -l {} +`,
+			// Round 1 (R3-001): a dynamic word after the -exec's ; is find's, not the command's.
+			`find ${evidence} -exec wc -l {} \\; -name "$X"`, `find ${evidence} -name "$X" -exec wc -l {} +`, `cat "$X"m ${evidence}/b.jsonl`]) {
 			assert.equal(bashWritesEvidence(command, dirs), false, command);
 		}
 		assert.equal(bashWritesEvidence("$CMD evidence/f.jsonl", dirs, "/h", docs), true, "a relative path from a bg_start cwd");
