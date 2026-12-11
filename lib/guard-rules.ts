@@ -5,7 +5,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { basename as executableName, blankComments, blankHeredocs, classifyCommand, collapseExpansions, hiddenSubstitutions, type Segment, SHELLS, sourcesStdin, tokenize, unwrapReadings } from "./command-classifier.ts";
+import { basename as executableName, blankComments, blankHeredocs, classifyCommand, collapseExpansions, hiddenSubstitutions, isStdinFile, type Segment, SHELLS, sourcesStdin, tokenize, unwrapReadings } from "./command-classifier.ts";
 import { type BranchFacts, decideWithBranchRule } from "./commit-branch.ts";
 import { isWithinSurfaces } from "./edit-surfaces.ts";
 import { canonicalPath, expandHome, isInside } from "./paths.ts";
@@ -389,7 +389,7 @@ function programFromStdin(args: readonly string[]): boolean {
 		const redirection = /^(\d*)(<<<|<<-?|<>|<&|>&|&>>?|>>|<|>)(.*)$/.exec(args[i]);
 		if (redirection) {
 			// A script file (stdin itself is no file: `sh < /dev/stdin`); a `<` with no file after it is a duplication split at its `&` (`<&3`).
-			if (redirection[2] === "<" && (redirection[1] === "" || redirection[1] === "0") && (redirection[3] !== "" || i + 1 < args.length)) return sourcesStdin([redirection[3] || args[i + 1]]);
+			if (redirection[2] === "<" && (redirection[1] === "" || redirection[1] === "0") && (redirection[3] !== "" || i + 1 < args.length)) return isStdinFile(redirection[3] || args[i + 1]);
 			if (redirection[3] === "") i++; // its target is the next word
 			continue;
 		}
@@ -489,7 +489,7 @@ function shellWrites(unspelled: string, depth = 0): boolean {
 	if (/&?>/.test(redirected)) return true;
 	if (tokenize(text).some((segment) => segment.argv.some((word) => WRITE_COMMANDS.has(executableName(word))))) return true;
 	// A command whose name is only a substitution or variable may be any write (`$CMD f`, `` `echo rm` f ``): fail closed.
-	if ([...new Set([text, collapseExpansions(text)])].some((reading) => tokenize(reading).some(runsDynamicCommand))) return true;
+	if ([...new Set([text, collapseExpansions(text)])].some(runsDynamicCommandIn)) return true;
 	const { inner, stdinShell } = innerCommands(text);
 	if (stdinShell) return true;
 	return inner.some((next) => depth >= MAX_SUBSTITUTION_DEPTH || shellWrites(blankHeredocs(next), depth + 1));
@@ -503,6 +503,8 @@ function shellWrites(unspelled: string, depth = 0): boolean {
 function runsDynamicCommand(segment: Segment): boolean {
 	const dynamic = segment.dynamic ?? [];
 	if (dynamic.length === 0) return false;
+	// `find … -exec $CMD {} \;` runs it too.
+	if (segment.argv.some((word, k) => /^-(?:exec|execdir|ok|okdir)$/.test(word) && dynamic.includes(k + 1))) return true;
 	return unwrapReadings(segment.argv, dynamic).some((reading) => {
 		if (reading.dynamic) return true;
 		// Where the command name stands in the segment; unknown when env -S split its words.
@@ -510,6 +512,31 @@ function runsDynamicCommand(segment: Segment): boolean {
 		const at = reading.prefix.length;
 		return dynamic.includes(at) || (ARGUMENT_RUNNERS.has(executableName(reading.argv[0])) && dynamic.some((index) => index > at));
 	});
+}
+
+/**
+ * `runsDynamicCommand` over a text's segments. An unquoted `$(…)` ends its segment at its `$`: with literal text right after its `)`
+ * (`$(pwd)/x.sh`), that `$` starts a path, not a name made only of a substitution.
+ */
+function runsDynamicCommandIn(text: string): boolean {
+	const segments = tokenize(text, { redirections: true });
+	return segments.some((segment, index) => {
+		if (!runsDynamicCommand(segment)) return false;
+		const last = segment.argv.length - 1;
+		if (segment.argv[last] !== "$" || !segment.dynamic?.includes(last) || !substitutionRest(segments, index)?.joined) return true;
+		return runsDynamicCommand({ ...segment, dynamic: segment.dynamic.filter((at) => at !== last) });
+	});
+}
+
+/** The segment that goes on after the `)` of the substitution that opens right after segment `index`. */
+function substitutionRest(segments: readonly Segment[], index: number): Segment | undefined {
+	let depth = 0;
+	for (const segment of segments.slice(index + 1)) {
+		if (segment.before === "(") depth++;
+		else if (segment.before === ")" && --depth === 0) return segment;
+		if (depth <= 0) return undefined;
+	}
+	return undefined;
 }
 
 /** Tools that run a shell command string: `bash`, and `bg_start` (a background process, extensions/background-terminals.ts). One set of rules decides all of them. */

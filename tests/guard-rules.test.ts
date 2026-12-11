@@ -369,10 +369,28 @@ describe("evidence log protection", () => {
 			`\`true; true\` eval 'rm ${evidence}/b.jsonl'`,
 			`\${X:-a b} ${evidence}/b.jsonl`,
 			`\`echo "a"\` bash <<< 'rm ${evidence}/b.jsonl'`,
+			// Round 1: a shell option with a value before the stdin file (B1), stdin as a script redirect (R3-001), path spellings of stdin.
+			`echo 'rm ${evidence}/b.jsonl' | bash -o pipefail /dev/stdin`,
+			`echo 'rm ${evidence}/b.jsonl' | bash -euo pipefail /dev/stdin`,
+			`echo 'rm ${evidence}/b.jsonl' | bash +O extglob /dev/fd/0`,
+			`echo 'rm ${evidence}/b.jsonl' | bash --rcfile x /dev/stdin`,
+			`echo 'rm ${evidence}/b.jsonl' | sh < /dev/stdin`,
+			`echo 'rm ${evidence}/b.jsonl' | sh 0</dev/fd/0`,
+			`echo 'rm ${evidence}/b.jsonl' | source //dev/stdin`,
+			`echo 'rm ${evidence}/b.jsonl' | . /dev/./stdin`,
+			`echo 'rm ${evidence}/b.jsonl' | source /proc/$$/fd/0`,
+			`echo 'rm ${evidence}/b.jsonl' | source -- /dev/stdin`,
+			// A quoted } inside a ${…} does not close it (B2); find -exec running a dynamic name (B4).
+			`\${X:+'}'} eval 'cp x ${evidence}/b.jsonl'`,
+			`echo 'cp x ${evidence}/b.jsonl' | \${X:+"}"} sh`,
+			`find ${evidence}/ -exec $CMD {} \\;`,
+			`find ${evidence} -execdir "$CMD" {} +`,
 		]) {
 			assert.equal(bashWritesEvidence(command, dirs), true, command);
 		}
-		for (const command of [`source ~/.nvm/nvm.sh; cat ${evidence}/b.jsonl`, `echo $X; cat ${evidence}/b.jsonl`, `cat "$F" ${evidence}/b.jsonl`, `cat ${evidence}/b.jsonl | bash scripts/report.sh /dev/stdin`, `echo \`date\`; cat ${evidence}/b.jsonl`, `cat \${X:-a b} ${evidence}/b.jsonl`]) {
+		for (const command of [`source ~/.nvm/nvm.sh; cat ${evidence}/b.jsonl`, `echo $X; cat ${evidence}/b.jsonl`, `cat "$F" ${evidence}/b.jsonl`, `cat ${evidence}/b.jsonl | bash scripts/report.sh /dev/stdin`, `echo \`date\`; cat ${evidence}/b.jsonl`, `cat \${X:-a b} ${evidence}/b.jsonl`,
+			// A $(…) followed by literal text is a path, not a dynamic name (B3); a script file redirected into a shell (R3-001).
+			`$(pwd)/scripts/check.sh ${evidence}/b.jsonl`, `$(git rev-parse --show-toplevel)/scripts/check.sh ${evidence}/b.jsonl`, `cat ${evidence}/b.jsonl | bash -o pipefail scripts/x.sh /dev/stdin`, `sh 0< scripts/x.sh # ${evidence}`]) {
 			assert.equal(bashWritesEvidence(command, dirs), false, command);
 		}
 		assert.equal(bashWritesEvidence("$CMD evidence/f.jsonl", dirs, "/h", docs), true, "a relative path from a bg_start cwd");

@@ -125,6 +125,7 @@ const CASES: Case[] = [
 	{ name: "`true; true` git merge", call: () => bash("`true; true` git merge main"), expect: DELIVERY, mode: "yolo" },
 	{ name: "`echo \"a\"` gh pr view", call: () => bash('`echo "a"` gh pr view 1'), expect: DELIVERY, mode: "yolo" },
 	{ name: "${X:-a b} git merge", call: () => bash("${X:-a b} git merge main"), expect: DELIVERY, mode: "yolo" },
+	{ name: "${X:+'}'} git merge", call: () => bash("${X:+'}'} git merge main"), expect: DELIVERY, mode: "yolo" },
 	// A comment holding a backtick does not hide the next line (verify B2).
 	{ name: "comment backtick, then git merge", call: () => bash("true # `\ngit merge main"), expect: DELIVERY, mode: "yolo" },
 	{ name: "comment backtick, then gh pr view", call: () => bash("true # `\ngh pr view 1"), expect: DELIVERY, mode: "yolo" },
