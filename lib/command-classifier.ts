@@ -170,6 +170,37 @@ function opaqueEnd(text: string, i: number): number {
 	return -1;
 }
 
+/** The dynamic word `collapseExpansions` puts in place of a backtick or `${…}`: `tokenize` marks it `dynamic`. */
+const COLLAPSED = "${_}";
+
+/**
+ * The text with each closed unquoted backtick that holds a separator, quote, or escape, and each closed `${…}` (also in double quotes)
+ * that holds one or a blank, read as one dynamic word (`${_}`), what bash makes of it: `` `true; true` git push `` and
+ * `${X:-a b} git push` may print nothing or a wrapper, so `git push` may run. `tokenize` splits those, so their words can be read as
+ * commands, and marks the others itself: callers read this text beside the original one, never instead of it. A backtick in double
+ * quotes is already one word; single quotes, `$'…'`, and escapes keep their text.
+ */
+export function collapseExpansions(text: string): string {
+	let out = "";
+	let dquote = false;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		const quoted = !dquote && (ch === "'" || (ch === "$" && text[i + 1] === "'"));
+		const collapsible = (ch === "`" && !dquote) || (ch === "$" && text[i + 1] === "{");
+		if (ch === "\\" || quoted || collapsible || (dquote && ch === "`")) {
+			const end = opaqueEnd(text, i);
+			const body = text.slice(ch === "$" ? i + 2 : i + 1, end - 1);
+			const splits = SPLITS_OR_QUOTES.test(ch === "$" ? body : body.replace(/[ \t]/g, ""));
+			out += collapsible && text[end - 1] === (ch === "$" ? "}" : "`") && end - 1 > i && splits ? COLLAPSED : text.slice(i, end);
+			i = end - 1;
+			continue;
+		}
+		if (ch === '"') dquote = !dquote;
+		out += ch;
+	}
+	return out;
+}
+
 /**
  * Blanks shell comments (a `#` that begins a word, to the end of its line), keeping offsets and newlines. A quote or a heredoc
  * marker inside a comment (`# why: it's stale`) is text, so it must not change how the lines after it are read. Best effort:
@@ -912,6 +943,19 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 	return segments;
 }
 
+/** A file that is the shell's stdin: what a pipe, `<<<`, or a heredoc feeds it. */
+const STDIN_FILE = /^\/(?:dev\/stdin|dev\/fd\/0|proc\/self\/fd\/0)$/;
+
+/**
+ * Whether the file a `source`, `.`, or shell reads its program from (the first word after its options) is stdin (`/dev/stdin`,
+ * `/dev/fd/0`) or a process substitution (`<(…)`, which `tokenize` leaves as a `<` that ends the segment): code that no word shows.
+ */
+export function sourcesStdin(args: readonly string[]): boolean {
+	const at = args.findIndex((arg) => arg === "--" || !/^[-+]/.test(arg));
+	const file = args[at] === "--" ? args[at + 1] : args[at];
+	return file !== undefined && (STDIN_FILE.test(file) || (file === "<" && args.at(-1) === "<"));
+}
+
 export function basename(executable: string): string {
 	const slash = executable.lastIndexOf("/");
 	return slash === -1 ? executable : executable.slice(slash + 1);
@@ -1642,6 +1686,11 @@ function classifyUnwrapped(rawArgv: string[], { argv, privileged }: { argv: stri
 			matches.push(...nested);
 		}
 		else if (before === "|") matches.push({ kind: COMMAND_KIND.PRIVILEGED, reason: `piping into ${name} executes downloaded or generated code` });
+		else if (name !== "eval" && sourcesStdin(args)) matches.push({ kind: COMMAND_KIND.PRIVILEGED, reason: `${name} reading stdin or a process substitution executes downloaded or generated code` });
+		return matches;
+	}
+	if ((name === "source" || name === ".") && sourcesStdin(args)) {
+		matches.push({ kind: COMMAND_KIND.PRIVILEGED, reason: `${name} of stdin or a process substitution executes downloaded or generated code` });
 		return matches;
 	}
 
@@ -1756,13 +1805,26 @@ function classifyUnwrapped(rawArgv: string[], { argv, privileged }: { argv: stri
  */
 export function classifyCommand(command: string): CommandMatch[] {
 	const blanked = blankComments(command);
-	if (blanked === command) return classifyText(command, false);
-	const raw = classifyText(command, true);
 	// Fail closed: the raw reading (comments as words) and the comment-blanked one are both judged, and their matches combined.
 	// A quote or `<<` inside a comment hides later lines from the raw reading; a wrong blank would hide them from the other one.
+	// Each is also read with its backticks and `${…}` collapsed to one dynamic word (`collapseExpansions`): the command after one runs.
 	// A push's remote and ref are part of its key: a reading that shows another push keeps it, so the guard checks where each one lands.
-	const seen = new Set(raw.map(matchKey));
-	return [...raw, ...classifyText(blanked, false).filter((match) => !seen.has(matchKey(match)))];
+	const readings: Array<[string, boolean]> = blanked === command ? [[command, false]] : [[command, true], [blanked, false]];
+	for (const [text, commentWords] of [...readings]) {
+		const collapsed = collapseExpansions(blankHeredocs(text));
+		if (collapsed !== blankHeredocs(text)) readings.push([collapsed, commentWords]);
+	}
+	const [[first, firstWords], ...others] = readings;
+	const matches = classifyText(first, firstWords);
+	const seen = new Set(matches.map(matchKey));
+	for (const [text, commentWords] of others) {
+		for (const match of classifyText(text, commentWords)) {
+			if (seen.has(matchKey(match))) continue;
+			seen.add(matchKey(match));
+			matches.push(match);
+		}
+	}
+	return matches;
 }
 
 const matchKey = (match: CommandMatch) => `${match.kind}\u0000${match.reason}\u0000${match.commit ? 1 : 0}\u0000${match.elsewhere ? 1 : 0}\u0000${match.push ? `push:${match.push.remote ?? ""}:${match.push.ref ?? ""}` : ""}`;
