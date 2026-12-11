@@ -273,6 +273,11 @@ describe("ledger and blocker helpers (S9)", () => {
 			{ lens: "R3", reason: "changes behavior" },
 			{ lens: "R4", reason: "touches data (db/migrations/1.sql)" },
 		]);
+		// A UI file adds R5 (lib/risk-map.ts): it has a reason too, never `undefined` in the brief or the ledger.
+		assert.deepEqual(lensesFor({ lenses: ["R3", "R5"], categories: {} }), [
+			{ lens: "R3", reason: "changes behavior" },
+			{ lens: "R5", reason: "changes a UI file" },
+		]);
 	});
 
 	it("the ledger keeps the interactive review's lines, redacted and bounded", () => {
