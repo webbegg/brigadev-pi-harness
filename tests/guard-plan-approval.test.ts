@@ -96,6 +96,12 @@ describe("bashWritesPlanApproval", () => {
 		// A script string a shell or eval runs.
 		assert.equal(bashWritesPlanApproval(`bash -c 'cp x ${tasks}/a.md'`, tasks, "/home/u"), PLAN_DOCS_BASH_BLOCK);
 		assert.equal(bashWritesPlanApproval(`eval "rm ${tasks}/a.md"`, tasks, "/home/u"), PLAN_DOCS_BASH_BLOCK);
+		// A script with no blank, a stdin shell behind sudo -u, xargs feeding sh -c its script (script gaps).
+		assert.equal(bashWritesPlanApproval(`sh -c 'rm\${IFS}${tasks}/a.md'`, tasks, "/home/u"), PLAN_DOCS_BASH_BLOCK);
+		assert.equal(bashWritesPlanApproval(`echo 'rm ${tasks}/a.md' | sudo -u root bash`, tasks, "/home/u"), PLAN_DOCS_BASH_BLOCK);
+		assert.equal(bashWritesPlanApproval(`echo 'rm ${tasks}/a.md' | xargs sh -c`, tasks, "/home/u"), PLAN_DOCS_BASH_BLOCK);
+		// A receipt spelled with $IFS is a receipt.
+		assert.equal(bashWritesPlanApproval(`echo '${RECEIPT.replace(": ", ":${IFS}")}' > plan.md`, tasks, "/home/u"), PLAN_APPROVAL_BLOCK);
 		assert.equal(bashWritesPlanApproval(`sh -c 'cp /tmp/receipt.md plan.md' ${RECEIPT}`, tasks, "/home/u"), PLAN_APPROVAL_BLOCK);
 		// A heredoc a shell runs, by a relative path from a bg_start cwd (round 1, verify B1).
 		assert.equal(bashWritesPlanApproval("bash <<EOF\nrm tasks/a.md\nEOF", tasks, "/home/u", "/home/u/.brigadev/repo"), PLAN_DOCS_BASH_BLOCK);

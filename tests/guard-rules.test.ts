@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { after, before, describe, it } from "node:test";
 import type { BranchFacts } from "../lib/commit-branch.ts";
 import { canonicalPath } from "../lib/paths.ts";
-import { bashWritesEvidence, checkSecureDir, decideBashCommand, decideFileAccess, isGitConfigOrHooksPath, isProtectedPath, runYoloDirCommand, secureYoloDirs, shellCallOf, tempRoots, trustedTempRoots, type FileAccessInput } from "../lib/guard-rules.ts";
+import { bashWritesEvidence, checkSecureDir, decideBashCommand, decideFileAccess, isGitConfigOrHooksPath, isProtectedPath, runYoloDirCommand, secureYoloDirs, shellCallOf, spellBlanks, tempRoots, trustedTempRoots, type FileAccessInput } from "../lib/guard-rules.ts";
 import { PERMISSION_MODE } from "../lib/permission-policy.ts";
 import type { BrigadevSettings } from "../lib/runtime.ts";
 import { installPiStubs } from "./helpers/pi-stubs-loader.ts";
@@ -294,16 +294,79 @@ describe("evidence log protection", () => {
 			nestShells(4, `cp x ${evidence}/b.jsonl`),
 			// Textual, like the bare spelling (`rm -rf build && cat …`): a write command in the script beside a named evidence path.
 			`sh -c 'cd /tmp && rm -rf build' && cat ${evidence}/b.jsonl`,
+			// A script with no blank: $IFS and a brace list split words, also outside a script string (script gaps, gap 1).
+			`sh -c 'rm\${IFS}${evidence}/b.jsonl'`,
+			`sh -c 'rm$IFS${evidence}/b.jsonl'`,
+			`sh -c 'cp\${IFS%?}x\${IFS}${evidence}/b.jsonl'`,
+			`sh -c '{rm,${evidence}/b.jsonl}'`,
+			`eval 'rm\${IFS}${evidence}/b.jsonl'`,
+			`rm\${IFS}${evidence}/b.jsonl`,
+			`{cp,/tmp/f,${evidence}/b.jsonl}`,
+			// Nested and adjacent brace lists (round 1, R1-001).
+			`{cp,/tmp/f,{${evidence}/b.jsonl,/tmp/y}}`,
+			`{r,r}{m,m} ${evidence}/b.jsonl`,
+			`sh -c '{t,x}{ee,y} ${evidence}/b.jsonl'`,
+			// A value option that swallows the command in one reading: the other reading still sees it (round 1, verify B1, B2).
+			`env -S rm ${evidence}/b.jsonl`,
+			`echo 'rm ${evidence}/b.jsonl' | timeout -- 5 bash`,
+			// Each needs one reading of the wrapper's options (round 2, R3-001): the value reading (`nice -n 5`), the one-word one (`nice -n bash`).
+			`echo 'rm ${evidence}/b.jsonl' | nice -n 5 bash`,
+			`echo 'rm ${evidence}/b.jsonl' | nice -n bash`,
+			`nice -n 5 watch 'cp x ${evidence}/b.jsonl'`,
+			`nice -n watch 'cp x ${evidence}/b.jsonl'`,
+			`echo 'rm ${evidence}/b.jsonl' | env -S 'sudo -u root bash'`,
+			// A brace word too large to expand counts as a write, whatever it hides (round 2, R1-001).
+			`{env,{A=1,B=1}${"{,}".repeat(11)},cp,/tmp/f,${evidence}/b.jsonl}`,
+			`cat ${evidence}/b.jsonl ${"{a,b}".repeat(11)}`,
+			`sh -c $'rm\\x20${evidence}/b.jsonl'`,
+			`env -S 'rm ${evidence}/b.jsonl'`,
+			`su root --command='rm ${evidence}/b.jsonl'`,
+			// A stdin shell behind a wrapper option, and sudo or su running one with no command (gap 2).
+			`echo 'rm ${evidence}/b.jsonl' | sudo -u root bash`,
+			`echo 'rm ${evidence}/b.jsonl' | sudo -Eu root sh`,
+			`echo 'rm ${evidence}/b.jsonl' | sudo --user root bash -s`,
+			`echo 'rm ${evidence}/b.jsonl' | nice -n 5 bash`,
+			`echo 'rm ${evidence}/b.jsonl' | sudo -s`,
+			`echo 'rm ${evidence}/b.jsonl' | sudo -i`,
+			`echo 'rm ${evidence}/b.jsonl' | su root`,
+			`echo 'rm ${evidence}/b.jsonl' | sudo su -`,
+			// xargs feeding a -c runner its script from stdin (gap 3).
+			`echo 'rm ${evidence}/b.jsonl' | xargs sh -c`,
+			`echo 'rm ${evidence}/b.jsonl' | xargs -0 bash -c`,
+			`echo 'rm ${evidence}/b.jsonl' | xargs -I{} sh -c '{}'`,
+			`echo 'rm ${evidence}/b.jsonl' | xargs -I % sh -c 'true; %'`,
+			`echo 'rm ${evidence}/b.jsonl' | xargs -i sh -c 'x {}'`,
+			`echo 'rm ${evidence}/b.jsonl' | xargs --replace=@ sh -c '@'`,
+			// Accepted (fail closed): the replace string in a script is stdin text run as shell code, a file name too.
+			`ls ${evidence} | xargs -I{} sh -c 'wc -l {}'`,
 		]) {
 			assert.equal(bashWritesEvidence(command, dirs), true, command);
 		}
+	});
+
+	it("spells the blanks $IFS and brace lists make, as bash expands them", () => {
+		assert.equal(spellBlanks("rm${IFS}f"), "rm f");
+		assert.equal(spellBlanks("rm$IFS/f ${IFS%?}x"), "rm /f  x");
+		assert.equal(spellBlanks("$IFSX ${HOME,,} {} {a..c} find . -exec x {} +"), "$IFSX ${HOME,,} {} {a..c} find . -exec x {} +");
+		assert.equal(spellBlanks("{rm,f}"), "rm f");
+		assert.equal(spellBlanks("a{b,c}d"), "abd acd");
+		assert.equal(spellBlanks("{r,x}{m,y}").split(" ").sort().join(" "), "rm ry xm xy");
+		assert.deepEqual(new Set(spellBlanks("{cp,x,{f,y}}").split(" ")), new Set(["cp", "x", "f", "y"]));
+		assert.equal(spellBlanks("{a{b,c}"), "{ab {ac", "an unbalanced { is text");
+		assert.equal(spellBlanks("'{a,b}' x;{c,d}"), "'a b' x;c d", "quotes and operators end a brace word");
+		assert.match(spellBlanks("{a,b}".repeat(11)), />/, "past 1024 words: a redirection (fail closed)");
+		assert.match(spellBlanks(`${"{".repeat(4000)}${"{a,b}".repeat(9)}`), />/, "past 64 KB of words: a redirection too");
+		assert.match(spellBlanks(`${"{a,b}x".repeat(1000)}`), />/, "a brace word past 4096 characters: not read");
 	});
 
 	it("lets bash read the evidence", () => {
 		for (const command of [`cat ${evidence}/b.jsonl`, `grep fail ${evidence}/b.jsonl | tail -3`, `ls -la ~/.brigadev/repo/evidence`, `jq . ${evidence}/b.jsonl 2>&1`, `tail -n 5 ${evidence}/b.jsonl 2>/dev/null`, `wc -l $HOME/.brigadev/repo/evidence/b.jsonl`, `echo \`cat ${evidence}/b.jsonl\``, `n="$(wc -l < ${evidence}/b.jsonl)"`, `echo "\`ls ~/.brigadev/repo/evidence\`"`, `echo '\`cp x ${evidence}/b.jsonl\`'`, `cat <<'X'\n\`cp x ${evidence}/b.jsonl\`\nX`, `echo "$(echo "$(echo "$(echo "$(cat ${evidence}/b.jsonl)")")")"`,
 			`bash -c 'cat ${evidence}/b.jsonl'`, `eval "wc -l ${evidence}/b.jsonl"`, `bash -c 'ls ${evidence}' 2>&1`, `grep -c bash ${evidence}/b.jsonl`, `jq . ${evidence}/b.jsonl | grep sh`, `bash scripts/report.sh ${evidence}/b.jsonl`,
 			// A script file with stdin redirected, a shell word that is data, shell options (round 1, R1-003, R1-004).
-			`bash scripts/report.sh < ${evidence}/b.jsonl`, `sh < scripts/report.sh # ${evidence}`, `grep -e bash -e "cp x" ${evidence}/b.jsonl`, `bash -o pipefail scripts/x.sh ${evidence}`, nestShells(4, `cat ${evidence}/b.jsonl`)]) {
+			`bash scripts/report.sh < ${evidence}/b.jsonl`, `sh < scripts/report.sh # ${evidence}`, `grep -e bash -e "cp x" ${evidence}/b.jsonl`, `bash -o pipefail scripts/x.sh ${evidence}`, nestShells(4, `cat ${evidence}/b.jsonl`),
+			// Braces that are not a brace list, a wrapper option value, xargs passing items as arguments (script gaps).
+			`jq '{a,b}' ${evidence}/b.jsonl`, `grep -E '{a,b}' ${evidence}/b.jsonl`, `jq '{cp,rm}' ${evidence}/b.jsonl`, `find ${evidence} -name '*.jsonl' -exec wc -l {} +`, `echo {1..3}; cat ${evidence}/b.jsonl`, `echo "\${HOME,,}"; cat ${evidence}/b.jsonl`, `sudo -u root cat ${evidence}/b.jsonl`,
+			`ls ${evidence} | xargs -n1 sh -c 'wc -l "$1"' sh`, `ls ${evidence} | xargs wc -l`]) {
 			assert.equal(bashWritesEvidence(command, dirs), false, command);
 		}
 	});
@@ -317,6 +380,10 @@ describe("evidence log protection", () => {
 		assert.equal(bashWritesEvidence(nest(4, "cat evidence/f.jsonl"), dirs, "/h", docs), false, "four deep: a read stays allowed");
 		assert.equal(bashWritesEvidence(nest(5, "echo hi"), dirs, "/h", docs), true, "deeper than four: reaches and writes (fail closed), with no evidence word");
 		assert.equal(bashWritesEvidence(nest(5, "echo hi"), dirs, "/h"), false, "without a cwd, nothing named: allowed");
+		// A brace word too large to read, holding a relative evidence path: reaches and writes (fail closed; round 3, R1-001).
+		const hidden = `cp x {evidence,y}${"{,}".repeat(11)}/f.jsonl`;
+		assert.equal(bashWritesEvidence(hidden, dirs, "/h", docs), true, hidden);
+		assert.equal(bashWritesEvidence(`echo ${"{a,b}".repeat(11)}`, dirs, "/h"), false, "without a cwd, nothing named: allowed");
 		assert.equal(bashWritesEvidence("echo x >> f.jsonl", dirs, "/h", evidence), true);
 		assert.equal(bashWritesEvidence("echo x >> ../evidence/f.jsonl", dirs, "/h", `${docs}/tasks`), true);
 		assert.equal(bashWritesEvidence("cat evidence/f.jsonl", dirs, "/h", docs), false);
