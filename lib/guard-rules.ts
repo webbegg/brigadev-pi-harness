@@ -263,6 +263,8 @@ function reachesEvidenceFromCwd(text: string, evidenceDirs: readonly string[], c
 	if (inEvidence(canonicalPath(cwd))) return true;
 	const reaches = (unspelled: string, depth: number): boolean => {
 		const part = spellBlanks(unspelled);
+		// A brace word too large to read may hold a relative evidence path: fail closed, as past MAX_SUBSTITUTION_DEPTH.
+		if (part.includes(UNREAD_BRACES)) return true;
 		for (const segment of tokenize(part, { redirections: true })) {
 			for (const word of [...segment.argv, ...segment.redirects.map((redirect) => redirect.target)]) {
 				if (word !== "" && inEvidence(canonicalPath(resolve(cwd, expandHome(word))))) return true;

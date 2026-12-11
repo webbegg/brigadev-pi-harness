@@ -380,6 +380,10 @@ describe("evidence log protection", () => {
 		assert.equal(bashWritesEvidence(nest(4, "cat evidence/f.jsonl"), dirs, "/h", docs), false, "four deep: a read stays allowed");
 		assert.equal(bashWritesEvidence(nest(5, "echo hi"), dirs, "/h", docs), true, "deeper than four: reaches and writes (fail closed), with no evidence word");
 		assert.equal(bashWritesEvidence(nest(5, "echo hi"), dirs, "/h"), false, "without a cwd, nothing named: allowed");
+		// A brace word too large to read, holding a relative evidence path: reaches and writes (fail closed; round 3, R1-001).
+		const hidden = `cp x {evidence,y}${"{,}".repeat(11)}/f.jsonl`;
+		assert.equal(bashWritesEvidence(hidden, dirs, "/h", docs), true, hidden);
+		assert.equal(bashWritesEvidence(`echo ${"{a,b}".repeat(11)}`, dirs, "/h"), false, "without a cwd, nothing named: allowed");
 		assert.equal(bashWritesEvidence("echo x >> f.jsonl", dirs, "/h", evidence), true);
 		assert.equal(bashWritesEvidence("echo x >> ../evidence/f.jsonl", dirs, "/h", `${docs}/tasks`), true);
 		assert.equal(bashWritesEvidence("cat evidence/f.jsonl", dirs, "/h", docs), false);
