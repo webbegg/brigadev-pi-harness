@@ -46,8 +46,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "24.x"
-      # The root devDependencies are pinned in package.json (no lockfile: see .gitignore); the runner's come from its lockfile.
-      - run: npm install --no-audit --no-fund --ignore-scripts
+      # The pinned typecheck packages (not dependencies: an installed copy of the harness resolves nothing); the runner's come from its lockfile.
+      - run: npm run typecheck:install
       - working-directory: runner
         run: npm ci --ignore-scripts
       - run: npm run typecheck

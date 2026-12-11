@@ -9,6 +9,17 @@ import { createPhaseTracker } from "../lib/phase.ts";
 import { redact } from "../lib/redact.ts";
 import { isChildSession } from "../lib/runtime.ts";
 
+/** The check tool's pass/fail/skipped counts (lib/check.ts `Counts`), numbers only; undefined when there are none. */
+function countsOf(value: unknown): CheckState["counts"] {
+	if (typeof value !== "object" || value === null) return undefined;
+	const counts: NonNullable<CheckState["counts"]> = {};
+	for (const key of ["pass", "fail", "skipped"] as const) {
+		const count = (value as Record<string, unknown>)[key];
+		if (typeof count === "number") counts[key] = count;
+	}
+	return Object.keys(counts).length > 0 ? counts : undefined;
+}
+
 export default function (pi: ExtensionAPI) {
 	if (isChildSession()) return;
 	const bus = pi.events;
@@ -36,8 +47,7 @@ export default function (pi: ExtensionAPI) {
 				command: redact(details.command),
 				outcome: String(details.outcome ?? "unknown"),
 				exitCode: typeof details.exitCode === "number" ? details.exitCode : undefined,
-				// The check tool's own details (lib/check.ts `Counts`).
-				counts: details.counts as CheckState["counts"],
+				counts: countsOf(details.counts),
 				durationMs: typeof details.durationMs === "number" ? details.durationMs : event.durationMs,
 				at: Date.now(),
 			};

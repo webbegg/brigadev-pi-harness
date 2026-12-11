@@ -1,7 +1,4 @@
 node_modules/
-# The root devDependencies are pinned in package.json and only typecheck. No lockfile: Pi writes its own into an installed
-# copy (`npm install --omit=dev`), and a tracked one would stop that copy from pulling. runner/ keeps its lockfile.
-/package-lock.json
 .DS_Store
 *.log
 

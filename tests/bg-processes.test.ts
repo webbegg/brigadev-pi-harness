@@ -670,6 +670,21 @@ describe("real processes", { skip: process.platform === "win32" }, () => {
 	}
 	const pidIn = (text: string) => Number(/pid=(\d+)/.exec(text)?.[1]);
 
+	it("runs a command through Pi's env transport: a runner script in the shell's arguments evals PI_BASH_COMMAND", async () => {
+		// Pi 1.9.1's runner for Git Bash on Windows (utils/shell.js WINDOWS_ENV_COMMAND_RUNNER); bash runs it the same way here.
+		const runner = ': "${PI_BASH_COMMAND?pi: the command was not passed in PI_BASH_COMMAND}"; eval -- "unset PI_BASH_COMMAND; $PI_BASH_COMMAND"';
+		const manager = createBgProcesses({ graceMs: REAL_GRACE_MS, tracker: createChildTracker(), shell: () => ({ shell: "/bin/bash", args: ["-c", runner], commandTransport: "env" }) });
+		try {
+			const { id } = manager.start({ command: 'echo "via env [${PI_BASH_COMMAND-unset}]"; exit 4', cwd: tmpdir() });
+			assert.ok(await until(() => manager.get(id)!.state !== "running"));
+			const snap = manager.get(id)!;
+			assert.deepEqual({ state: snap.state, exitCode: snap.exitCode }, { state: "failed", exitCode: 4 });
+			assert.match(snap.output, /via env \[unset\]\n/, "the command ran whole, and the runner dropped the variable before it");
+		} finally {
+			await manager.shutdown();
+		}
+	});
+
 	it("runs a command in its cwd, merges stdout and stderr, and settles with the exit code", async () => {
 		const dir = realpathSync(mkdtempSync(join(tmpdir(), "bg-real-")));
 		try {
