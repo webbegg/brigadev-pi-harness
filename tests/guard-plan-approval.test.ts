@@ -100,6 +100,10 @@ describe("bashWritesPlanApproval", () => {
 		assert.equal(bashWritesPlanApproval(`sh -c 'rm\${IFS}${tasks}/a.md'`, tasks, "/home/u"), PLAN_DOCS_BASH_BLOCK);
 		assert.equal(bashWritesPlanApproval(`echo 'rm ${tasks}/a.md' | sudo -u root bash`, tasks, "/home/u"), PLAN_DOCS_BASH_BLOCK);
 		assert.equal(bashWritesPlanApproval(`echo 'rm ${tasks}/a.md' | xargs sh -c`, tasks, "/home/u"), PLAN_DOCS_BASH_BLOCK);
+		// source of stdin, and a dynamic command name (remaining gaps).
+		assert.equal(bashWritesPlanApproval(`source /dev/stdin <<< 'rm ${tasks}/a.md'`, tasks, "/home/u"), PLAN_DOCS_BASH_BLOCK);
+		assert.equal(bashWritesPlanApproval(`$CMD ${tasks}/a.md`, tasks, "/home/u"), PLAN_DOCS_BASH_BLOCK);
+		assert.equal(bashWritesPlanApproval(`$CMD plan.md ${RECEIPT}`, tasks, "/home/u"), PLAN_APPROVAL_BLOCK);
 		// A receipt spelled with $IFS is a receipt.
 		assert.equal(bashWritesPlanApproval(`echo '${RECEIPT.replace(": ", ":${IFS}")}' > plan.md`, tasks, "/home/u"), PLAN_APPROVAL_BLOCK);
 		assert.equal(bashWritesPlanApproval(`sh -c 'cp /tmp/receipt.md plan.md' ${RECEIPT}`, tasks, "/home/u"), PLAN_APPROVAL_BLOCK);

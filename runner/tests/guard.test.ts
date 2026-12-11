@@ -121,6 +121,11 @@ const CASES: Case[] = [
 	{ name: "$SUDO git push", call: () => bash("$SUDO git push"), expect: DELIVERY, mode: "yolo" },
 	{ name: "`true` gh pr merge", call: () => bash("`true` gh pr merge 12"), expect: DELIVERY, mode: "yolo" },
 	{ name: '"$(true)" git merge', call: () => bash('"$(true)" git merge main'), expect: DELIVERY, mode: "yolo" },
+	// A backtick or ${…} holding a separator, quote, or blank-split default may print nothing: the command after it runs (remaining gaps).
+	{ name: "`true; true` git merge", call: () => bash("`true; true` git merge main"), expect: DELIVERY, mode: "yolo" },
+	{ name: "`echo \"a\"` gh pr view", call: () => bash('`echo "a"` gh pr view 1'), expect: DELIVERY, mode: "yolo" },
+	{ name: "${X:-a b} git merge", call: () => bash("${X:-a b} git merge main"), expect: DELIVERY, mode: "yolo" },
+	{ name: "${X:+'}'} git merge", call: () => bash("${X:+'}'} git merge main"), expect: DELIVERY, mode: "yolo" },
 	// A comment holding a backtick does not hide the next line (verify B2).
 	{ name: "comment backtick, then git merge", call: () => bash("true # `\ngit merge main"), expect: DELIVERY, mode: "yolo" },
 	{ name: "comment backtick, then gh pr view", call: () => bash("true # `\ngh pr view 1"), expect: DELIVERY, mode: "yolo" },

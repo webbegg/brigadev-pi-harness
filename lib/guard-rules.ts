@@ -5,7 +5,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { basename as executableName, blankComments, blankHeredocs, classifyCommand, hiddenSubstitutions, SHELLS, tokenize, unwrapReadings } from "./command-classifier.ts";
+import { basename as executableName, blankComments, blankHeredocs, classifyCommand, collapseExpansions, hiddenSubstitutions, isStdinFile, type Segment, SHELL_VALUE_OPTION, SHELLS, sourcesStdin, tokenize, unwrapReadings } from "./command-classifier.ts";
 import { type BranchFacts, decideWithBranchRule } from "./commit-branch.ts";
 import { isWithinSurfaces } from "./edit-surfaces.ts";
 import { canonicalPath, expandHome, isInside } from "./paths.ts";
@@ -388,12 +388,12 @@ function programFromStdin(args: readonly string[]): boolean {
 	for (let i = 0; i < args.length; i++) {
 		const redirection = /^(\d*)(<<<|<<-?|<>|<&|>&|&>>?|>>|<|>)(.*)$/.exec(args[i]);
 		if (redirection) {
-			// A script file; a `<` with no file after it is a duplication split at its `&` (`<&3`).
-			if (redirection[2] === "<" && (redirection[1] === "" || redirection[1] === "0") && (redirection[3] !== "" || i + 1 < args.length)) return false;
+			// A script file (stdin itself is no file: `sh < /dev/stdin`); a `<` with no file after it is a duplication split at its `&` (`<&3`).
+			if (redirection[2] === "<" && (redirection[1] === "" || redirection[1] === "0") && (redirection[3] !== "" || i + 1 < args.length)) return isStdinFile(redirection[3] || args[i + 1]);
 			if (redirection[3] === "") i++; // its target is the next word
 			continue;
 		}
-		if (/^[-+][oO]$/.test(args[i])) i++; // `-o pipefail`: an option and its value
+		if (SHELL_VALUE_OPTION.test(args[i])) i++; // `-o pipefail`, `-euo pipefail`, `--rcfile f`: an option and its value
 		else if (!args[i].startsWith("-") && !args[i].startsWith("+")) return false;
 	}
 	return true;
@@ -417,7 +417,9 @@ function innerCommands(text: string): { inner: string[]; stdinShell: boolean; wo
 	const scripts = (list: readonly string[]) => {
 		for (const word of list) if (SCRIPT_LIKE.test(word)) inner.add(word);
 	};
-	for (const segment of tokenize(text)) {
+	// Each text is also read with its backticks and `${…}` as one dynamic word: the runner after one runs (`` `a; b` eval '…' ``).
+	const readings = (from: string) => [...new Set([from, collapseExpansions(from)])].flatMap((reading) => tokenize(reading));
+	for (const segment of readings(text)) {
 		const { argv } = segment;
 		words.push(...argv.filter((word) => SCRIPT_LIKE.test(word)));
 		for (const { argv: command } of unwrapReadings(argv, segment.dynamic)) {
@@ -445,10 +447,12 @@ function innerCommands(text: string): { inner: string[]; stdinShell: boolean; wo
 		}
 	}
 	// Without comments, whose words would pass for a script file (`echo … | sh # note`): blanking can only find more stdin shells.
-	for (const segment of tokenize(blankComments(text))) {
+	for (const segment of readings(blankComments(text))) {
 		for (const { argv: command } of unwrapReadings(segment.argv, segment.dynamic)) {
 			const name = command.length > 0 ? executableName(command[0]) : "";
-			if (SCRIPT_SHELLS.has(name) && programFromStdin(command.slice(1))) stdinShell = true;
+			if (SCRIPT_SHELLS.has(name) && (programFromStdin(command.slice(1)) || sourcesStdin(command.slice(1)))) stdinShell = true;
+			// `source /dev/stdin`, `. <(…)`: the current shell runs what stdin or a process substitution prints.
+			if ((name === "source" || name === ".") && sourcesStdin(command.slice(1))) stdinShell = true;
 			// `su` with no `-c` runs a shell, `su -s /bin/sh` too: its commands come from stdin.
 			if ((name === "su" || name === "runuser") && !command.some((word) => takesScript(word) || word.startsWith("--command="))) stdinShell = true;
 			if (privilegedShell(segment.argv, command)) stdinShell = true;
@@ -484,9 +488,60 @@ function shellWrites(unspelled: string, depth = 0): boolean {
 	const redirected = text.replace(/\d*>&[\d-]*/g, " ").replace(/\d*>>?\s*\/dev\/null/g, " ");
 	if (/&?>/.test(redirected)) return true;
 	if (tokenize(text).some((segment) => segment.argv.some((word) => WRITE_COMMANDS.has(executableName(word))))) return true;
+	// A command whose name is only a substitution or variable may be any write (`$CMD f`, `` `echo rm` f ``): fail closed.
+	if ([...new Set([text, collapseExpansions(text)])].some(runsDynamicCommandIn)) return true;
 	const { inner, stdinShell } = innerCommands(text);
 	if (stdinShell) return true;
 	return inner.some((next) => depth >= MAX_SUBSTITUTION_DEPTH || shellWrites(blankHeredocs(next), depth + 1));
+}
+
+/**
+ * Whether what a segment runs is not in its text: its command name holds only substitutions or variables (`$CMD f`, `"$(echo rm)" f`,
+ * `$X` alone), also behind a wrapper (`sudo $CMD f`), or an `eval` or `watch` runs such a word (`eval "$(cat)"`). A `-c` script that
+ * is one (`sh -c "$X"`) is read as its own command.
+ */
+function runsDynamicCommand(segment: Segment): boolean {
+	// Without the words of input redirections (`< /dev/null $CMD f`): they are not the command.
+	const kept = segment.argv.map((_, k) => k).filter((k) => !segment.inputs?.includes(k));
+	const argv = kept.map((k) => segment.argv[k]);
+	const dynamic = kept.flatMap((k, at) => (segment.dynamic?.includes(k) ? [at] : []));
+	if (dynamic.length === 0) return false;
+	// `find … -exec $CMD {} \;` runs it too.
+	if (argv.some((word, k) => /^-(?:exec|execdir|ok|okdir)$/.test(word) && dynamic.includes(k + 1))) return true;
+	return unwrapReadings(argv, dynamic).some((reading) => {
+		if (reading.dynamic) return true;
+		// Where the command name stands in the segment; unknown when env -S split its words.
+		if (reading.prefix.length + reading.argv.length !== argv.length || reading.argv.length === 0) return false;
+		const at = reading.prefix.length;
+		return dynamic.includes(at) || (ARGUMENT_RUNNERS.has(executableName(reading.argv[0])) && dynamic.some((index) => index > at));
+	});
+}
+
+/**
+ * `runsDynamicCommand` over a text's segments. An unquoted `$(…)` ends its segment at its `$`: with a literal path right after its `)`
+ * that ends in a literal name (`$(pwd)/scripts/x.sh`), that `$` starts a path whose name shows, not a name made only of a
+ * substitution. Other text after it may complete the name (`$(echo r)m`, `$(pwd)/$X`): still dynamic.
+ */
+function runsDynamicCommandIn(text: string): boolean {
+	const segments = tokenize(text, { redirections: true });
+	return segments.some((segment, index) => {
+		if (!runsDynamicCommand(segment)) return false;
+		const last = segment.argv.length - 1;
+		const rest = segment.argv[last] === "$" && segment.dynamic?.includes(last) ? substitutionRest(segments, index) : undefined;
+		if (!rest?.joined || !/^\/[^$`]*[^/$`]$/.test(rest.argv[0] ?? "")) return true;
+		return runsDynamicCommand({ ...segment, dynamic: segment.dynamic.filter((at) => at !== last) });
+	});
+}
+
+/** The segment that goes on after the `)` of the substitution that opens right after segment `index`. */
+function substitutionRest(segments: readonly Segment[], index: number): Segment | undefined {
+	let depth = 0;
+	for (const segment of segments.slice(index + 1)) {
+		if (segment.before === "(") depth++;
+		else if (segment.before === ")" && --depth === 0) return segment;
+		if (depth <= 0) return undefined;
+	}
+	return undefined;
 }
 
 /** Tools that run a shell command string: `bash`, and `bg_start` (a background process, extensions/background-terminals.ts). One set of rules decides all of them. */

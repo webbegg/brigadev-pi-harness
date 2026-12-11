@@ -344,6 +344,71 @@ describe("evidence log protection", () => {
 		}
 	});
 
+	it("counts a program read from stdin by source, and a command whose name is dynamic, as a write (remaining gaps)", () => {
+		for (const command of [
+			// source or . of stdin or of a process substitution, and a shell whose script file is stdin.
+			`source /dev/stdin <<< 'rm ${evidence}/b.jsonl'`,
+			`echo 'rm ${evidence}/b.jsonl' | . /dev/stdin`,
+			`echo 'rm ${evidence}/b.jsonl' | source /dev/fd/0`,
+			`echo 'rm ${evidence}/b.jsonl' | builtin source /proc/self/fd/0`,
+			`. <(echo 'rm ${evidence}/b.jsonl')`,
+			`source <(echo 'rm ${evidence}/b.jsonl')`,
+			`echo 'rm ${evidence}/b.jsonl' | bash /dev/stdin`,
+			`bash /dev/fd/0 <<< 'rm ${evidence}/b.jsonl'`,
+			// A name that only holds a substitution or a variable may print the write command itself.
+			`$CMD ${evidence}/b.jsonl`,
+			`echo x | "$CMD" ${evidence}/b.jsonl`,
+			`$(echo tee) ${evidence}/b.jsonl < /tmp/f`,
+			`\`echo rm\` ${evidence}/b.jsonl`,
+			`sudo $CMD ${evidence}/b.jsonl`,
+			`X='rm ${evidence}/b.jsonl'; $X`,
+			`X='rm ${evidence}/b.jsonl'; eval "$X"`,
+			`echo 'rm ${evidence}/b.jsonl' | eval "$(cat)"`,
+			`X='rm ${evidence}/b.jsonl'; sh -c "$X"`,
+			// A backtick or ${…} holding a separator, quote, or blank-split default: the word after it may be the command.
+			`\`true; true\` eval 'rm ${evidence}/b.jsonl'`,
+			`\${X:-a b} ${evidence}/b.jsonl`,
+			`\`echo "a"\` bash <<< 'rm ${evidence}/b.jsonl'`,
+			// Round 1: a shell option with a value before the stdin file (B1), stdin as a script redirect (R3-001), path spellings of stdin.
+			`echo 'rm ${evidence}/b.jsonl' | bash -o pipefail /dev/stdin`,
+			`echo 'rm ${evidence}/b.jsonl' | bash -euo pipefail /dev/stdin`,
+			`echo 'rm ${evidence}/b.jsonl' | bash +O extglob /dev/fd/0`,
+			`echo 'rm ${evidence}/b.jsonl' | bash --rcfile x /dev/stdin`,
+			`echo 'rm ${evidence}/b.jsonl' | sh < /dev/stdin`,
+			`echo 'rm ${evidence}/b.jsonl' | sh 0</dev/fd/0`,
+			`echo 'rm ${evidence}/b.jsonl' | source //dev/stdin`,
+			`echo 'rm ${evidence}/b.jsonl' | . /dev/./stdin`,
+			`echo 'rm ${evidence}/b.jsonl' | source /proc/$$/fd/0`,
+			`echo 'rm ${evidence}/b.jsonl' | source -- /dev/stdin`,
+			// A quoted } inside a ${…} does not close it (B2); find -exec running a dynamic name (B4).
+			`\${X:+'}'} eval 'cp x ${evidence}/b.jsonl'`,
+			`echo 'cp x ${evidence}/b.jsonl' | \${X:+"}"} sh`,
+			`find ${evidence}/ -exec $CMD {} \\;`,
+			`find ${evidence} -execdir "$CMD" {} +`,
+			// Round 2: a lone - before the stdin file (verify B1), option values with no file (R1-002), more fd 0 aliases (R1-003).
+			`echo 'rm ${evidence}/b.jsonl' | bash - /dev/stdin`,
+			`echo 'rm ${evidence}/b.jsonl' | sh - /dev/fd/0`,
+			`echo 'rm ${evidence}/b.jsonl' | bash -euo pipefail`,
+			`echo 'rm ${evidence}/b.jsonl' | bash --rcfile x`,
+			`echo 'rm ${evidence}/b.jsonl' | source /proc/self/task/1/fd/0`,
+			// Text after a $(…) that completes the name (R1-001), and an input redirection before a dynamic name.
+			`$(echo c)p /tmp/f ${evidence}/b.jsonl`,
+			`$(echo /bin/r)m -f ${evidence}/b.jsonl`,
+			`$(pwd)/$X ${evidence}/b.jsonl`,
+			`< /dev/null $CMD ${evidence}/b.jsonl`,
+			`<<<x \${X:-a b} ${evidence}/b.jsonl`,
+		]) {
+			assert.equal(bashWritesEvidence(command, dirs), true, command);
+		}
+		for (const command of [`source ~/.nvm/nvm.sh; cat ${evidence}/b.jsonl`, `echo $X; cat ${evidence}/b.jsonl`, `cat "$F" ${evidence}/b.jsonl`, `cat ${evidence}/b.jsonl | bash scripts/report.sh /dev/stdin`, `echo \`date\`; cat ${evidence}/b.jsonl`, `cat \${X:-a b} ${evidence}/b.jsonl`,
+			// A $(…) followed by literal text is a path, not a dynamic name (B3); a script file redirected into a shell (R3-001).
+			`$(pwd)/scripts/check.sh ${evidence}/b.jsonl`, `$(git rev-parse --show-toplevel)/scripts/check.sh ${evidence}/b.jsonl`, `cat ${evidence}/b.jsonl | bash -o pipefail scripts/x.sh /dev/stdin`, `sh 0< scripts/x.sh # ${evidence}`]) {
+			assert.equal(bashWritesEvidence(command, dirs), false, command);
+		}
+		assert.equal(bashWritesEvidence("$CMD evidence/f.jsonl", dirs, "/h", docs), true, "a relative path from a bg_start cwd");
+		assert.equal(bashWritesEvidence("source /dev/stdin <<< 'rm evidence/f.jsonl'", dirs, "/h", docs), true);
+	});
+
 	it("spells the blanks $IFS and brace lists make, as bash expands them", () => {
 		assert.equal(spellBlanks("rm${IFS}f"), "rm f");
 		assert.equal(spellBlanks("rm$IFS/f ${IFS%?}x"), "rm /f  x");

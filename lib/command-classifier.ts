@@ -4,7 +4,7 @@
 
 import { existsSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, posix, resolve } from "node:path";
 import { canonicalPath } from "./paths.ts";
 
 export const COMMAND_KIND = {
@@ -168,6 +168,59 @@ function opaqueEnd(text: string, i: number): number {
 	if (ch === "$" && text[i + 1] === "'") return scan(i + 2, "'", true);
 	if (ch === "$" && text[i + 1] === "{") return scan(i + 2, "}", true, "{");
 	return -1;
+}
+
+/**
+ * Index just past the `}` closing the `${` at `i`, as bash finds it: a `}` in quotes, a backtick, `$(…)`, or `$'…'` does not close it
+ * (`${X:+'}'}`); a nested `${…}` holds its own. Single quotes and `$'…'` are text inside double quotes. Unclosed: the end.
+ */
+function braceEnd(text: string, i: number, dquote: boolean): number {
+	let depth = 1;
+	for (let j = i + 2; j < text.length; j++) {
+		const c = text[j];
+		if (c === "\\") j++;
+		else if (c === '"' || c === "`" || (!dquote && (c === "'" || (c === "$" && text[j + 1] === "'")))) j = opaqueEnd(text, j) - 1;
+		else if (c === "$" && text[j + 1] === "(") {
+			const end = substitutionEnd(text, j + 2);
+			if (end === -1) return text.length;
+			j = end - 1;
+		} else if (c === "$" && text[j + 1] === "{") {
+			depth++;
+			j++;
+		} else if (c === "}" && --depth === 0) return j + 1;
+	}
+	return text.length;
+}
+
+/** The dynamic word `collapseExpansions` puts in place of a backtick or `${…}`: `tokenize` marks it `dynamic`. */
+const COLLAPSED = "${_}";
+
+/**
+ * The text with each closed unquoted backtick that holds a separator, quote, or escape, and each closed `${…}` (also in double quotes)
+ * that holds one or a blank, read as one dynamic word (`${_}`), what bash makes of it: `` `true; true` git push `` and
+ * `${X:-a b} git push` may print nothing or a wrapper, so `git push` may run. `tokenize` splits those, so their words can be read as
+ * commands, and marks the others itself: callers read this text beside the original one, never instead of it. A backtick in double
+ * quotes is already one word; single quotes, `$'…'`, and escapes keep their text.
+ */
+export function collapseExpansions(text: string): string {
+	let out = "";
+	let dquote = false;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		const quoted = !dquote && (ch === "'" || (ch === "$" && text[i + 1] === "'"));
+		const collapsible = (ch === "`" && !dquote) || (ch === "$" && text[i + 1] === "{");
+		if (ch === "\\" || quoted || collapsible || (dquote && ch === "`")) {
+			const end = ch === "$" && text[i + 1] === "{" ? braceEnd(text, i, dquote) : opaqueEnd(text, i);
+			const body = text.slice(ch === "$" ? i + 2 : i + 1, end - 1);
+			const splits = SPLITS_OR_QUOTES.test(ch === "$" ? body : body.replace(/[ \t]/g, ""));
+			out += collapsible && text[end - 1] === (ch === "$" ? "}" : "`") && end - 1 > i && splits ? COLLAPSED : text.slice(i, end);
+			i = end - 1;
+			continue;
+		}
+		if (ch === '"') dquote = !dquote;
+		out += ch;
+	}
+	return out;
 }
 
 /**
@@ -912,6 +965,31 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 	return segments;
 }
 
+/** A file that is the shell's stdin (what a pipe, `<<<`, or a heredoc feeds it), as a normalized path: `/dev/stdin`, `/dev/fd/0`, `/proc/<pid>/fd/0`. */
+const STDIN_FILE = /^\/(?:dev\/stdin|dev\/fd\/0|proc\/[^/]+\/(?:task\/[^/]+\/)?fd\/0)$/;
+
+/** Whether a word names the shell's stdin (`//dev/stdin` and `/dev/./stdin` too). */
+export const isStdinFile = (word: string): boolean => word.startsWith("/") && STDIN_FILE.test(posix.normalize(word));
+
+/** Shell options whose value is the next word: `-o pipefail`, `-euo pipefail`, `+O extglob`, `--rcfile f`. */
+export const SHELL_VALUE_OPTION = /^(?:[-+][A-Za-z]*[oO]|--(?:rcfile|init-file))$/;
+
+/**
+ * Whether the file a `source`, `.`, or shell reads its program from (the first word after its options and their values) is stdin
+ * (`/dev/stdin`, `/dev/fd/0`) or a process substitution (`<(…)`, which `tokenize` leaves as a `<` that ends the segment): code that
+ * no word shows.
+ */
+export function sourcesStdin(args: readonly string[]): boolean {
+	const stdin = (at: number) => at < args.length && (isStdinFile(args[at]) || (args[at] === "<" && at === args.length - 1));
+	for (let i = 0; i < args.length; i++) {
+		// A lone `-` ends the options too.
+		if (args[i] === "--" || args[i] === "-") return stdin(i + 1);
+		if (SHELL_VALUE_OPTION.test(args[i])) i++;
+		else if (!/^[-+]./.test(args[i])) return stdin(i);
+	}
+	return false;
+}
+
 export function basename(executable: string): string {
 	const slash = executable.lastIndexOf("/");
 	return slash === -1 ? executable : executable.slice(slash + 1);
@@ -1642,6 +1720,11 @@ function classifyUnwrapped(rawArgv: string[], { argv, privileged }: { argv: stri
 			matches.push(...nested);
 		}
 		else if (before === "|") matches.push({ kind: COMMAND_KIND.PRIVILEGED, reason: `piping into ${name} executes downloaded or generated code` });
+		else if (name !== "eval" && sourcesStdin(args)) matches.push({ kind: COMMAND_KIND.PRIVILEGED, reason: `${name} reading stdin or a process substitution executes downloaded or generated code` });
+		return matches;
+	}
+	if ((name === "source" || name === ".") && sourcesStdin(args)) {
+		matches.push({ kind: COMMAND_KIND.PRIVILEGED, reason: `${name} of stdin or a process substitution executes downloaded or generated code` });
 		return matches;
 	}
 
@@ -1756,24 +1839,38 @@ function classifyUnwrapped(rawArgv: string[], { argv, privileged }: { argv: stri
  */
 export function classifyCommand(command: string): CommandMatch[] {
 	const blanked = blankComments(command);
-	if (blanked === command) return classifyText(command, false);
-	const raw = classifyText(command, true);
 	// Fail closed: the raw reading (comments as words) and the comment-blanked one are both judged, and their matches combined.
 	// A quote or `<<` inside a comment hides later lines from the raw reading; a wrong blank would hide them from the other one.
+	// Each is also read with its backticks and `${…}` collapsed to one dynamic word (`collapseExpansions`): the command after one runs.
 	// A push's remote and ref are part of its key: a reading that shows another push keeps it, so the guard checks where each one lands.
-	const seen = new Set(raw.map(matchKey));
-	return [...raw, ...classifyText(blanked, false).filter((match) => !seen.has(matchKey(match)))];
+	const readings: Array<[string, boolean, boolean]> = blanked === command ? [[command, false, false]] : [[command, true, false], [blanked, false, false]];
+	for (const [text, commentWords] of [...readings]) {
+		const collapsed = collapseExpansions(blankHeredocs(text));
+		if (collapsed !== blankHeredocs(text)) readings.push([collapsed, commentWords, true]);
+	}
+	const [[first, firstWords], ...others] = readings;
+	const matches = classifyText(first, firstWords);
+	const seen = new Set(matches.map(matchKey));
+	for (const [text, commentWords, collapsed] of others) {
+		for (const match of classifyText(text, commentWords, collapsed)) {
+			if (seen.has(matchKey(match))) continue;
+			seen.add(matchKey(match));
+			matches.push(match);
+		}
+	}
+	return matches;
 }
 
 const matchKey = (match: CommandMatch) => `${match.kind}\u0000${match.reason}\u0000${match.commit ? 1 : 0}\u0000${match.elsewhere ? 1 : 0}\u0000${match.push ? `push:${match.push.remote ?? ""}:${match.push.ref ?? ""}` : ""}`;
 
 /** `commentWords`: the text still holds its comments (the raw reading), so a plain push ends at a word that begins with `#`. */
-function classifyText(command: string, commentWords: boolean): CommandMatch[] {
+function classifyText(command: string, commentWords: boolean, collapsed = false): CommandMatch[] {
 	const matches: CommandMatch[] = [];
 	let moved = false;
 	const text = blankHeredocs(command);
 	const scratch = scratchContext(text);
-	let pushOnly = true;
+	// A collapsed reading stands for substitutions: a push beside them is not plain.
+	let pushOnly = !collapsed;
 	let hookEnv = false;
 	for (const segment of tokenize(text)) {
 		const found = classifySegment(segment.argv, segment.before, scratch, commentWords, segment.dynamic);
@@ -1786,7 +1883,8 @@ function classifyText(command: string, commentWords: boolean): CommandMatch[] {
 		pushOnly &&= allowsPlainPush(segment.argv, segment.before, commentWords);
 	}
 	// What a backtick or a quoted `$(…)` runs is a command too (#104). Its order against a move is unknown, and a push in it or beside it is not plain.
-	for (const inner of hiddenSubstitutions(text)) {
+	// The collapsed reading leaves them to the original one, which reads each with its own collapsed reading (no blow-up with nesting).
+	for (const inner of collapsed ? [] : hiddenSubstitutions(text)) {
 		pushOnly = false;
 		const found = classifyCommand(inner);
 		for (const match of found) markElsewhere(match);
