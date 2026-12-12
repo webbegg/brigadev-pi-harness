@@ -19,7 +19,7 @@ todo list and two read-only viewers (changes, agents).
 </div>
 
 > [!NOTE]
-> brigadev is pre-1.0 (version 0.33.0) and changes often; commands, settings and agent names can
+> brigadev is pre-1.0 (version 0.33.1) and changes often; commands, settings and agent names can
 > still move between versions. See [CHANGELOG.md](CHANGELOG.md). The durable ticket runner in
 > [`runner/`](runner/README.md) is experimental and built on a Pi package that is itself
 > experimental.

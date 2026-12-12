@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.33.1] - 2026-12-12
+
+### Added
+
+- **On npm as `brigadev`.** Install with `npm i -g brigadev` or `pi install npm:brigadev`, and update with `npm i -g brigadev` or `pi update npm:brigadev`; installing from GitHub still follows `main`. Pushing a `v<version>` tag runs `.github/workflows/release.yml`: the tests, a check that the tag matches `package.json`, then `npm stage publish` with provenance through npm trusted publishing. A staged version goes public when a maintainer approves it with 2FA (`npm stage approve`). `package.json` names the repository, homepage and issue tracker.
+
 ## [0.33.0] - 2026-12-12
 
 ### Changed
