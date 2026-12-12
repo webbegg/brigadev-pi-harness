@@ -197,7 +197,7 @@ chips and a prompt section that settles where brigadev's and T3's rules overlap.
 | `alt+g`, `/brigadev:changes` | Uncommitted files and diffs (read-only) |
 | `alt+a`, `/brigadev:runs` | Agents viewer: every subagent run with its thread (read-only) |
 | `/brigadev:grill <topic>` | Plan a feature by grilling (the full grill): one question at a time, then accept its specs and tasks; a feature document's name resumes it |
-| `/brigadev:ready [feature-doc]` | Ready gate of a plan (runnable tickets; specs resolved, checked, and covered; a clean `brigadev-plan-review` of this version). When it fails, the checklist. When it passes, one summary line of this exact version (title, path, fingerprint, spec and ticket counts, the review's counts) and each `(allow)` decision whole, then one confirm; yes writes the `Approved:` receipt, which `brigadev-runner start` requires. The agent tells you when a plan's review is clean. Only you can approve, by this confirm or the auto-approve you turned on: the guard blocks the agent from writing the line |
+| `/brigadev:ready [feature-doc]` | Ready gate of a plan (runnable tickets; specs resolved, checked, and covered; a clean `brigadev-plan-review` of this version). When it fails, the checklist. When it passes, one summary line of this exact version (title, path, fingerprint, spec and ticket counts, the review's counts) and each `(allow)` decision whole, then one confirm; yes writes the `Approved:` receipt, which the runner's `start` requires. The agent tells you when a plan's review is clean. Only you can approve, by this confirm or the auto-approve you turned on: the guard blocks the agent from writing the line |
 | `/brigadev:autoapprove [on\|off\|always\|never\|status]` | Auto-approve of clean plans: `on`/`off` for this session, `always`/`never` for every session (`plans.autoApprove`), `status` shows both. With it on, code approves a plan whose review is clean (the Log says `auto-approve`) and the agent builds it; plans with `(allow)` decisions still need `/brigadev:ready`. Offered on the first clean plan of a session |
 | `/brigadev:retro <runId>` | Close a subagent run with its outcome (success, flawed, blocked, manual); flawed drafts an eval case after a confirm |
 | `/brigadev:ps` | Background processes started with `bg_start` |
@@ -209,7 +209,9 @@ Also: `/brigadev:agents`, `/brigadev:harness on|off`, `/brigadev:ui footer|heade
 
 ### Configuration
 
-`~/.pi/agent/brigadev.json` (all keys optional):
+`brigadev.json` in the agent folder (all keys optional). That folder is `~/.pi/agent` (or
+`PI_CODING_AGENT_DIR`) for plain `pi`, and the launcher's home, `~/.brigadev/.launcher/agent`
+by default, under the `brigadev` command (`brigadev home` prints it):
 
 | Key | Meaning |
 | --- | --- |
@@ -223,8 +225,11 @@ Also: `/brigadev:agents`, `/brigadev:harness on|off`, `/brigadev:ui footer|heade
 | `review.maxRounds` | Revise rounds after the review before the PR: an integer 0–5, default 2 |
 | `context.enabled`, `context.compactAt`, `context.idleCompactMinutes`, `context.idleCompactMin` | Automatic compaction: at 160,000 tokens at a turn boundary, or on a request after 60 idle minutes with at least 100,000 tokens; `enabled: false` turns it off |
 
-Profiles live in `~/.pi/agent/brigadev-profiles.json`. Paths, environment variables, extra risk
-paths and agent overrides: [docs/configuration.md](docs/configuration.md).
+Profiles live in `brigadev-profiles.json` in the same folder. The repo docs folder (feature
+documents, evidence, runs) is `~/.brigadev/<repo>/`, outside the project; `BRIGADEV_HOME` moves
+it and the launcher's home. A new launcher home gets a `settings.json` that turns off Pi's
+`llama.cpp` and `tool-search` built-ins. Paths, environment variables, extra risk paths and
+agent overrides: [docs/configuration.md](docs/configuration.md).
 
 ### What's inside
 
@@ -236,7 +241,7 @@ paths and agent overrides: [docs/configuration.md](docs/configuration.md).
 | [`skills/`](skills) | Delivery skills: branch and PR, review, issue creation, comment writing |
 | [`prompts/`](prompts) | The `/track` and `/review` prompts |
 | [`bin/brigadev.mjs`](bin/brigadev.mjs) | The standalone `brigadev` command |
-| [`runner/`](runner/README.md) | *Experimental.* A headless, durable ticket runner on pi-durable, a separate private package |
+| [`runner/`](runner/README.md) | *Experimental.* A headless, durable ticket runner on `@earendil-works/pi-durable`; the runner is a private package, run from its folder |
 | [`t3/`](t3/README.md) | *Optional.* The T3 Code add-on |
 | [`evals/`](evals) | Agent eval cases: a task, a fixture and assertions on the structured result |
 | [`tests/`](tests) | The harness's tests, with stubs for the Pi packages |
