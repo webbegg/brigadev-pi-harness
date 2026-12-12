@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.33.2] - 2026-12-12
+
+### Fixed
+
+- **`/brigadev:doctor` recognizes pi-claude-bridge 0.12 and later.** Bridge 0.12.0 added `outputStyle` after `includeGitInstructions`, so doctor warned `unrecognized source, cannot check hooks` on every session and `fix-bridge-hooks` refused to patch, leaving Claude Code hooks running on every Pi turn. The patch now anchors on the head of the provider settings block, requires exactly one match, and inserts `disableAllHooks` after it; the 0.10.0 shape still patches byte-identically.
+
 ## [0.33.1] - 2026-12-12
 
 ### Added
