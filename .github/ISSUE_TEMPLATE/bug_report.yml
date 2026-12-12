@@ -1,0 +1,50 @@
+name: Bug report
+description: Something in brigadev doesn't work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what the agent, the guard or the command did instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce
+      description: |
+        The smallest steps that show it. For a guard decision, the exact command or tool call and
+        the permission mode (`/brigadev:mode status`). Say whether it happened in the parent
+        session, a subagent, or the runner.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: brigadev version
+      description: The version from `/brigadev:status`, or the commit from `git rev-parse --short HEAD`.
+    validations:
+      required: true
+  - type: input
+    id: pi
+    attributes:
+      label: Pi and Node versions
+      description: The output of `pi --version` and `node --version`.
+      placeholder: Pi 1.10.0, Node 24.1.0
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: And how brigadev is loaded (`pi install`, `pi -e`, the `brigadev` command, T3 Code).
+      placeholder: macOS 15.2, the brigadev command
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: /brigadev:doctor output, logs or test output
+      description: Remove tokens and other secrets first.
+      render: shell
