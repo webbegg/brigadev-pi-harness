@@ -9,6 +9,7 @@ All keys are optional; `PI_CODING_AGENT_DIR` relocates the agent folder.
   "defaultMode": "normal",
   "secureYoloDirs": ["/Users/you/scratch"],
   "bridgePricing": true,
+  "codemode": true,
   "ui": { "footer": true, "header": true, "compactTools": true },
   "check": { "test": "npm test" },
   "review": { "maxRounds": 2 },
@@ -21,6 +22,7 @@ All keys are optional; `PI_CODING_AGENT_DIR` relocates the agent folder.
 - `defaultMode`: `normal` or `yolo` (`/brigadev:mode default <mode>`). Anything else falls back to `normal`.
 - `secureYoloDirs`: managed with `/brigadev:yolo-dir`; hand-edited entries that fail its checks are ignored (`/brigadev:yolo-dir list` says why).
 - `bridgePricing`: price zero-cost `claude-bridge` turns at the API list price.
+- `codemode`: `false` stops the harness from enabling Pi's `codemode` tool in the parent session (`/brigadev:codemode`).
 - `ui.footer` (`/brigadev:ui footer on|off`); `ui.header` (`/brigadev:ui header on|off`), the branded startup header in place of Pi's: `false` brings Pi's back at once, and it never shows in subagent sessions, outside the TUI, or under Pi's `quietStartup: true`; and `ui.compactTools` (one-line rows for built-in tools; read at startup, `/reload` applies it).
 - `check.test`: the test command the `check` tool runs; when absent it is detected (`npm test`, `pytest`, `cargo test`, `go test`). The tool also takes `command`, `focus` (appended, for example one test file) and `timeoutSeconds` (default 600).
 - `review.maxRounds`: the revise rounds after the review before the PR (see Review tiers), an integer from 0 to 5, default 2. The `check` risk line names it (`≤2 revise rounds`, or `no revise rounds` for 0). Anything else falls back to 2, and `/brigadev:doctor` lists it.

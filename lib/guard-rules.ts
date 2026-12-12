@@ -5,7 +5,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { basename as executableName, blankComments, blankHeredocs, classifyCommand, collapseExpansions, hiddenSubstitutions, isStdinFile, leadingExpansionRest, LITERAL_PATH, scriptFileIndex, type Segment, SHELL_VALUE_OPTION, SHELLS, sourcesStdin, tokenize, unwrapReadings } from "./command-classifier.ts";
+import { basename as executableName, blankComments, blankHeredocs, classifyCommand, collapseExpansions, dashReading, hiddenSubstitutions, joinContinuations, isStdinFile, leadingExpansionRest, LITERAL_PATH, scriptFileIndex, type Segment, SHELL_VALUE_OPTION, SHELLS, sourcesStdin, tokenize, unwrapReadings } from "./command-classifier.ts";
 import { type BranchFacts, decideWithBranchRule } from "./commit-branch.ts";
 import { isWithinSurfaces } from "./edit-surfaces.ts";
 import { canonicalPath, expandHome, isInside } from "./paths.ts";
@@ -482,7 +482,19 @@ export function bashWritesEvidence(command: string, evidenceDirs: readonly strin
  * or a script string runs (`` echo `cp x f` ``, `"$(rm f)"`, `bash -c 'cp x f'`, `eval "rm f"`): `tokenize` keeps those in one word, so
  * they are read through `innerCommands`. A shell that reads its program from stdin counts as a write (fail closed).
  */
-function shellWrites(unspelled: string, depth = 0): boolean {
+function shellWrites(unspelled: string, depth = 0, others = 0): boolean {
+	// Also with its line continuations joined, and as dash reads it, when those differ (`joinContinuations`, `dashReading`). What another
+	// reading runs gets its own other readings once more (a dash-only `sh -c` script still has its joined one), then is read as it is.
+	if (others < 2) {
+		const joined = joinContinuations(unspelled);
+		const readings = new Set([joined, dashReading(unspelled), dashReading(joined)]);
+		readings.delete(unspelled);
+		for (const reading of readings) if (shellWritesIn(reading, depth, others + 1)) return true;
+	}
+	return shellWritesIn(unspelled, depth, others);
+}
+
+function shellWritesIn(unspelled: string, depth: number, others: number): boolean {
 	const text = spellBlanks(unspelled);
 	// File-descriptor duplication (`2>&1`) and `/dev/null` are not writes to a file.
 	const redirected = text.replace(/\d*>&[\d-]*/g, " ").replace(/\d*>>?\s*\/dev\/null/g, " ");
@@ -493,7 +505,7 @@ function shellWrites(unspelled: string, depth = 0): boolean {
 	if ([...new Set([text, collapseExpansions(text), collapseExpansions(text, "word")])].some(runsDynamicCommandIn)) return true;
 	const { inner, stdinShell } = innerCommands(text);
 	if (stdinShell) return true;
-	return inner.some((next) => depth >= MAX_SUBSTITUTION_DEPTH || shellWrites(blankHeredocs(next), depth + 1));
+	return inner.some((next) => depth >= MAX_SUBSTITUTION_DEPTH || shellWrites(blankHeredocs(next), depth + 1, others));
 }
 
 /**

@@ -240,7 +240,7 @@ async function planReviewNote(review: PreparedReview, result: RunResult, io: Aft
 	}
 	if (!outcome.recorded) return `Plan review NOT recorded in ${review.docPath}: ${outcome.reason}.`;
 	const recorded = `Plan review recorded in ${review.docPath}: ${outcome.receipt}.`;
-	if (outcome.blocking > 0) return `${recorded} ${nextStepAfterReview(outcome.blocking, outcome.streak)}.`;
+	if (outcome.blocking > 0 || outcome.gateProblems.length > 0) return `${recorded} ${nextStepAfterReview(outcome.blocking, outcome.streak, outcome.gateProblems)}.`;
 	const manual = `${recorded} ${nextStepAfterReview(0, 0)}.`;
 	// The review is recorded; what follows only decides whether code approves it. A run aborted while waiting for the lock leaves it to the user.
 	let release: () => void;

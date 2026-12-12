@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { acceptanceTickets, allowedCommands, approvalOf, approvalState, approvePlan, planFingerprint, readyGate, reviewOf, reviewState, runnableProblems } from "../lib/plan-gate.ts";
+import { acceptanceTickets, allowedCommands, approvalOf, approvalState, approvePlan, formatProblems, planFingerprint, readyGate, reviewOf, reviewState, runnableProblems } from "../lib/plan-gate.ts";
 import { recordPlanReview, type PlanFinding } from "../lib/plan-review.ts";
 
 const HEADER = "# Feature\nObjective: x. Branch: `feat/x`. Delivery: single PR. Tests: `npm test`.";
@@ -15,6 +15,32 @@ const TICKETS = ["- T1 [S1] inline: one deps: none done: `npm test` — pending"
 const reviewed = (text: string, findings: PlanFinding[] = []) => recordPlanReview(text, "2026-11-30", planFingerprint(text), findings);
 const finding = (severity: PlanFinding["severity"], id = "F1"): PlanFinding => ({ id, severity, location: "S1", problem: "p", impact: "i", correction: "c" });
 const failing = (text: string) => Object.fromEntries(readyGate(text).checks.filter((c) => !c.ok).map((c) => [c.name, c.problems]));
+
+describe("formatProblems: the gate's checks a plan review needs first (plan-review-format-gate S1)", () => {
+	const MALFORMED = doc(
+		["- S1: a thing.", "  - Check: `npm test`.", "- S2: another. Check: `npm test -- b`."],
+		["- T1 [S1] inline: one deps: none done: `npm test`", "- T2 [S2] inline: two deps: T1 done: it looks right — pending"],
+	);
+
+	it("names each format problem under its check, in the gate's order", () => {
+		assert.deepEqual(formatProblems(MALFORMED), ["runnable: T1 has no status", "runnable: T2 done: is not a command", "specs checked: S1 has no Check:"]);
+	});
+
+	it("a well-formed plan has none, unreviewed or with an open decision; an unreadable decision line is one", () => {
+		assert.deepEqual(formatProblems(doc(SPECS, TICKETS)), []);
+		const decisions = (line: string) => doc(SPECS, TICKETS).replace("\n## Tasks", `\n## Decisions\n${line}\n\n## Tasks`);
+		assert.deepEqual(formatProblems(decisions("- D1 (open): which one?")), []);
+		assert.equal(failing(reviewed(decisions("- D1 (open): which one?"))).decisions.length, 1, "the gate still blocks it");
+		const unreadable = formatProblems(decisions("- **D1**: bold"));
+		assert.equal(unreadable.length, 1, unreadable.join("; "));
+		assert.match(unreadable[0], /^decisions: ## Decisions line/);
+	});
+
+	it("on a reviewed plan, readyGate passes exactly when formatProblems is empty", () => {
+		for (const text of [reviewed(doc(SPECS, TICKETS)), reviewed(MALFORMED)]) assert.equal(readyGate(text).ok, formatProblems(text).length === 0);
+		assert.equal(readyGate(reviewed(MALFORMED)).ok, false);
+	});
+});
 
 describe("readyGate (S1)", () => {
 	it("passes a plan whose specs resolve, have checks, and are covered", () => {

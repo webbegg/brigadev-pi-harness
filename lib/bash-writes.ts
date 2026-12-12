@@ -4,7 +4,7 @@
 // after the fact by the worktree snapshot comparison.
 
 import { relative, resolve, sep } from "node:path";
-import { basename, blankConditionals, blankHeredocs, hiddenSubstitutions, SHELLS, tokenize, unwrap } from "./command-classifier.ts";
+import { basename, blankComments, blankConditionals, blankHeredocs, collapseExpansions, dashReading, hiddenSubstitutions, joinContinuations, SHELLS, tokenize, unwrap } from "./command-classifier.ts";
 import { isWithinSurfaces } from "./edit-surfaces.ts";
 import { canonicalPath, expandHome, isInside } from "./paths.ts";
 
@@ -136,7 +136,30 @@ export function extractWriteTargets(command: string, cwd: string): string[] {
 		if (!found.includes(path)) found.push(path);
 	};
 
-	const walk = (text: string, depth = 0) => {
+	// Also read with its comments blanked (a tokenizer that does not know them reads `true # \<newline>tee f` as one comment line), with
+	// its line continuations joined (`joinContinuations`), with its backticks and `${…}` as one dynamic word, as the
+	// classifier reads it (`${X:-a b} tee f` may run `tee f`), and as dash reads it (`dashReading`): more targets, never fewer. Each other
+	// reading's cds end with it. What another reading runs gets its own other readings once more, then is read as it is (no blow-up).
+	const walk = (text: string, depth = 0, others = 0) => {
+		if (others < 2) {
+			const blanked = blankHeredocs(text);
+			const readings = new Set<string>();
+			const uncommented = blankComments(blanked);
+			for (const base of new Set([blanked, uncommented, joinContinuations(blanked), joinContinuations(uncommented)])) {
+				const dash = dashReading(base);
+				for (const reading of [base, dash, collapseExpansions(base, true), collapseExpansions(dash, true)]) readings.add(reading);
+			}
+			readings.delete(blanked);
+			for (const reading of readings) {
+				const at = dir;
+				walkText(reading, depth, others + 1);
+				dir = at;
+			}
+		}
+		walkText(text, depth, others);
+	};
+
+	const walkText = (text: string, depth: number, others: number) => {
 		// Directory to return to at each open `(`: a subshell's cd ends at its `)`.
 		const scopes: Array<string | undefined> = [];
 		// Every directory a segment starts in: where a backtick or quoted `$(…)` runs is one of them.
@@ -201,7 +224,7 @@ export function extractWriteTargets(command: string, cwd: string): string[] {
 				if (script) {
 					// eval runs in this shell, so its cd carries on; a new shell's does not.
 					const outer = dir;
-					walk(script);
+					walk(script, 0, others);
 					if (name !== "eval") dir = outer;
 				}
 			} else {
@@ -215,7 +238,7 @@ export function extractWriteTargets(command: string, cwd: string): string[] {
 		for (const inner of hiddenSubstitutions(blankHeredocs(text))) {
 			for (const from of dirs) {
 				dir = from;
-				walk(inner, depth + 1);
+				walk(inner, depth + 1, others);
 			}
 		}
 		dir = after;

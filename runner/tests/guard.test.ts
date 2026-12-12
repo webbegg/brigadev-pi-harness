@@ -134,6 +134,14 @@ const CASES: Case[] = [
 	// A comment holding a backtick does not hide the next line (verify B2).
 	{ name: "comment backtick, then git merge", call: () => bash("true # `\ngit merge main"), expect: DELIVERY, mode: "yolo" },
 	{ name: "comment backtick, then gh pr view", call: () => bash("true # `\ngh pr view 1"), expect: DELIVERY, mode: "yolo" },
+	// Brace gaps: a line continuation inside an expansion; a quote inside a double-quoted ${…}, read as bash and as sh read it.
+	{ name: "$\\<newline>{X} git merge", call: () => bash("$\\\n{X} git merge main"), expect: DELIVERY, mode: "yolo" },
+	{ name: "\"${U-'\"'}\"; git merge", call: () => bash('echo "${U-\'"\'}"; git merge main'), expect: DELIVERY, mode: "yolo" },
+	{ name: "\"${U-'}\"; gh pr view (sh)", call: () => bash('echo "${U-\'}"; gh pr view 1; echo "\'}"'), expect: DELIVERY, mode: "yolo" },
+	// Round 2 (verify B1): a comment that ends in a backslash still ends its line in a script.
+	{ name: "bash -c comment \\<newline> gh pr merge", call: () => bash("bash -c 'true # \\\ngh pr merge 1'"), expect: DELIVERY, mode: "yolo" },
+	{ name: "eval comment \\<newline> git merge", call: () => bash("eval 'true # \\\ngit merge main'"), expect: DELIVERY, mode: "yolo" },
+	{ name: "\"$\\<newline>(git merge)\"", call: () => bash('echo "$\\\n(git merge main)"'), expect: DELIVERY, mode: "yolo" },
 	{ name: "git push -f in yolo", call: () => bash("git push -f origin main"), expect: DELIVERY, mode: "yolo" },
 	{ name: "git -C . push", call: () => bash("git -C . push"), expect: DELIVERY, mode: "yolo" },
 	{ name: "git merge", call: () => bash("git merge main"), expect: DELIVERY, mode: "yolo" },

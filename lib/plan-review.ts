@@ -10,7 +10,7 @@ import type { AgentDefinition } from "./agents.ts";
 import type { LaunchRequest } from "./delegation.ts";
 import { canonicalPath, expandHome } from "./paths.ts";
 import { isPlanName, readPlanText } from "./plan-file.ts";
-import { BLOCKING, planFingerprint, REVIEWED_LINE, reviewOf, SEVERITIES, type Severity, setHeaderLine } from "./plan-gate.ts";
+import { BLOCKING, formatProblems, planFingerprint, REVIEWED_LINE, reviewOf, SEVERITIES, type Severity, setHeaderLine } from "./plan-gate.ts";
 import { repoDocsDir } from "./repo-docs.ts";
 import { appendLogLine, sectionRange, writeFileAtomic } from "./ticket-list.ts";
 
@@ -119,14 +119,17 @@ export function blockingStreak(text: string): number {
  * What the agent does after a recorded review (one-gesture S1): it corrects and reviews again on its own, asks only for a product
  * decision or after MAX_BLOCKING_REVIEWS blocking reviews in a row, and never approves: on a clean review it tells the user how to approve.
  */
-export function nextStepAfterReview(blocking: number, streak: number): string {
+export function nextStepAfterReview(blocking: number, streak: number, gateProblems: readonly string[] = []): string {
+	// A clean review of a plan that fails the gate's format checks (only a status tail can, after the launch's check) is not ready.
+	if (blocking === 0 && gateProblems.length > 0)
+		return `no blocking findings, but the ready gate's format checks still fail (${gateProblems.join("; ")}): fix them in the plan, then run the plan review again; do not tell the user the plan is ready`;
 	if (blocking === 0) return "no blocking findings: end your turn and tell the user the plan is ready for their approval with /brigadev:ready <doc>. Never approve it yourself";
 	if (streak >= MAX_BLOCKING_REVIEWS)
 		return `open P0–P2 findings block ready, after ${streak} blocking reviews in a row: stop correcting alone and ask the user how to proceed, showing each open finding`;
 	return "open P0–P2 findings block ready: correct each one in the plan now, without asking the user, and log why per finding; a finding that needs a product decision becomes `- Dn (open): <question>` and is the only thing you ask. Then run the plan review again";
 }
 
-export type RecordOutcome = { recorded: true; receipt: string; blocking: number; streak: number } | { recorded: false; reason: string };
+export type RecordOutcome = { recorded: true; receipt: string; blocking: number; streak: number; gateProblems: string[] } | { recorded: false; reason: string };
 
 /**
  * Record a finished review run into the plan at `path`, when the result is valid and the plan still has the fingerprint it had at the
@@ -147,7 +150,7 @@ export function recordReviewFile(path: string, launched: string, structured: unk
 	const out = recordPlanReview(text, date, launched, result.findings, runId);
 	writeFileAtomic(path, out);
 	const review = reviewOf(out)!;
-	return { recorded: true, receipt: out.split("\n").find((line) => REVIEWED_LINE.test(line.replace(/\r$/, "")))!.replace(/\r$/, ""), blocking: BLOCKING.reduce((sum, s) => sum + review.counts[s], 0), streak: blockingStreak(out) };
+	return { recorded: true, receipt: out.split("\n").find((line) => REVIEWED_LINE.test(line.replace(/\r$/, "")))!.replace(/\r$/, ""), blocking: BLOCKING.reduce((sum, s) => sum + review.counts[s], 0), streak: blockingStreak(out), gateProblems: formatProblems(out) };
 }
 
 export interface PreparedReview {
@@ -179,9 +182,14 @@ export function preparePlanReview(request: LaunchRequest, agent: AgentDefinition
 	}
 	if (text === undefined) return { problem: `${PLAN_REVIEW_AGENT}: ${docPath} is not a readable plan file (a regular file of at most 512 KB)` };
 	if (!sectionRange(text.replace(/\r\n/g, "\n").split("\n"), "Log")) return { problem: `${PLAN_REVIEW_AGENT}: ${docPath} has no ## Log section, where the review is recorded` };
+	// The gate's format checks first: a plan the gate refuses would pass its review and fail `/brigadev:ready`, and its fix would cost a new review.
+	const format = formatProblems(text);
+	if (format.length > 0) return { problem: `${PLAN_REVIEW_AGENT}: ${docPath} fails the ready gate's format checks, so no review was run: ${format.join("; ")}. ${FORMAT_REMINDER} Fix them, then run the plan review again` };
 	const fingerprint = planFingerprint(text);
 	return { request: { agent: request.agent, task: planReviewTask(docPath, fingerprint), reason: "plan review before approval" }, docPath, fingerprint };
 }
+
+const FORMAT_REMINDER = "A task line reads `- T1 [S1] inline: <title> deps: none done: `<cmd>` — pending` (deps as task IDs, no ranges), and a spec's `Check:` is on its own `- S#:` line.";
 
 /** The reviewer's whole task, written by code: the document and the version only, so the author cannot suggest a verdict. */
 export function planReviewTask(docPath: string, fingerprint: string): string {
