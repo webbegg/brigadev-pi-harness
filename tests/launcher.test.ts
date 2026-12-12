@@ -154,9 +154,23 @@ describe("launcher: home selection (S2)", () => {
 		assert.deepEqual(JSON.parse(readFileSync(configPath(s), "utf8")), { other: 1, home: "link" });
 	});
 
-	it("home usage errors: a launcher flag before it, two arguments, a dash argument", () => {
+	it("a home or config folder that cannot be created exits 1 naming the path, without a stack trace", () => {
 		const s = sandbox();
-		for (const argv of [["--link", "home"], ["home", "a", "b"], ["home", "--link"], ["home", "--home=x"]]) {
+		const blocker = join(s.root, "file");
+		writeFileSync(blocker, "");
+		const launched = exit(s, ["--home", join(blocker, "agent")]);
+		assert.equal(launched.code, 1);
+		assert.match(launched.stderr, /^brigadev: /);
+		assert.ok(launched.stderr.includes(join(blocker, "agent")));
+		const saved = exit(s, ["home", "link"], { BRIGADEV_HOME: blocker });
+		assert.equal(saved.code, 1);
+		assert.match(saved.stderr, /^brigadev: /);
+		assert.ok(saved.stderr.includes(blocker));
+	});
+
+	it("home usage errors: a launcher flag before it, two arguments, a dash argument, an empty argument", () => {
+		const s = sandbox();
+		for (const argv of [["--link", "home"], ["home", "a", "b"], ["home", "--link"], ["home", "--home=x"], ["home", ""]]) {
 			assert.equal(exit(s, argv).code, 2, argv.join(" "));
 		}
 	});
@@ -297,15 +311,29 @@ describe("launcher: passthrough and declarations (S5)", () => {
 		["local path", s.packageRoot],
 	];
 
-	it("adds no -e when the home declares brigadev, in every form", () => {
-		for (const [name, entry] of forms(sandbox())) {
-			const s = sandbox();
-			const value = name === "local path" ? s.packageRoot : entry;
-			writeSettings(join(s.home, ".pi", "agent"), ["npm:other", value]);
-			const r = launch(s, ["--link"]);
-			assert.ok(!r.args.includes("-e"), name);
-			assert.equal(r.env[LAUNCHER_PACKAGE_ENV], undefined, name);
+	it("adds no -e when the home or the project declares brigadev, in every form and both entry shapes", () => {
+		for (const where of ["home", "project"] as const) {
+			for (const [name, entry] of forms(sandbox())) {
+				for (const shape of ["string", "object"] as const) {
+					const s = sandbox();
+					const source = name === "local path" ? s.packageRoot : typeof entry === "string" ? entry : (entry as { source: string }).source;
+					const value = shape === "string" ? source : { source, extensions: [] };
+					writeSettings(where === "home" ? join(s.home, ".pi", "agent") : join(s.cwd, ".pi"), ["npm:other", value]);
+					const r = launch(s, ["--link"]);
+					const label = `${where} ${name} ${shape}`;
+					assert.ok(!r.args.includes("-e"), label);
+					assert.equal(r.env[LAUNCHER_PACKAGE_ENV], undefined, label);
+				}
+			}
 		}
+	});
+
+	it("resolves a project local path against <cwd>/.pi", () => {
+		const s = sandbox();
+		writeSettings(join(s.cwd, ".pi"), ["../../pkg"]);
+		assert.ok(!launch(s, ["--link"]).args.includes("-e"));
+		writeSettings(join(s.cwd, ".pi"), ["../pkg"]);
+		assert.ok(launch(s, ["--link"]).args.includes("-e"), "resolved against .pi, not cwd");
 	});
 
 	it("resolves a local path against the settings file's folder", () => {
