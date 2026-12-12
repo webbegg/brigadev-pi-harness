@@ -1,6 +1,6 @@
 # brigadev-harness
 
-An opinionated [Pi](https://pi.dev) package for a disciplined development loop: one accountable orchestrator in the parent session, a few focused subagents with per-agent model routing, an evidence gate in front of every pull request, and a safety guard. It adds no UI beyond a status bar, a todo list, and two read-only viewers (changes, agents).
+An opinionated [Pi](https://pi.dev) package for a disciplined development loop: one accountable orchestrator in the parent session, a few focused subagents with per-agent model routing, an evidence gate in front of every pull request, and a safety guard. It adds no UI beyond a branded startup header, a status bar, a todo list, and two read-only viewers (changes, agents).
 
 ## Install
 
@@ -103,7 +103,7 @@ Per field, a launch resolves: session profile, default profile, agent frontmatte
 | `/brigadev:yolo-dir` | Folders where writes run without asking |
 | `/track`, `/review` | Force feature-document tracking; 4R review of a frozen change |
 
-Also: `/brigadev:agents`, `/brigadev:harness on|off`, `/brigadev:ui footer on|off`; `ctrl+shift+t` and `ctrl+shift+a` collapse the todo and agents cards.
+Also: `/brigadev:agents`, `/brigadev:harness on|off`, `/brigadev:ui footer|header on|off` (the status bar or the startup header); `ctrl+shift+t` and `ctrl+shift+a` collapse the todo and agents cards.
 
 ## Configuration
 
@@ -116,7 +116,7 @@ Also: `/brigadev:agents`, `/brigadev:harness on|off`, `/brigadev:ui footer on|of
 | `plans.autoApprove` | `true` auto-approves clean plans in every session, `false` never offers it; absent: offered on the first clean plan (`/brigadev:autoapprove`) |
 | `codemode` | `false` stops the harness from enabling Pi's `codemode` tool in the parent session (`/brigadev:codemode`) |
 | `bridgePricing` | `false` stops pricing zero-cost `claude-bridge` turns at the API list price |
-| `ui.footer`, `ui.compactTools` | `false` turns off the status bar or the one-line tool rows |
+| `ui.footer`, `ui.header`, `ui.compactTools` | `false` turns off the status bar, the startup header (Pi's own comes back), or the one-line tool rows |
 | `check.test` | Test command for the `check` tool; detected from the project when absent |
 | `review.maxRounds` | Revise rounds after the review before the PR: an integer 0–5, default 2 |
 | `context.enabled`, `context.compactAt`, `context.idleCompactMinutes`, `context.idleCompactMin` | Automatic compaction: at 160,000 tokens at a turn boundary, or on a request after 60 idle minutes with at least 100,000 tokens; `enabled: false` turns it off |
