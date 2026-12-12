@@ -35,6 +35,18 @@ All keys are optional; `PI_CODING_AGENT_DIR` relocates the agent folder.
 - `BRIGADEV_STALL_TIMEOUT_MS`, `BRIGADEV_TOOL_STALL_TIMEOUT_MS`: child stall limits.
 - Orchestrator rules live in `assets/orchestrator.md` and the lazy files next to it (`delegation.md`, `odd-tracking.md`, `diagnosis.md`), re-read on every prompt; skills in `skills/*/SKILL.md` (then `/reload`). `/brigadev:harness off` drops the orchestrator prompt for the session (A/B testing).
 
+## The `brigadev` command
+
+`bin/brigadev.mjs` (installed with `npm i -g github:webbegg/brigadev-pi-harness`, or `npm link` from a checkout) starts Pi with `-e <package root>` and `PI_CODING_AGENT_DIR=<home>`. It never writes brigadev into a `settings.json`. macOS and Linux only.
+
+- **Homes:** the default is its own home, `~/.brigadev/.launcher/agent` (under `BRIGADEV_HOME` when set), created with mode 0700 on first launch, with a hint to `/login` there. `--link` uses your pi home (an exported `PI_CODING_AGENT_DIR`, else `~/.pi/agent`) and never creates or writes it. `--home <path>` (or `--home=<path>`) uses any folder. `--isolated` forces the default over a saved choice. Use one of these flags at most. `brigadev.json` and profiles live in the selected home, so each home has its own.
+- **`brigadev home`** prints the active mode and folder. `brigadev home link`, `brigadev home isolated`, or `brigadev home <path>` saves the default in `~/.brigadev/.launcher/config.json`; a relative path is saved absolute, and `./link` is a folder named `link`. A flag still wins over the saved choice.
+- **Arguments:** launcher flags come first. Everything else goes to Pi unchanged, including `--` and what follows it. Pi subcommands (`install`, `remove`, `uninstall`, `update`, `list`, `config`, `auth`, `mcp`) run against the selected home without `-e`, for example `brigadev install npm:x` installs into the launcher's home. `--agent-dir` is refused: use `--home`.
+- **Resume a session:** `brigadev [--home <path>] --session <id>`. The `pi --agent-dir … --session …` line that Pi prints on exit starts Pi without brigadev.
+- **Already installed:** when the selected home's `settings.json`, or the project's `.pi/settings.json`, declares brigadev (`npm:brigadev-harness`, a git or URL source of `brigadev-pi-harness`, or a local path to it), the launcher adds no `-e` and uses that copy, so tools never load twice. A project declaration loads only if Pi trusts the project; with `-na`/`--no-approve` it is ignored.
+- **Pi:** `BRIGADEV_PI` (an executable path), then `pi` on `PATH`, then an `@earendil-works/pi-coding-agent` installed next to brigadev.
+- **Subagents** started from a launcher session load every brigadev extension through `-e`, the same set a plain `pi` child gets from settings (`BRIGADEV_LAUNCHER_PACKAGE` marks the session).
+
 ## Delivery
 
 An authorized change on the default branch starts a `type/description` branch, and each finished work unit is committed (Conventional Commits, with its tests and docs). Push, PR, and merge stay your decisions and go through the guard. Before a PR the agent follows the branch's review tier (below) and saves any review ledger to `reviews/`. The PR body follows the repository template, else Summary / Changes / Test plan / Risk. Chaining oversized changes is in `skills/brigadev-branch-pr/references/chaining-details.md`.
