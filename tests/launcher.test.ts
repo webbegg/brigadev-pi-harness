@@ -79,11 +79,20 @@ describe("launcher: injection (S1)", () => {
 		assert.ok(!r.args.includes("-e"));
 	});
 
-	it("lib/launcher.mjs imports only node: modules and .mjs files", () => {
-		const text = readFileSync(join(REPO, "lib", "launcher.mjs"), "utf8");
-		const specifiers = [...text.matchAll(/(?:from|import)\s*\(?\s*["']([^"']+)["']/g)].map((m) => m[1]);
-		assert.ok(specifiers.length > 0);
-		for (const spec of specifiers) assert.ok(spec.startsWith("node:") || spec.endsWith(".mjs"), `bad import ${spec}`);
+	for (const file of ["lib/launcher.mjs", "bin/brigadev.mjs"]) {
+		it(`${file} imports only node: modules and .mjs files`, () => {
+			const text = readFileSync(join(REPO, file), "utf8");
+			const specifiers = [...text.matchAll(/(?:from|import)\s*\(?\s*["']([^"']+)["']/g)].map((m) => m[1]);
+			assert.ok(specifiers.length > 0);
+			for (const spec of specifiers) assert.ok(spec.startsWith("node:") || spec.endsWith(".mjs"), `bad import ${spec}`);
+		});
+	}
+
+	it("the bin starts with a node shebang and package.json declares and ships it", () => {
+		assert.equal(readFileSync(join(REPO, "bin", "brigadev.mjs"), "utf8").split("\n")[0], "#!/usr/bin/env node");
+		const pkg = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8"));
+		assert.equal(pkg.bin?.brigadev, "bin/brigadev.mjs");
+		assert.ok(pkg.files.includes("bin/"));
 	});
 });
 
