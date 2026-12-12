@@ -11,6 +11,14 @@ const grill = readFileSync(join(ASSETS_ROOT, "grill.md"), "utf8");
 const has = (text: string, needles: string[], where: string) => {
 	for (const needle of needles) assert.ok(text.includes(needle), `${where}: missing ${JSON.stringify(needle)}`);
 };
+/** The CHANGELOG section of the release that shipped the grill and auto-approve, from its heading to the next release's. */
+const shippedIn = () => {
+	const changelog = readFileSync(join(PACKAGE_ROOT, "CHANGELOG.md"), "utf8");
+	const start = changelog.indexOf("## [0.32.0]");
+	assert.ok(start !== -1, "no ## [0.32.0] in CHANGELOG.md");
+	const end = changelog.indexOf("\n## [", start + 1);
+	return changelog.slice(start, end === -1 ? undefined : end);
+};
 /** The text of one `## ` section of grill.md, by the start of its heading. */
 const section = (heading: string) => {
 	const start = grill.indexOf(`\n## ${heading}`);
@@ -133,21 +141,19 @@ describe("the docs name the grill (terminal-grill S5)", () => {
 		assert.match(readme, /^\| `plans\.autoApprove` \|/m);
 		has(readme, ["quick grill", "writes a protected path by name", "not a sandbox"], "README.md");
 		has(read(PACKAGE_ROOT, "docs", "configuration.md"), ['"plans": { "autoApprove": false }', "- `plans.autoApprove`"], "docs/configuration.md");
-		const changelog = read(PACKAGE_ROOT, "CHANGELOG.md");
-		const unreleased = changelog.slice(changelog.indexOf("## [Unreleased]"), changelog.indexOf("\n## [", changelog.indexOf("## [Unreleased]") + 1));
-		const added = unreleased.slice(unreleased.indexOf("### Added"), unreleased.indexOf("\n### ", unreleased.indexOf("### Added") + 1));
+		const release = shippedIn();
+		const added = release.slice(release.indexOf("### Added"), release.indexOf("\n### ", release.indexOf("### Added") + 1));
 		has(added, ["`/brigadev:autoapprove [on|off|always|never|status]`", "quick grill"], "CHANGELOG Added");
-		has(unreleased, ["writes a protected path"], "CHANGELOG");
+		has(release, ["writes a protected path"], "CHANGELOG");
 	});
 
-	it("CHANGELOG: an Unreleased Added entry", () => {
-		const changelog = read(PACKAGE_ROOT, "CHANGELOG.md");
-		const unreleased = changelog.slice(changelog.indexOf("## [Unreleased]"), changelog.indexOf("\n## [", changelog.indexOf("## [Unreleased]") + 1));
-		assert.ok(unreleased.includes("### Added"), "no ### Added under [Unreleased]");
+	it("CHANGELOG: an Added entry in the release that shipped the grill (0.32.0)", () => {
+		const release = shippedIn();
+		assert.ok(release.includes("### Added"), "no ### Added under [0.32.0]");
 		// Only the Added section: the slice ends at the next ### heading, so an entry under ### Removed does not count.
-		const start = unreleased.indexOf("### Added");
-		const end = unreleased.indexOf("\n### ", start + 1);
-		const added = unreleased.slice(start, end === -1 ? undefined : end);
+		const start = release.indexOf("### Added");
+		const end = release.indexOf("\n### ", start + 1);
+		const added = release.slice(start, end === -1 ? undefined : end);
 		assert.match(added, /`\/brigadev:grill <topic>`/);
 	});
 });
