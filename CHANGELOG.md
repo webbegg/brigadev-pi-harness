@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.33.3] - 2026-12-12
+
+### Changed
+
+- **README shows the startup screen.** A screenshot of brigadev starting in Pi (`docs/images/brigadev-startup.png`) sits under the badges, so the npm page shows it too. The status section no longer says the package is not on npm. The image is not in the package `files`; npmjs.com loads it from the repository.
+
 ## [0.33.2] - 2026-12-12
 
 ### Fixed
