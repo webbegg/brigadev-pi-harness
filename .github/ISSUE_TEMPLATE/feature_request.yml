@@ -1,0 +1,20 @@
+name: Feature request
+description: A workflow, agent, command, guard rule or setting you'd like
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you're trying to do
+      description: The work you were doing in Pi, and where brigadev gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: The command, workflow step, agent or setting you have in mind.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you tried instead
