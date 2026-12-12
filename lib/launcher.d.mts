@@ -12,7 +12,7 @@ export interface LauncherDeps {
 	execPath: string;
 	/** This package's root folder: what `-e` loads. */
 	packageRoot: string;
-	fs: Pick<typeof nodeFs, "existsSync" | "readFileSync" | "writeFileSync" | "mkdirSync" | "chmodSync" | "renameSync" | "rmSync" | "accessSync" | "statSync">;
+	fs: Pick<typeof nodeFs, "existsSync" | "readFileSync" | "writeFileSync" | "mkdirSync" | "chmodSync" | "renameSync" | "rmSync" | "rmdirSync" | "accessSync" | "statSync">;
 }
 
 export interface LauncherFlags {
