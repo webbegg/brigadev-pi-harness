@@ -135,6 +135,16 @@ describe("the review loop runs without the user (one-gesture S1)", () => {
 		assert.doesNotMatch(next, /run the plan review again/);
 	});
 
+	it("clean but the format checks fail: list them, fix, review again, and never tell the user it is ready (plan-review-format-gate S3)", () => {
+		const next = nextStepAfterReview(0, 0, ["runnable: T1 has no status"]);
+		assert.match(next, /ready gate's format checks still fail/);
+		assert.match(next, /runnable: T1 has no status/);
+		assert.match(next, /run the plan review again/);
+		assert.doesNotMatch(next, /\/brigadev:ready/);
+		assert.equal(nextStepAfterReview(2, 1, ["runnable: T1 has no status"]), nextStepAfterReview(2, 1), "a blocking review's message is today's");
+		assert.equal(nextStepAfterReview(0, 0, []), nextStepAfterReview(0, 0));
+	});
+
 	it("clean: the agent ends its turn and tells the user to approve with /brigadev:ready; the agent never approves (grill-planning S2)", () => {
 		const next = nextStepAfterReview(0, 0);
 		assert.match(next, /no blocking findings/);
@@ -161,8 +171,19 @@ describe("recordReviewFile", () => {
 	it("records into the file when the plan still has the fingerprint from the launch", () => {
 		const path = planFile();
 		const outcome = recordReviewFile(path, planFingerprint(PLAN), { findings: [F({ severity: "P3" })], reviewed: "x" }, "2026-11-30", "run-2");
-		assert.deepEqual(outcome, { recorded: true, receipt: `Reviewed: ${planFingerprint(PLAN)} (2026-11-30) P0 0, P1 0, P2 0, P3 1`, blocking: 0, streak: 0 });
+		assert.deepEqual(outcome, { recorded: true, receipt: `Reviewed: ${planFingerprint(PLAN)} (2026-11-30) P0 0, P1 0, P2 0, P3 1`, blocking: 0, streak: 0, gateProblems: [] });
 		assert.equal(reviewState(readFileSync(path, "utf8")), "clean");
+	});
+
+	it("returns the recorded plan's format problems: a status tail removed during the review keeps the fingerprint (plan-review-format-gate S3)", () => {
+		const path = planFile();
+		writeFileSync(path, PLAN.replace(" — pending", ""));
+		const outcome = recordReviewFile(path, planFingerprint(PLAN), { findings: [], reviewed: "x" }, "2026-11-30");
+		assert.ok(outcome.recorded);
+		assert.deepEqual(outcome.gateProblems, ["runnable: T1 has no status"]);
+		const clean = recordReviewFile(planFile(), planFingerprint(PLAN), { findings: [], reviewed: "x" }, "2026-11-30");
+		assert.ok(clean.recorded);
+		assert.deepEqual(clean.gateProblems, []);
 	});
 
 	it("writes nothing when the plan changed during the review, or the result is not valid", () => {
@@ -226,6 +247,20 @@ describe("preparePlanReview", () => {
 		} finally {
 			rmSync(linked, { force: true });
 		}
+	});
+
+	it("refuses a plan that fails the ready gate's format checks: no review runs, and the problems come with the format (plan-review-format-gate S2)", () => {
+		const malformed = PLAN.replace(" — pending", "").replace("a thing. Check: `npm test`.", "a thing.\n  - Check: `npm test`.");
+		const refused = problem(prepare(planFile(malformed)));
+		assert.match(refused, /fails the ready gate's format checks/);
+		assert.match(refused, /no review was run/);
+		assert.match(refused, /runnable: T1 has no status/);
+		assert.match(refused, /specs checked: S1 has no Check:/);
+		assert.ok(refused.includes("- T1 [S1] inline: <title> deps: none done: `<cmd>` — pending"), refused);
+		assert.match(refused, /`Check:` is on its own `- S#:` line/);
+		assert.equal((prepare(planFile()) as PreparedReview).fingerprint, planFingerprint(PLAN), "a well-formed plan still prepares");
+		const open = PLAN.replace("\n## Tasks", "\n## Decisions\n- D1 (open): which one?\n\n## Tasks");
+		assert.ok("fingerprint" in (prepare(planFile(open)) as object), "an open decision is the user's question, not a format problem");
 	});
 
 	it("reviews only a plan in the repo docs tasks/ folder: code writes into it, so not any file with a ## Log (R1-001)", () => {

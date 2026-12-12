@@ -584,6 +584,7 @@ const plan = /Review the plan \`([^\`]+)\`/.exec(task)?.[1];
 writeFileSync(plan + ".task", task);
 const text = readFileSync(plan, "utf8");
 if (text.includes("EDIT-DURING")) writeFileSync(plan, text.replace("a thing", "a changed thing"));
+if (text.includes("DROP-STATUS")) writeFileSync(plan, text.replace(" — pending", ""));
 if (text.includes("NO-RESULT")) {
 	line({ type: "session", version: 3, id: "fake", timestamp: new Date().toISOString(), cwd: process.cwd() });
 	line({ type: "agent_start" });
@@ -674,6 +675,18 @@ line({ type: "agent_settled", aborted: false });
 		});
 	});
 
+	it("refuses a plan that fails the format checks: an error, and no reviewer starts (plan-review-format-gate S2)", { timeout: 60_000 }, async () => {
+		await withReviewer(async (review) => {
+			const file = planFile(PLAN().replace(" — pending", ""));
+			const result = await review({ featureDoc: file, task: "" });
+			assert.equal(result.isError, true, text(result));
+			assert.match(text(result), /fails the ready gate's format checks.*no review was run/s);
+			assert.match(text(result), /runnable: T1 has no status/);
+			assert.equal(fs.existsSync(`${file}.task`), false, "the fake reviewer never ran");
+			assert.equal(gate.reviewOf(fs.readFileSync(file, "utf8")), undefined);
+		});
+	});
+
 	it("records nothing when the reviewer returns no result", { timeout: 60_000 }, async () => {
 		await withReviewer(async (review) => {
 			const file = planFile(PLAN("NO-RESULT"));
@@ -732,6 +745,22 @@ line({ type: "agent_settled", aborted: false });
 					assert.deepEqual(h.ctx.selects, []);
 				},
 				{ selectAnswers: ["This session"] },
+			);
+		});
+
+		it("a clean review whose format checks fail after it (a status tail dropped) lists them and never says ready (plan-review-format-gate S3)", { timeout: 60_000 }, async () => {
+			await withReviewer(
+				async (review) => {
+					const file = planFile(PLAN("DROP-STATUS"));
+					const result = await review({ featureDoc: file, task: "" });
+					const after = fs.readFileSync(file, "utf8");
+					assert.equal(gate.reviewState(after), "clean", "the status tail is outside the fingerprint");
+					assert.match(text(result), /ready gate's format checks still fail.*runnable: T1 has no status/s);
+					assert.doesNotMatch(text(result), MANUAL_NOTE);
+					assert.doesNotMatch(text(result), APPROVED_NOTE);
+					assert.equal(gate.approvalState(after), "missing");
+				},
+				{ entries: [{ ...AUTO, data: { on: true } }] },
 			);
 		});
 
