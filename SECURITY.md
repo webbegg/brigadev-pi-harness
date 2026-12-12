@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Please don't open a public issue. Report it privately through
-[GitHub's private vulnerability reporting](https://github.com/webbegg/brigadev-pi-harness/security/advisories/new),
+[GitHub's private vulnerability reporting](https://github.com/webbegg/brigadev/security/advisories/new),
 with what you found, how to reproduce it (the command or tool call, the permission mode, and
 whether it ran in the parent session, a subagent or the runner), and what it lets an attacker or
 a misbehaving agent do. You'll get a reply as soon as possible, and credit in the fix if you want

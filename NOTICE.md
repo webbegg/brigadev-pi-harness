@@ -1,6 +1,6 @@
 # Notice
 
-brigadev-harness is an independent project. Its workflow design is adapted from:
+brigadev is an independent project. Its workflow design is adapted from:
 
 - **gentle-shell / gentle-pi** by Gentleman Programming — https://github.com/Gentleman-Programming/gentle-shell
   (MIT License; its skills declare Apache-2.0). The ODD workflow, task sizing, high-risk list,

@@ -17,7 +17,7 @@ It reads only the public `brigadev:*` bus on `pi.events` ([lib/bus.ts](../lib/bu
 In T3 Code's settings, add this to Pi's launch arguments:
 
 ```
--e /absolute/path/to/brigadev-pi-harness/t3
+-e /absolute/path/to/brigadev/t3
 ```
 
 Start a new thread. The chips appear on the first brigadev activity.
