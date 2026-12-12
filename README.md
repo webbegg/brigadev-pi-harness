@@ -76,7 +76,7 @@ Install the `brigadev` command, which opens Pi with brigadev loaded without addi
 `settings.json` (macOS and Linux):
 
 ```sh
-npm i -g github:webbegg/brigadev
+npm i -g brigadev
 
 brigadev            # its own Pi home, ~/.brigadev/.launcher/agent: sign in there with /login
 brigadev --link     # your Pi home (~/.pi/agent): its sign-ins, models and chats
@@ -89,16 +89,20 @@ Home selection, `brigadev home` and resuming sessions are in
 Or install it as a Pi package, so plain `pi` loads it:
 
 ```sh
-pi install git:github.com/webbegg/brigadev      # in every session
-pi install -l git:github.com/webbegg/brigadev   # or only in the current project
+pi install npm:brigadev      # in every session
+pi install -l npm:brigadev   # or only in the current project
 ```
+
+To update, run `npm i -g brigadev` again, or `pi update npm:brigadev`. To follow `main` instead of the
+releases, install from GitHub: `npm i -g github:webbegg/brigadev` or
+`pi install git:github.com/webbegg/brigadev`.
 
 > [!NOTE]
 > Before 0.33.0 the repository was `webbegg/brigadev-pi-harness` and the package `brigadev-harness`.
 > GitHub redirects the old URL, so existing installs keep updating. To move to the new names:
-> `npm rm -g brigadev-harness && npm i -g github:webbegg/brigadev` (both packages install the
-> `brigadev` command, so remove the old one first), and
-> `pi remove git:github.com/webbegg/brigadev-pi-harness && pi install git:github.com/webbegg/brigadev`.
+> `npm rm -g brigadev-harness && npm i -g brigadev` (both packages install the `brigadev`
+> command, so remove the old one first), and
+> `pi remove git:github.com/webbegg/brigadev-pi-harness && pi install npm:brigadev`.
 
 From a checkout, `pi -e .` tries it for one session, `pi install "$PWD"` loads it in place,
 and `npm link` installs the `brigadev` command from it.

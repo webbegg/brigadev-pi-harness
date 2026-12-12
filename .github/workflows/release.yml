@@ -1,0 +1,67 @@
+name: release
+
+# Stages the brigadev package on npm when a version tag (v<version>) is pushed. A staged
+# version is not public until a maintainer approves it with 2FA:
+#   npm stage list brigadev          # the staged versions and their ids
+#   npm stage approve <stage-id>     # publishes it (asks for the 2FA code)
+# npmjs.com › brigadev › Settings › Trusted publishing trusts this repository, the workflow
+# file `release.yml` and the environment `brigadev` for `npm stage publish` only. No npm token
+# is stored in the repository.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.x"
+      - name: Check the tag matches the package version
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "package.json is $version but the tag is $GITHUB_REF_NAME"
+            exit 1
+          fi
+      # Test fixtures create commits in scratch repositories.
+      - run: git config --global user.name "ci" && git config --global user.email "ci@example.invalid" && git config --global init.defaultBranch main
+      # No install: the Pi packages are peer dependencies, answered by tests/helpers/pi-stubs in the tests.
+      - run: npm test
+
+  # Only this job can mint an OIDC token, which npm exchanges for a short-lived token (trusted
+  # publishing) and uses to sign the provenance statement. It runs no package scripts.
+  publish:
+    name: stage on npm
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The trusted publisher names this environment; the OIDC token carries it.
+    environment: brigadev
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Trusted publishing needs npm 11.5.1 or later, which Node 24 ships.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.x"
+          registry-url: https://registry.npmjs.org
+      - run: npm stage publish --provenance --access public --ignore-scripts
