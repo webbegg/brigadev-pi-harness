@@ -88,6 +88,38 @@ describe("the startup header extension (S2)", () => {
 		assert.ok(component.render(200).join("\n").includes("◆ proj feat/x"));
 	});
 
+	it("git failing, exiting non-zero, or on a detached HEAD leaves the branch out and never re-renders (R3-002)", async () => {
+		const cases: Array<FakePi["exec"]> = [
+			async () => {
+				throw new Error("no git");
+			},
+			async () => ({ stdout: "main\n", stderr: "", code: 128, killed: false }),
+			async () => ({ stdout: "HEAD\n", stderr: "", code: 0, killed: false }),
+		];
+		for (const exec of cases) {
+			const h = harness();
+			h.pi.exec = exec;
+			header.installStartupHeader(h.pi as never, h.ctx as never);
+			const component = h.mount(h.headers[0]);
+			await flush();
+			assert.equal(h.renders(), 0);
+			const text = component.render(200).join("\n");
+			assert.ok(text.includes("◆ proj") && !text.includes("◆ proj main") && !text.includes("◆ proj HEAD"), text);
+		}
+	});
+
+	it("a late branch after /brigadev:ui header off changes nothing on screen", async () => {
+		const h = harness();
+		header.installStartupHeader(h.pi as never, h.ctx as never);
+		h.mount(h.headers[0]);
+		writeFileSync(join(agentDir, "brigadev.json"), JSON.stringify({ ui: { header: false } }));
+		header.installStartupHeader(h.pi as never, h.ctx as never);
+		assert.equal(h.headers.at(-1), undefined, "Pi's header is back");
+		h.answer("feat/x");
+		await flush();
+		assert.equal(h.headers.length, 2, "the late answer set no header");
+	});
+
 	it("setExpanded(true) switches to the expanded hints", async () => {
 		const h = harness();
 		await header.installStartupHeader(h.pi as never, h.ctx as never);

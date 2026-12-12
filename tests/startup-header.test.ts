@@ -6,7 +6,8 @@ import { infoSegments, renderHeader, shouldInstallHeader, TAGLINE, WORDMARK, typ
 // Zero-width markers the stub measure strips, like real ANSI: accent 91, muted 92, dim 93, text 94.
 const ANSI = /\x1b\[[0-9;]*m/g;
 const strip = (s: string) => s.replace(ANSI, "");
-const visibleWidth = (s: string) => [...strip(s)].length;
+// Emoji take 2 columns, as in pi-tui.
+const visibleWidth = (s: string) => [...strip(s)].reduce((n, ch) => n + (/\p{Extended_Pictographic}/u.test(ch) ? 2 : 1), 0);
 /** Keeps escapes, cuts visible characters, appends the ellipsis inside the width. */
 function truncateToWidth(text: string, max: number, ellipsis = "..."): string {
 	if (visibleWidth(text) <= max) return text;
@@ -15,9 +16,9 @@ function truncateToWidth(text: string, max: number, ellipsis = "..."): string {
 	let seen = 0;
 	for (const token of text.match(/\x1b\[[0-9;]*m|[\s\S]/gu) ?? []) {
 		if (token.startsWith("\x1b")) out += token;
-		else if (seen < room) {
+		else if (seen + visibleWidth(token) <= room) {
 			out += token;
-			seen += 1;
+			seen += visibleWidth(token);
 		}
 	}
 	return max - room > 0 && visibleWidth(ellipsis) <= max ? `${out}${ellipsis}` : out;
@@ -127,7 +128,7 @@ describe("renderHeader: colors and width (S1)", () => {
 
 	it("no line is wider than the terminal, for widths 1–200, both layouts and modes, expanded or not", () => {
 		for (let width = 1; width <= 200; width++) {
-			for (const over of [{}, { color: "truecolor" as const }, { expanded: true }, { segments: [] }]) {
+			for (const over of [{}, { color: "truecolor" as const }, { expanded: true }, { segments: [] }, { segments: ["◆ proj main", "🚀 yolo", "⚙ economy", "⌂ own home"] }]) {
 				for (const line of renderHeader(input(over), width, deps)) assert.ok(visibleWidth(line) <= width, `width ${width}: ${JSON.stringify(strip(line))}`);
 			}
 		}
@@ -162,6 +163,13 @@ describe("infoSegments (S2)", () => {
 	it("yolo only for defaultMode yolo, then the profile, in that order", () => {
 		assert.deepEqual(seg({ branch: "b", defaultMode: "yolo", profile: "economy" }), ["◆ proj b", "🚀 yolo", "⚙ economy"]);
 		assert.deepEqual(seg({ defaultMode: "default", profile: "economy" }), ["◆ proj", "⚙ economy"]);
+	});
+
+	it("control characters in a folder, branch, profile, or path never reach the terminal (R1-001)", () => {
+		const env = { BRIGADEV_LAUNCHER_PACKAGE: "1", PI_CODING_AGENT_DIR: "/opt/a\x1b]0;pwned\x07b" };
+		const segments = infoSegments({ cwd: "/work/pro\x1b[2Jj\nx", branch: "ma\x1bin", profile: "ec\x07o", env, homedir });
+		for (const segment of segments) assert.doesNotMatch(segment, /[\u0000-\u001f\u007f-\u009f]/, JSON.stringify(segment));
+		assert.equal(segments[0], "◆ pro [2Jj x ma in");
 	});
 
 	it("the home segment needs both launcher variables, compares resolved paths, and writes the home as ~", () => {

@@ -99,8 +99,15 @@ export interface InfoInput {
 	homedir: string;
 }
 
+/** Each run of C0/C1 control characters as one space: a folder, branch, or path name must not drive the terminal. */
+const plain = (text: string) => text.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ");
+
 /** The info line's segments at startup: repo and branch, yolo, profile, and the launcher home. */
 export function infoSegments(input: InfoInput): string[] {
+	return rawSegments(input).map(plain);
+}
+
+function rawSegments(input: InfoInput): string[] {
 	const branch = input.branch?.trim();
 	const segments = [`◆ ${basename(input.cwd)}${branch && branch !== "HEAD" ? ` ${branch}` : ""}`];
 	if (input.defaultMode === "yolo") segments.push("🚀 yolo");
