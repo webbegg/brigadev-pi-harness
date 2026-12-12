@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -27,6 +27,8 @@ function sandbox(): Sandbox {
 	const bin = join(root, "bin");
 	for (const dir of [home, cwd, packageRoot, bin]) mkdirSync(dir, { recursive: true });
 	writeFileSync(join(packageRoot, "package.json"), JSON.stringify({ name: "brigadev-harness" }));
+	mkdirSync(join(packageRoot, "assets"));
+	copyFileSync(join(REPO, "assets", "launcher-settings.json"), join(packageRoot, "assets", "launcher-settings.json"));
 	const pi = join(bin, "pi");
 	writeFileSync(pi, "#!/bin/sh\nexit 0\n");
 	chmodSync(pi, 0o755);
@@ -56,6 +58,120 @@ const writeSettings = (dir: string, packages: unknown) => {
 	writeFileSync(join(dir, "settings.json"), JSON.stringify({ packages }));
 };
 
+const ASSET = readFileSync(join(REPO, "assets", "launcher-settings.json"), "utf8");
+const assetPath = (s: Sandbox) => join(s.packageRoot, "assets", "launcher-settings.json");
+const assertSeeded = (dir: string, label = dir) => {
+	const file = join(dir, "settings.json");
+	assert.equal(readFileSync(file, "utf8"), ASSET, label);
+	assert.equal(statSync(file).mode & 0o777, 0o600, label);
+};
+const settingsFsError = (s: Sandbox, code: string): LauncherDeps => ({
+	...deps(s),
+	fs: {
+		...fs,
+		writeFileSync: ((path: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+			if (String(path).endsWith("settings.json")) throw Object.assign(new Error(code), { code, syscall: "open", path: String(path) });
+			return (fs.writeFileSync as (...args: unknown[]) => void)(path, ...rest);
+		}) as typeof fs.writeFileSync,
+	},
+});
+
+describe("launcher: default settings for a new home (seed S1, S2)", () => {
+	it("the asset turns off llama.cpp and tool-search and keeps codemode and mcp", () => {
+		assert.deepEqual(JSON.parse(ASSET), { extensions: ["-builtin:llama.cpp", "-builtin:tool-search"] });
+		assert.ok(!/codemode|mcp/.test(ASSET));
+		assert.ok(ASSET.endsWith("}\n"));
+	});
+
+	it("seeds a fresh isolated home, a fresh --home path, a fresh saved path, and a subcommand launch", () => {
+		const a = sandbox();
+		launch(a, []);
+		assertSeeded(isolatedDir(a), "isolated");
+		const b = sandbox();
+		launch(b, ["--home", join(b.root, "fresh")]);
+		assertSeeded(join(b.root, "fresh"), "--home");
+		const c = sandbox();
+		assert.equal(exit(c, ["home", join(c.root, "saved")]).code, 0);
+		launch(c, []);
+		assertSeeded(join(c.root, "saved"), "saved path");
+		const d = sandbox();
+		launch(d, ["install", "npm:x"]);
+		assertSeeded(isolatedDir(d), "subcommand");
+	});
+
+	it("seeds an existing isolated home without settings, silently", () => {
+		const s = sandbox();
+		mkdirSync(isolatedDir(s), { recursive: true });
+		const r = launch(s, []);
+		assertSeeded(isolatedDir(s));
+		assert.equal(r.stderr, "");
+	});
+
+	it("leaves an existing settings.json byte-for-byte, valid, malformed, or empty", () => {
+		for (const content of ['{"theme":"dark"}', "{bad", ""]) {
+			const s = sandbox();
+			mkdirSync(isolatedDir(s), { recursive: true });
+			writeFileSync(join(isolatedDir(s), "settings.json"), content);
+			launch(s, []);
+			assert.equal(readFileSync(join(isolatedDir(s), "settings.json"), "utf8"), content);
+		}
+	});
+
+	it("never seeds an existing --home folder, a link home, or for home and --help", () => {
+		const s = sandbox();
+		const existing = join(s.root, "mine");
+		mkdirSync(existing);
+		launch(s, ["--home", existing]);
+		assert.equal(fs.existsSync(join(existing, "settings.json")), false);
+		const linkDir = join(s.home, ".pi", "agent");
+		mkdirSync(linkDir, { recursive: true });
+		launch(s, ["--link"]);
+		assert.equal(fs.existsSync(join(linkDir, "settings.json")), false);
+		const t = sandbox();
+		exit(t, ["home"]);
+		exit(t, ["--help"]);
+		assert.equal(fs.existsSync(isolatedDir(t)), false);
+	});
+
+	it("a settings.json created meanwhile (EEXIST) still launches", () => {
+		const s = sandbox();
+		assert.equal(run([], settingsFsError(s, "EEXIST")).kind, "spawn");
+	});
+
+	it("another write error exits 1 naming settings.json and removes the home created in this run", () => {
+		const s = sandbox();
+		const fresh = join(s.root, "fresh");
+		const r = run(["--home", fresh], settingsFsError(s, "EACCES"));
+		assert.equal(r.kind, "exit");
+		const e = r as Extract<LauncherResult, { kind: "exit" }>;
+		assert.equal(e.code, 1);
+		assert.ok(e.stderr.includes(join(fresh, "settings.json")), e.stderr);
+		assert.equal(fs.existsSync(fresh), false);
+	});
+
+	it("a missing or invalid asset exits 1 naming it, before creating the home", () => {
+		for (const content of [undefined, "[]", "{bad"]) {
+			const s = sandbox();
+			if (content === undefined) fs.rmSync(assetPath(s));
+			else writeFileSync(assetPath(s), content);
+			const r = exit(s, []);
+			assert.equal(r.code, 1, String(content));
+			assert.match(r.stderr, /^brigadev: /);
+			assert.ok(r.stderr.includes(assetPath(s)), r.stderr);
+			assert.equal(fs.existsSync(isolatedDir(s)), false, String(content));
+		}
+	});
+
+	it("a missing asset does not block --link or a home that already has settings", () => {
+		const s = sandbox();
+		fs.rmSync(assetPath(s));
+		launch(s, ["--link"]);
+		mkdirSync(isolatedDir(s), { recursive: true });
+		writeFileSync(join(isolatedDir(s), "settings.json"), "{}");
+		launch(s, []);
+	});
+});
+
 describe("launcher: injection (S1)", () => {
 	it("starts Pi with -e <packageRoot> and the args, and flags the injection in the env", () => {
 		const s = sandbox();
@@ -66,11 +182,6 @@ describe("launcher: injection (S1)", () => {
 		assert.equal(r.env.PI_CODING_AGENT_DIR, isolatedDir(s));
 	});
 
-	it("writes no settings file into the home", () => {
-		const s = sandbox();
-		launch(s, []);
-		assert.equal(fs.existsSync(join(isolatedDir(s), "settings.json")), false);
-	});
 
 	it("removes an inherited injection flag when it does not inject", () => {
 		const s = sandbox();

@@ -1,0 +1,3 @@
+{
+  "extensions": ["-builtin:llama.cpp", "-builtin:tool-search"]
+}
