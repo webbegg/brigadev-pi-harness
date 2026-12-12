@@ -5,7 +5,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { basename as executableName, blankComments, blankHeredocs, classifyCommand, collapseExpansions, hiddenSubstitutions, isStdinFile, leadingExpansionRest, LITERAL_PATH, scriptFileIndex, type Segment, SHELL_VALUE_OPTION, SHELLS, sourcesStdin, tokenize, unwrapReadings } from "./command-classifier.ts";
+import { basename as executableName, blankComments, blankHeredocs, classifyCommand, collapseExpansions, dashReading, hiddenSubstitutions, isStdinFile, leadingExpansionRest, LITERAL_PATH, scriptFileIndex, type Segment, SHELL_VALUE_OPTION, SHELLS, sourcesStdin, tokenize, unwrapReadings } from "./command-classifier.ts";
 import { type BranchFacts, decideWithBranchRule } from "./commit-branch.ts";
 import { isWithinSurfaces } from "./edit-surfaces.ts";
 import { canonicalPath, expandHome, isInside } from "./paths.ts";
@@ -483,6 +483,12 @@ export function bashWritesEvidence(command: string, evidenceDirs: readonly strin
  * they are read through `innerCommands`. A shell that reads its program from stdin counts as a write (fail closed).
  */
 function shellWrites(unspelled: string, depth = 0): boolean {
+	// Also as dash reads it, when that differs (`dashReading`): a script may be run by `sh`.
+	const dash = dashReading(unspelled);
+	return (dash !== unspelled && shellWritesIn(dash, depth)) || shellWritesIn(unspelled, depth);
+}
+
+function shellWritesIn(unspelled: string, depth: number): boolean {
 	const text = spellBlanks(unspelled);
 	// File-descriptor duplication (`2>&1`) and `/dev/null` are not writes to a file.
 	const redirected = text.replace(/\d*>&[\d-]*/g, " ").replace(/\d*>>?\s*\/dev\/null/g, " ");

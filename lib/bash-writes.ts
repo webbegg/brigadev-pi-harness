@@ -4,7 +4,7 @@
 // after the fact by the worktree snapshot comparison.
 
 import { relative, resolve, sep } from "node:path";
-import { basename, blankConditionals, blankHeredocs, hiddenSubstitutions, SHELLS, tokenize, unwrap } from "./command-classifier.ts";
+import { basename, blankConditionals, blankHeredocs, collapseExpansions, dashReading, hiddenSubstitutions, SHELLS, tokenize, unwrap } from "./command-classifier.ts";
 import { isWithinSurfaces } from "./edit-surfaces.ts";
 import { canonicalPath, expandHome, isInside } from "./paths.ts";
 
@@ -136,7 +136,22 @@ export function extractWriteTargets(command: string, cwd: string): string[] {
 		if (!found.includes(path)) found.push(path);
 	};
 
+	// Also read with its backticks and `${…}` as one dynamic word, as the classifier reads it (`${X:-a b} tee f` may run `tee f`), and
+	// as dash reads it (`dashReading`): more targets, never fewer. Each other reading's cds end with it.
 	const walk = (text: string, depth = 0) => {
+		const blanked = blankHeredocs(text);
+		const dash = dashReading(blanked);
+		const others = new Set([dash, collapseExpansions(blanked, true), collapseExpansions(dash, true)]);
+		others.delete(blanked);
+		for (const other of others) {
+			const at = dir;
+			walkText(other, depth);
+			dir = at;
+		}
+		walkText(text, depth);
+	};
+
+	const walkText = (text: string, depth: number) => {
 		// Directory to return to at each open `(`: a subshell's cd ends at its `)`.
 		const scopes: Array<string | undefined> = [];
 		// Every directory a segment starts in: where a backtick or quoted `$(…)` runs is one of them.

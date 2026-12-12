@@ -421,6 +421,12 @@ describe("evidence log protection", () => {
 			`\${X}\${Y}"tee" ${evidence}/b.jsonl`,
 			`find ${evidence} -exec wc -l {} \\; -exec env $CMD {} +`,
 			`echo 'rm ${evidence}/b.jsonl' | bash /proc/self/root/../dev/stdin`,
+			// Brace gaps: a line continuation inside an expansion, a quote inside a double-quoted ${…} (bash and sh).
+			`$\\\n{X} ${evidence}/b.jsonl`,
+			`"$\\\n{X}" ${evidence}/b.jsonl`,
+			`echo "\${U-'"'}"; rm ${evidence}/b.jsonl`,
+			`echo "\${U-'}"; rm ${evidence}/b.jsonl; echo "'}"`,
+			`echo "\${U-'"'}$(rm ${evidence}/b.jsonl)"`,
 		]) {
 			assert.equal(bashWritesEvidence(command, dirs), true, command);
 		}

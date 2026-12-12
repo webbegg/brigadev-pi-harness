@@ -21,7 +21,7 @@ import { join, relative, resolve } from "node:path";
 import { defineExtension, hook, ToolTask } from "@earendil-works/pi-durable";
 import type { ToolHookCall } from "@earendil-works/pi-durable";
 import { extractWriteTargets } from "../../lib/bash-writes.ts";
-import { basename, blankHeredocs, classifyCommand, collapseExpansions, COMMAND_KIND, HOOKS_BYPASS_REASON, HOOKS_PATH_REASON, hiddenSubstitutions, SHELLS, tokenize, unwrap } from "../../lib/command-classifier.ts";
+import { basename, blankHeredocs, classifyCommand, collapseExpansions, COMMAND_KIND, dashReading, HOOKS_BYPASS_REASON, HOOKS_PATH_REASON, hiddenSubstitutions, SHELLS, tokenize, unwrap } from "../../lib/command-classifier.ts";
 import { checkRefusal, resolveCommand } from "../../lib/check.ts";
 import { onFeatureBranch, readBranchFacts, type BranchFacts } from "../../lib/commit-branch.ts";
 import { bashWritesEvidence, bashWritesPlanApproval, CHECK_TOOL, decideBashCommand, decideFileAccess, EVIDENCE_BLOCK, isProtectedPath, PLAN_APPROVAL_BLOCK, readReceiptTarget, sensitiveWords, shellCallOf, writesPlanApproval } from "../../lib/guard-rules.ts";
@@ -113,8 +113,10 @@ function ghGroup(args: string[]): string | undefined {
  */
 function textualDelivery(command: string, depth = 0): string | undefined {
 	// Also with backticks and `${…}` as one dynamic word, as the classifier reads them: the command after one runs (`` `a; b` git merge ``).
+	// And as dash reads it (`dashReading`), when that differs.
 	const text = blankHeredocs(command);
-	for (const segment of [...new Set([text, collapseExpansions(text, true)])].flatMap((reading) => tokenize(reading))) {
+	const dash = dashReading(text);
+	for (const segment of [...new Set([text, collapseExpansions(text, true), dash, collapseExpansions(dash, true)])].flatMap((reading) => tokenize(reading))) {
 		const { argv } = unwrap(segment.argv, segment.dynamic);
 		if (argv.length === 0) continue;
 		const name = basename(argv[0]);
