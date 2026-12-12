@@ -72,20 +72,11 @@ The full list is under [Commands](#commands).
 You need [Pi](https://pi.dev) and Node.js 22.19 or later (Pi runs the TypeScript directly; there
 is no build step).
 
-```sh
-git clone https://github.com/webbegg/brigadev-pi-harness
-cd brigadev-pi-harness
-
-pi -e .                # try it for one session
-pi install "$PWD"      # or load it in every session (from this folder, in place)
-pi install -l "$PWD"   # or only in the current project
-```
-
-Or use the standalone `brigadev` command, which opens Pi with brigadev loaded without adding it
-to any `settings.json` (macOS and Linux):
+Install the `brigadev` command, which opens Pi with brigadev loaded without adding it to any
+`settings.json` (macOS and Linux):
 
 ```sh
-npm i -g github:webbegg/brigadev-pi-harness   # or, from a checkout: npm link
+npm i -g github:webbegg/brigadev-pi-harness
 
 brigadev            # its own Pi home, ~/.brigadev/.launcher/agent: sign in there with /login
 brigadev --link     # your Pi home (~/.pi/agent): its sign-ins, models and chats
@@ -94,6 +85,16 @@ brigadev -p "..."   # any other argument goes to Pi unchanged
 
 Home selection, `brigadev home` and resuming sessions are in
 [docs/configuration.md](docs/configuration.md#the-brigadev-command).
+
+Or install it as a Pi package, so plain `pi` loads it:
+
+```sh
+pi install git:github.com/webbegg/brigadev-pi-harness      # in every session
+pi install -l git:github.com/webbegg/brigadev-pi-harness   # or only in the current project
+```
+
+From a checkout, `pi -e .` tries it for one session, `pi install "$PWD"` loads it in place,
+and `npm link` installs the `brigadev` command from it.
 
 Check it loaded with `/brigadev:status`, and run `/brigadev:doctor` if something looks off.
 
