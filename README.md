@@ -16,6 +16,8 @@ todo list and two read-only viewers (changes, agents).
 ![status: pre-1.0](https://img.shields.io/badge/status-pre--1.0-yellow)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
+<img src="docs/images/brigadev-startup.png" alt="brigadev starting in Pi: the branded header, the loaded skills, prompts and extensions, and the status bar with model, context and usage" width="820">
+
 </div>
 
 > [!NOTE]
@@ -51,8 +53,9 @@ so that the agent asks, explores, tests first, checks, and only then hands you a
 
 ## What it looks like
 
-brigadev runs inside Pi's terminal UI and has no screenshots in this repository. These are the
-commands you use most, typed in a Pi session:
+brigadev runs inside Pi's terminal UI. The screenshot above is the startup screen: the branded
+header, what got loaded, and a status bar with the model, context use and subscription usage.
+These are the commands you use most, typed in a Pi session:
 
 ```text
 /brigadev:status                 # version, paths, repo docs folder: is it loaded?
@@ -281,7 +284,8 @@ commits, so git needs a `user.name` and `user.email`. Evals call a model and are
   [CHANGELOG](CHANGELOG.md) records each change.
 - **macOS and Linux.** It is developed on macOS. CI runs the tests on Ubuntu with Node 22 and 24,
   plus the typecheck and the runner's tests. The `brigadev` command supports macOS and Linux only.
-- **Not on npm.** Install it from a checkout or from GitHub, as in the Quick start.
+- **On npm.** Releases are published as [`brigadev`](https://www.npmjs.com/package/brigadev);
+  GitHub installs follow `main`. See the Quick start.
 
 ### Known limits
 
