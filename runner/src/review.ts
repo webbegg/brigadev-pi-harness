@@ -149,6 +149,7 @@ export function lensesFor(risk: Pick<BranchRisk, "lenses" | "categories" | "base
 		R2: "changes prompts only",
 		R3: "changes behavior",
 		R4: `touches ${[c.data ? `data (${pathsOf(c.data)})` : "", c.concurrency ? `concurrency (${pathsOf(c.concurrency)})` : ""].filter(Boolean).join(" and ")}`,
+		R5: "changes a UI file",
 	};
 	return risk.lenses.map((lens) => ({ lens, reason: reasons[lens] }));
 }

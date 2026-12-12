@@ -1,0 +1,5 @@
+{
+	// Typecheck only (`npm run typecheck` at the repository root, after `npm ci` here): see ../tsconfig.json.
+	"extends": "../tsconfig.json",
+	"include": ["src/**/*.ts", "tests/**/*.ts"]
+}

@@ -154,7 +154,7 @@ export default function (pi: ExtensionAPI) {
 						return ctx.ui.notify(names.map((n) => `${n === eff.name && eff.source === "session" ? "◉" : " "}${n === file.active ? "★" : " "} ${n}`).join("\n"), "info");
 					}
 					case "use": {
-						let name = a;
+						let name: string | undefined = a;
 						if (!name && ctx.hasUI) name = await ctx.ui.select("Use profile in this session", Object.keys(file.profiles));
 						if (!requireProfile(ctx, file, name)) return;
 						pi.appendEntry(PROFILE_ENTRY, { name });

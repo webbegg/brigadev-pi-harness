@@ -420,7 +420,7 @@ export default function (pi: ExtensionAPI) {
 		// `bash` and `bg_start` (a background shell process) are one path: same classification, same permission rules,
 		// same evidence-log and commit-gate rules. `bg_start` adds its working directory, decided like a write into it.
 		// `check` runs a command through `bash -c`: it is decided as a bash call of the command that will run.
-		const shell = event.toolName === CHECK_TOOL ? checkCallOf(event.input, ctx) : shellCallOf(event.toolName, event.input);
+		const shell: { command: string; cwd?: string } | undefined = event.toolName === CHECK_TOOL ? checkCallOf(event.input, ctx) : shellCallOf(event.toolName, event.input);
 		if (shell) {
 			const { command } = shell;
 			// Where the command starts: a bg_start `cwd` is the same move as `cd <cwd> && <command>`, so relative paths in the

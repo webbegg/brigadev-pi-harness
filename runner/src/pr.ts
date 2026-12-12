@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { configure, defineTask, SubmissionSettled } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
-import type { ModelRef, RunningTask, TaskId, TaskRuntime, ToolRegistration, Tx } from "@earendil-works/pi-durable";
+import type { ConversationId, ModelRef, RunningTask, TaskId, TaskRuntime, ToolRegistration, Tx } from "@earendil-works/pi-durable";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { resolveCommand } from "../../lib/check.ts";
 import { readBranchFacts } from "../../lib/commit-branch.ts";
@@ -191,10 +191,10 @@ const fixInfoOf = (state: FixInfo): FixInfo => ({ origin: state.origin, failure:
 export type PrState =
 	| ({ phase: "start" } & PrCarry)
 	| Plain
-	| ({ phase: "verdict"; round: number; key: string; conversationId: string } & PrCarry)
-	| ({ phase: "reviewed"; round: number; key: string; conversationId: string } & PrCarry)
+	| ({ phase: "verdict"; round: number; key: string; conversationId: ConversationId } & PrCarry)
+	| ({ phase: "reviewed"; round: number; key: string; conversationId: ConversationId } & PrCarry)
 	| ({ phase: "fix"; ticketId?: string; answered?: AnsweredDecision } & FixInfo & PrCarry)
-	| ({ phase: "fixed"; ticketId: string; childId: string } & FixInfo & PrCarry)
+	| ({ phase: "fixed"; ticketId: string; childId: TaskId<TicketResult> } & FixInfo & PrCarry)
 	| ({ phase: "answer"; ticketId: string; decision: OpenDecision } & FixInfo & PrCarry)
 	| ({ phase: "poll" } & PrCarry)
 	| ({ phase: "nap" } & PrCarry)
@@ -311,12 +311,12 @@ function fixTitle(origin: Origin, state: PrCarry): string {
 const fixedWhat = (origin: Origin): string => (origin === "ci" ? "CI" : origin === "verify" ? "verify blockers" : origin === "review" ? "review blockers" : "the final check");
 
 /** The r-th conversation (1-based) this task created with `role`, in creation order; undefined when there are fewer. */
-async function ownedWithRole(tx: Tx, taskId: string, role: string, round: number): Promise<string | undefined> {
+async function ownedWithRole(tx: Tx, taskId: TaskId, role: string, round: number): Promise<ConversationId | undefined> {
 	let seen = 0;
 	let cursor: Parameters<Tx["scanConversations"]>[2];
 	// Every page: a loop with many stops and resumes owns many conversations, and a missed one would be created twice.
 	do {
-		const page = await tx.scanConversations({ ownerTaskId: taskId as never }, 100, cursor);
+		const page = await tx.scanConversations({ ownerTaskId: taskId }, 100, cursor);
 		for (const conversation of page.items) {
 			if ((await tx.doc(RoleDoc, conversation.id)).role !== role) continue;
 			seen += 1;
@@ -617,7 +617,7 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 		context: Context,
 		live: Await,
 		run: { kind: "verify" | "review"; round: number; tool: ToolRegistration; instructions: string; input: string },
-		then: (key: string, conversationId: string) => PrState,
+		then: (key: string, conversationId: ConversationId) => PrState,
 	) => {
 		const { cwd, docPath } = task.input;
 		const { kind, round } = run;
@@ -628,7 +628,7 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 		await runtime.memo(`${kind}.integrity.${round}`, await live(takeIntegrity(cwd, integrityExec, { docPath })), context);
 		const key = `${kind}-${round}`;
 		const role = kind === "verify" ? VERIFY_ROLE : REVIEW_ROLE;
-		let conversationId!: string;
+		let conversationId!: ConversationId;
 		await runtime.commit(async (tx) => {
 			const existing = await ownedWithRole(tx, task.id, role, round);
 			if (existing) {
@@ -856,7 +856,7 @@ export function createPrTask(ticketTask: TicketTask, options: PrOptions = {}) {
 				const state = task.state.checkpoint;
 				const { docPath } = task.input;
 				const { ticketId, origin } = state;
-				const [outcome] = await runtime.outcomes([state.childId as TaskId<TicketResult>], context);
+				const [outcome] = await runtime.outcomes([state.childId], context);
 
 				// The fix worker's run changed what it must not (src/integrity.ts): stop for a person with the list. `resume` accepts the state and starts again at the final
 				// check (the fix's own done check never ran), then verify, push, and CI as usual.

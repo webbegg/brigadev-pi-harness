@@ -57,6 +57,8 @@
 	],
 	"scripts": {
 		"test": "node --test tests/*.test.ts t3/tests/*.test.ts",
+		"typecheck:install": "npm install --no-save --no-package-lock --no-audit --no-fund --ignore-scripts typescript@7.0.2 @types/node@22.20.8 @earendil-works/pi-coding-agent@1.9.1 @earendil-works/pi-ai@1.9.1 @earendil-works/pi-tui@1.9.1 @earendil-works/pi-agent-core@1.9.1 typebox@1.4.9",
+		"typecheck": "tsc -p . && tsc -p runner",
 		"eval": "node scripts/eval.ts"
 	},
 	"peerDependencies": {

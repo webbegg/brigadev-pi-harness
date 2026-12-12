@@ -50,12 +50,16 @@ test("workflow-state publishes todo snapshots and check results from tool result
 	const ctx = createFakeCtx({ cwd: "/tmp" });
 	const todos = [{ id: "T1", text: "bus", status: "done" }];
 	await pi.fire("tool_execution_end", { toolCallId: "t", toolName: "todo", isError: false, result: { details: { todos } } }, ctx);
-	await pi.fire("tool_execution_end", { toolCallId: "c", toolName: "check", isError: false, durationMs: 12, result: { details: { command: "npm test", exitCode: 0, outcome: "pass", counts: { passed: 3, failed: 0 }, durationMs: 10 } } }, ctx);
+	await pi.fire("tool_execution_end", { toolCallId: "c", toolName: "check", isError: false, durationMs: 12, result: { details: { command: "npm test", exitCode: 0, outcome: "pass", counts: { pass: 3, fail: 0 }, durationMs: 10 } } }, ctx);
 	await pi.fire("tool_execution_end", { toolCallId: "x", toolName: "check", isError: true, result: { content: [] } }, ctx);
 	assert.deepEqual(on(pi, BUS.todo), [{ scope: "todo", todos }]);
 	const checks = on(pi, BUS.check);
 	assert.equal(checks.length, 1, "a check without details publishes nothing");
-	assert.deepEqual({ ...checks[0], at: 0 }, { id: "c", command: "npm test", outcome: "pass", exitCode: 0, counts: { passed: 3, failed: 0 }, durationMs: 10, at: 0 });
+	assert.deepEqual({ ...checks[0], at: 0 }, { id: "c", command: "npm test", outcome: "pass", exitCode: 0, counts: { pass: 3, fail: 0 }, durationMs: 10, at: 0 });
+	// Counts are published as numbers only, whatever the details hold (the bus type promises pass/fail/skipped numbers).
+	await pi.fire("tool_execution_end", { toolCallId: "d", toolName: "check", isError: false, result: { details: { command: "npm test", outcome: "fail", counts: { pass: 2, fail: "1", skipped: 4, extra: 9 } } } }, ctx);
+	await pi.fire("tool_execution_end", { toolCallId: "e", toolName: "check", isError: false, result: { details: { command: "npm test", outcome: "unknown", counts: "3 passed" } } }, ctx);
+	assert.deepEqual(on(pi, BUS.check).slice(1).map((check) => check.counts), [{ pass: 2, skipped: 4 }, undefined]);
 });
 
 test("workflow-state installs the dashboard adapter: channels declared, probe answered", () => {

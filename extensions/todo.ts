@@ -29,20 +29,25 @@ const WIDGET_KEY = "brigadev-todo";
 const COLLAPSE_KEY = "ctrl+shift+t";
 const STATE_MESSAGE = "brigadev-todo-state";
 
+// Pi's StringEnum is a pi-schema schema, which typebox's Type.Object does not infer from: Type.Unsafe keeps the JSON schema and types it.
+const Status = Type.Unsafe<Status>(StringEnum(STATUSES));
+
 const TodoItem = Type.Object({
 	id: Type.String({ description: "Task ID, as in the feature document" }),
 	text: Type.String(),
-	status: Type.Optional(StringEnum(STATUSES)),
+	status: Type.Optional(Status),
 	note: Type.Optional(Type.String({ description: "Why blocked or dropped" })),
 });
 
 const Params = Type.Object({
-	action: StringEnum(["set", "update", "list", "clear"] as const, {
-		description: "set replaces the list; update changes one item",
-	}),
+	action: Type.Unsafe<"set" | "update" | "list" | "clear">(
+		StringEnum(["set", "update", "list", "clear"] as const, {
+			description: "set replaces the list; update changes one item",
+		}),
+	),
 	todos: Type.Optional(Type.Array(TodoItem)),
 	id: Type.Optional(Type.String()),
-	status: Type.Optional(StringEnum(STATUSES)),
+	status: Type.Optional(Status),
 	note: Type.Optional(Type.String()),
 });
 

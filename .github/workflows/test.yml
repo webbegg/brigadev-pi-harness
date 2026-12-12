@@ -35,6 +35,23 @@ jobs:
       # No install: the Pi packages are peer dependencies, answered by tests/helpers/pi-stubs in the tests.
       - run: npm test
 
+  typecheck:
+    name: typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.x"
+      # The pinned typecheck packages (not dependencies: an installed copy of the harness resolves nothing); the runner's come from its lockfile.
+      - run: npm run typecheck:install
+      - working-directory: runner
+        run: npm ci --ignore-scripts
+      - run: npm run typecheck
+
   runner:
     name: runner tests (node ${{ matrix.node }})
     runs-on: ubuntu-latest

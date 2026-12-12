@@ -19,8 +19,8 @@ const GIT_SAFE = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"
 const GIT_TIMEOUT = 30_000;
 const ABSENT = "absent";
 
-/** What was observed; plain JSON (it is memoized in the task's storage). */
-export interface Integrity {
+/** What was observed; plain JSON (it is memoized in the task's storage, so a type, not an interface: it must fit `JsonValue`). */
+export type Integrity = {
 	/** sha256 of the feature document, or `absent`. */
 	doc: string;
 	/** sha256 of `<agent dir>/brigadev.json`, or `absent`. */
@@ -37,7 +37,7 @@ export interface Integrity {
 	remote?: Record<string, string>;
 	/** Locked acceptance test files (plan-first S10), repository-relative: `<blob at HEAD or absent> <sha256 on disk or absent>`. */
 	locked?: Record<string, string>;
-}
+};
 
 export interface IntegrityOptions {
 	/** The feature document. */

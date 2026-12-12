@@ -549,7 +549,7 @@ function runsDynamicCommandIn(text: string): boolean {
 		const last = segment.argv.length - 1;
 		const rest = segment.argv[last] === "$" && segment.dynamic?.includes(last) ? substitutionRest(segments, index) : undefined;
 		if (!rest?.joined || !LITERAL_PATH.test(rest.argv[0] ?? "")) return true;
-		return runsDynamicCommand({ ...segment, dynamic: segment.dynamic.filter((at) => at !== last) });
+		return runsDynamicCommand({ ...segment, dynamic: segment.dynamic?.filter((at) => at !== last) });
 	});
 }
 

@@ -301,7 +301,7 @@ describe("extensions/pr-info.ts", () => {
 				calls.push({ command, args, options });
 				return answer;
 			}) as typeof pi.exec;
-			extension(pi);
+			extension(pi as any);
 			const ctx = createFakeCtx({ cwd: "/work/proj" });
 			return { pi, ctx, calls, answer: (value: typeof answer) => (answer = value) };
 		} finally {

@@ -133,9 +133,16 @@ export type BgSpawn = (file: string, args: string[], options: { cwd: string; env
 export interface ShellInvocation {
 	shell: string;
 	args: string[];
-	/** "stdin": the shell reads the command from stdin (legacy WSL bash). Background processes have no stdin, so this is refused. */
-	commandTransport?: "stdin";
+	/**
+	 * How the command reaches the shell, as in Pi's bash tool: appended to `args` ("argv", the default), set in `PI_BASH_COMMAND`
+	 * ("env": Git Bash on Windows, whose `args` hold a runner that evals it), or written to stdin ("stdin": legacy WSL bash;
+	 * background processes have no stdin, so this is refused).
+	 */
+	commandTransport?: "argv" | "env" | "stdin";
 }
+
+/** The variable that carries the command for the "env" transport (Pi's `SHELL_COMMAND_ENV_VAR`). */
+const SHELL_COMMAND_ENV_VAR = "PI_BASH_COMMAND";
 
 export interface BgProcessDeps {
 	spawn?: BgSpawn;
@@ -427,9 +434,17 @@ export function createBgProcesses(deps: BgProcessDeps = {}): BgProcesses {
 				throw new BgError(`No shell to run the command: ${error instanceof Error ? error.message : String(error)}`);
 			}
 			if (shell.commandTransport === "stdin") throw new BgError("This shell takes its command from stdin, and background processes have no stdin.");
+			const byEnv = shell.commandTransport === "env";
+			const baseEnv = request.env ?? getEnv();
 			let child: BgChild;
 			try {
-				child = spawn(shell.shell, [...shell.args, command], { cwd: request.cwd, env: request.env ?? getEnv(), stdio: ["ignore", "pipe", "pipe"], detached: platform !== "win32", windowsHide: true });
+				child = spawn(shell.shell, byEnv ? shell.args : [...shell.args, command], {
+					cwd: request.cwd,
+					env: byEnv ? { ...baseEnv, [SHELL_COMMAND_ENV_VAR]: command } : baseEnv,
+					stdio: ["ignore", "pipe", "pipe"],
+					detached: platform !== "win32",
+					windowsHide: true,
+				});
 			} catch (error) {
 				throw new BgError(`Could not start the process: ${error instanceof Error ? error.message : String(error)}`);
 			}
@@ -488,7 +503,8 @@ export function createBgProcesses(deps: BgProcessDeps = {}): BgProcesses {
 							// The group is already gone.
 						}
 					}
-					settle(e, leftover && !e.killRequested ? { ...e.exitInfo, forced: true, error: LEFTOVER_NOTE } : e.exitInfo);
+					const info = e.exitInfo ?? {};
+					settle(e, leftover && !e.killRequested ? { ...info, forced: true, error: LEFTOVER_NOTE } : info);
 				}, CLOSE_DRAIN_MS);
 			});
 			child.on("close", (code: number | null, signal: string | null) => settle(e, { code, signal }));
