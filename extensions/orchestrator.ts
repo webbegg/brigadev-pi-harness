@@ -12,6 +12,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { repoDocsDir } from "../lib/repo-docs.ts";
 import { appendSystemPromptOnce, ASSETS_ROOT, isChildSession, PACKAGE_ROOT, readSettings, settingsPath, writeSettings } from "../lib/runtime.ts";
 
+// Session entries and the status key keep the pre-0.33 package name: old sessions store their on/off choice under it.
 const HARNESS_ENTRY = "brigadev-harness";
 const STATUS_KEY = "brigadev-harness";
 /** Pi built-ins the parent searches with; Pi enables only read, bash, edit, and write by default. */
@@ -134,7 +135,7 @@ export default function (pi: ExtensionAPI) {
 		handler: async (_args, ctx) => {
 			ctx.ui.notify(
 				[
-					`brigadev-harness v${packageVersion()}`,
+					`brigadev v${packageVersion()}`,
 					`orchestrator prompt: ${enabled ? "on" : "off"}`,
 					`codemode: ${codemodeEnabled() ? "on" : "off"}`,
 					`assets: ${ASSETS_ROOT}`,

@@ -1,6 +1,6 @@
 <div align="center">
 
-# brigadev-harness
+# brigadev
 
 **An opinionated harness for the Pi coding agent: one accountable orchestrator, focused subagents, and a guard in front of everything that leaves your machine.**
 
@@ -10,7 +10,7 @@ routing; an evidence gate stands in front of every pull request, and a safety gu
 anything destructive, published or pushed. It adds no UI beyond a branded startup header, a status bar, a
 todo list and two read-only viewers (changes, agents).
 
-[![test](https://github.com/webbegg/brigadev-pi-harness/actions/workflows/test.yml/badge.svg)](https://github.com/webbegg/brigadev-pi-harness/actions/workflows/test.yml)
+[![test](https://github.com/webbegg/brigadev/actions/workflows/test.yml/badge.svg)](https://github.com/webbegg/brigadev/actions/workflows/test.yml)
 ![Node >= 22.19](https://img.shields.io/badge/node-%3E%3D22.19-green)
 ![macOS and Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)
 ![status: pre-1.0](https://img.shields.io/badge/status-pre--1.0-yellow)
@@ -76,7 +76,7 @@ Install the `brigadev` command, which opens Pi with brigadev loaded without addi
 `settings.json` (macOS and Linux):
 
 ```sh
-npm i -g github:webbegg/brigadev-pi-harness
+npm i -g github:webbegg/brigadev
 
 brigadev            # its own Pi home, ~/.brigadev/.launcher/agent: sign in there with /login
 brigadev --link     # your Pi home (~/.pi/agent): its sign-ins, models and chats
@@ -89,9 +89,16 @@ Home selection, `brigadev home` and resuming sessions are in
 Or install it as a Pi package, so plain `pi` loads it:
 
 ```sh
-pi install git:github.com/webbegg/brigadev-pi-harness      # in every session
-pi install -l git:github.com/webbegg/brigadev-pi-harness   # or only in the current project
+pi install git:github.com/webbegg/brigadev      # in every session
+pi install -l git:github.com/webbegg/brigadev   # or only in the current project
 ```
+
+> [!NOTE]
+> Before 0.33.0 the repository was `webbegg/brigadev-pi-harness` and the package `brigadev-harness`.
+> GitHub redirects the old URL, so existing installs keep updating. To move to the new names:
+> `npm rm -g brigadev-harness && npm i -g github:webbegg/brigadev` (both packages install the
+> `brigadev` command, so remove the old one first), and
+> `pi remove git:github.com/webbegg/brigadev-pi-harness && pi install git:github.com/webbegg/brigadev`.
 
 From a checkout, `pi -e .` tries it for one session, `pi install "$PWD"` loads it in place,
 and `npm link` installs the `brigadev` command from it.

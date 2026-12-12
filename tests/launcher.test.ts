@@ -26,7 +26,7 @@ function sandbox(): Sandbox {
 	const packageRoot = join(root, "pkg");
 	const bin = join(root, "bin");
 	for (const dir of [home, cwd, packageRoot, bin]) mkdirSync(dir, { recursive: true });
-	writeFileSync(join(packageRoot, "package.json"), JSON.stringify({ name: "brigadev-harness" }));
+	writeFileSync(join(packageRoot, "package.json"), JSON.stringify({ name: "brigadev" }));
 	mkdirSync(join(packageRoot, "assets"));
 	copyFileSync(join(REPO, "assets", "launcher-settings.json"), join(packageRoot, "assets", "launcher-settings.json"));
 	const pi = join(bin, "pi");
@@ -468,15 +468,24 @@ describe("launcher: passthrough and declarations (S5)", () => {
 		}
 	});
 
+	// The current names (`brigadev`, webbegg/brigadev) and the pre-rename ones, which existing settings still declare.
 	const forms = (s: Sandbox): Array<[string, unknown]> => [
-		["npm", "npm:brigadev-harness"],
-		["npm with version", "npm:brigadev-harness@0.31.0"],
-		["git", "git:github.com/webbegg/brigadev-pi-harness"],
-		["https", "https://github.com/webbegg/brigadev-pi-harness"],
-		["http", "http://example.com/x/brigadev-pi-harness.git"],
-		["ssh", "ssh://git@github.com/webbegg/brigadev-pi-harness"],
-		["object", { source: "npm:brigadev-harness" }],
+		["npm", "npm:brigadev"],
+		["npm with version", "npm:brigadev@0.33.0"],
+		["git", "git:github.com/webbegg/brigadev"],
+		["git with ref", "git:github.com/webbegg/brigadev@v0.33.0"],
+		["https", "https://github.com/webbegg/brigadev"],
+		["http", "http://example.com/x/brigadev.git"],
+		["ssh", "ssh://git@github.com/webbegg/brigadev"],
+		["object", { source: "npm:brigadev" }],
 		["local path", s.packageRoot],
+		["old npm", "npm:brigadev-harness"],
+		["old npm with version", "npm:brigadev-harness@0.31.0"],
+		["old git", "git:github.com/webbegg/brigadev-pi-harness"],
+		["old https", "https://github.com/webbegg/brigadev-pi-harness"],
+		["old http", "http://example.com/x/brigadev-pi-harness.git"],
+		["old ssh", "ssh://git@github.com/webbegg/brigadev-pi-harness"],
+		["old local path", s.packageRoot],
 	];
 
 	it("adds no -e when the home or the project declares brigadev, in every form and both entry shapes", () => {
@@ -484,7 +493,8 @@ describe("launcher: passthrough and declarations (S5)", () => {
 			for (const [name, entry] of forms(sandbox())) {
 				for (const shape of ["string", "object"] as const) {
 					const s = sandbox();
-					const source = name === "local path" ? s.packageRoot : typeof entry === "string" ? entry : (entry as { source: string }).source;
+					if (name === "old local path") writeFileSync(join(s.packageRoot, "package.json"), JSON.stringify({ name: "brigadev-harness" }));
+					const source = name.endsWith("local path") ? s.packageRoot : typeof entry === "string" ? entry : (entry as { source: string }).source;
 					const value = shape === "string" ? source : { source, extensions: [] };
 					writeSettings(where === "home" ? join(s.home, ".pi", "agent") : join(s.cwd, ".pi"), ["npm:other", value]);
 					const r = launch(s, ["--link"]);
@@ -494,6 +504,13 @@ describe("launcher: passthrough and declarations (S5)", () => {
 				}
 			}
 		}
+	});
+
+	it("this checkout's package is named brigadev, and a local path to it counts as a declaration", () => {
+		assert.equal(JSON.parse(readFileSync(join(REPO, "package.json"), "utf8")).name, "brigadev");
+		const s = sandbox();
+		writeSettings(join(s.home, ".pi", "agent"), [REPO]);
+		assert.ok(!launch(s, ["--link"]).args.includes("-e"));
 	});
 
 	it("resolves a project local path against <cwd>/.pi", () => {
@@ -514,7 +531,7 @@ describe("launcher: passthrough and declarations (S5)", () => {
 
 	it("adds no -e for a project declaration, with one stderr line about trust, unless -na or --no-approve", () => {
 		const s = sandbox();
-		writeSettings(join(s.cwd, ".pi"), ["npm:brigadev-harness"]);
+		writeSettings(join(s.cwd, ".pi"), ["npm:brigadev"]);
 		launch(s, []); // create the home first so its hint does not mix in
 		const r = launch(s, []);
 		assert.ok(!r.args.includes("-e"));
@@ -527,7 +544,7 @@ describe("launcher: passthrough and declarations (S5)", () => {
 		const s = sandbox();
 		const agent = join(s.home, ".pi", "agent");
 		mkdirSync(agent, { recursive: true });
-		for (const body of ["{bad", JSON.stringify({ packages: "npm:brigadev-harness" }), JSON.stringify({}), JSON.stringify({ packages: ["npm:brigadev-harness-extra", "git:github.com/x/brigadev-pi-harness-fork", 3] })]) {
+		for (const body of ["{bad", JSON.stringify({ packages: "npm:brigadev-harness" }), JSON.stringify({}), JSON.stringify({ packages: ["npm:brigadev-harness-extra", "git:github.com/x/brigadev-pi-harness-fork", "npm:brigadev-extra", "git:github.com/x/brigadev-fork", "npm:@scope/brigadev", 3] })]) {
 			writeFileSync(join(agent, "settings.json"), body);
 			assert.deepEqual(launch(s, ["--link"]).args, ["-e", s.packageRoot], body);
 		}
