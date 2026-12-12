@@ -23,6 +23,7 @@
 			"./extensions/profiles.ts",
 			"./extensions/cost.ts",
 			"./extensions/shell-bar.ts",
+			"./extensions/startup-header.ts",
 			"./extensions/ask-user.ts",
 			"./extensions/doctor.ts",
 			"./extensions/changes-view.ts",
