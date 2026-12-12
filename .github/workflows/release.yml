@@ -1,9 +1,12 @@
 name: release
 
-# Publishes the brigadev package to npm when a version tag (v<version>) is pushed.
-# Setup, once: the package must exist on npm (the first version is published by hand with
-# `npm publish`), then npmjs.com › brigadev › Settings › Trusted publishing names this
-# repository and the workflow file `release.yml`. No npm token is stored in the repository.
+# Stages the brigadev package on npm when a version tag (v<version>) is pushed. A staged
+# version is not public until a maintainer approves it with 2FA:
+#   npm stage list brigadev          # the staged versions and their ids
+#   npm stage approve <stage-id>     # publishes it (asks for the 2FA code)
+# npmjs.com › brigadev › Settings › Trusted publishing trusts this repository, the workflow
+# file `release.yml` and the environment `brigadev` for `npm stage publish` only. No npm token
+# is stored in the repository.
 on:
   push:
     tags:
@@ -40,13 +43,15 @@ jobs:
       # No install: the Pi packages are peer dependencies, answered by tests/helpers/pi-stubs in the tests.
       - run: npm test
 
-  # Only this job can mint an OIDC token, which npm exchanges for a publish token (trusted
+  # Only this job can mint an OIDC token, which npm exchanges for a short-lived token (trusted
   # publishing) and uses to sign the provenance statement. It runs no package scripts.
   publish:
-    name: publish
+    name: stage on npm
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # The trusted publisher names this environment; the OIDC token carries it.
+    environment: brigadev
     permissions:
       contents: read
       id-token: write
@@ -59,4 +64,4 @@ jobs:
         with:
           node-version: "24.x"
           registry-url: https://registry.npmjs.org
-      - run: npm publish --provenance --access public --ignore-scripts
+      - run: npm stage publish --provenance --access public --ignore-scripts
