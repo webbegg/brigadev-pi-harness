@@ -39,7 +39,7 @@ All keys are optional; `PI_CODING_AGENT_DIR` relocates the agent folder.
 
 ## The `brigadev` command
 
-`bin/brigadev.mjs` (installed with `npm i -g github:webbegg/brigadev`, or `npm link` from a checkout) starts Pi with `-e <package root>` and `PI_CODING_AGENT_DIR=<home>`. It never writes brigadev into a `settings.json`. macOS and Linux only.
+`bin/brigadev.mjs` (installed with `npm i -g brigadev`, or `npm link` from a checkout) starts Pi with `-e <package root>` and `PI_CODING_AGENT_DIR=<home>`. It never writes brigadev into a `settings.json`. macOS and Linux only.
 
 - **Homes:** the default is its own home, `~/.brigadev/.launcher/agent` (under `BRIGADEV_HOME` when set), created with mode 0700 on first launch, with a hint to `/login` there. `--link` uses your pi home (an exported `PI_CODING_AGENT_DIR`, else `~/.pi/agent`) and never creates or writes it. `--home <path>` (or `--home=<path>`) uses any folder. `--isolated` forces the default over a saved choice. Use one of these flags at most. `brigadev.json` and profiles live in the selected home, so each home has its own.
 - **First-run settings:** when the launcher's own home has no `settings.json`, or the launcher creates the folder for `--home` or a saved path, it writes one from `assets/launcher-settings.json` that turns off Pi's `llama.cpp` and `tool-search` built-ins (`codemode` and `mcp` stay on). An existing folder is left as it is, so `brigadev --home ~/.pi/agent` never changes plain `pi`. The file is never rewritten after that: edit it as you like, for example remove an entry or add `+builtin:<name>`.
