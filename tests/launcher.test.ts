@@ -477,6 +477,10 @@ describe("launcher: passthrough and declarations (S5)", () => {
 		["https", "https://github.com/webbegg/brigadev"],
 		["http", "http://example.com/x/brigadev.git"],
 		["ssh", "ssh://git@github.com/webbegg/brigadev"],
+		["scp-style ssh", "git:git@github.com:webbegg/brigadev.git"],
+		["https tree", "https://github.com/webbegg/brigadev/tree/main"],
+		["mixed case", "https://github.com/webbegg/Brigadev"],
+		["npm tag", "npm:brigadev@latest"],
 		["object", { source: "npm:brigadev" }],
 		["local path", s.packageRoot],
 		["old npm", "npm:brigadev-harness"],
@@ -506,11 +510,24 @@ describe("launcher: passthrough and declarations (S5)", () => {
 		}
 	});
 
-	it("this checkout's package is named brigadev, and a local path to it counts as a declaration", () => {
+	it("the package is named brigadev, the name the sandbox's local path form checks", () => {
 		assert.equal(JSON.parse(readFileSync(join(REPO, "package.json"), "utf8")).name, "brigadev");
-		const s = sandbox();
-		writeSettings(join(s.home, ".pi", "agent"), [REPO]);
-		assert.ok(!launch(s, ["--link"]).args.includes("-e"));
+	});
+
+	it("matches only the repository segment: an owner, ssh user, or ref named brigadev is another package", () => {
+		for (const source of [
+			"git:github.com/brigadev/something",
+			"https://github.com/brigadev/skills",
+			"ssh://brigadev@example.com/team/tools",
+			"git:github.com/x/tools@feat/brigadev",
+			"git:github.com/x/tools#brigadev",
+			"git:github.com/brigadev-pi-harness/other",
+			"git:brigadev",
+		]) {
+			const s = sandbox();
+			writeSettings(join(s.home, ".pi", "agent"), [source]);
+			assert.ok(launch(s, ["--link"]).args.includes("-e"), source);
+		}
 	});
 
 	it("resolves a project local path against <cwd>/.pi", () => {
