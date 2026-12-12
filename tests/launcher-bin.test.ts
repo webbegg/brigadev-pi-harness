@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { describe, it } from "node:test";
+import { afterEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -12,7 +12,8 @@ const BIN = join(REPO, "bin", "brigadev.mjs");
 /** A stub Pi that records its argv and env, then exits with STUB_EXIT or waits to be signalled. */
 const STUB = `#!/usr/bin/env node
 const fs = require("node:fs");
-fs.writeFileSync(process.env.STUB_RECORD, JSON.stringify({ argv: process.argv.slice(2), env: process.env }));
+fs.writeFileSync(process.env.STUB_RECORD + ".tmp", JSON.stringify({ argv: process.argv.slice(2), env: process.env, pid: process.pid }));
+fs.renameSync(process.env.STUB_RECORD + ".tmp", process.env.STUB_RECORD);
 if (process.env.STUB_EXIT !== undefined) process.exit(Number(process.env.STUB_EXIT));
 setInterval(() => {}, 1000);
 `;
@@ -29,8 +30,26 @@ function sandbox() {
 	return { root, home, stub, record, env };
 }
 
+/** Launchers still running when a test ends (a failed assertion before its kill): SIGKILL them and their stub Pi. */
+const running = new Set<{ child: ReturnType<typeof spawn>; record: string }>();
+afterEach(() => {
+	for (const entry of running) {
+		try {
+			const pid = JSON.parse(readFileSync(entry.record, "utf8")).pid;
+			if (typeof pid === "number") process.kill(pid, "SIGKILL");
+		} catch {
+			// no record, or the stub already exited
+		}
+		entry.child.kill("SIGKILL");
+	}
+	running.clear();
+});
+
 function start(args: string[], env: NodeJS.ProcessEnv) {
 	const child = spawn(process.execPath, [BIN, ...args], { env, stdio: ["ignore", "pipe", "pipe"] });
+	const entry = { child, record: env.STUB_RECORD ?? "" };
+	running.add(entry);
+	child.on("exit", () => running.delete(entry));
 	let stderr = "";
 	child.stderr.on("data", (chunk) => (stderr += chunk));
 	const done = new Promise<{ code: number | null; signal: NodeJS.Signals | null; stderr: string }>((res) => child.on("exit", (code, signal) => res({ code, signal, stderr })));

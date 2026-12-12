@@ -168,6 +168,17 @@ describe("launcher: home selection (S2)", () => {
 		assert.ok(saved.stderr.includes(blocker));
 	});
 
+	it("a failed config save leaves no temp file behind", () => {
+		const s = sandbox();
+		const failingRename = () => {
+			throw Object.assign(new Error("rename failed"), { syscall: "rename", code: "EXDEV", path: configPath(s) });
+		};
+		const r = run(["home", "link"], { ...deps(s), fs: { ...fs, renameSync: failingRename } });
+		assert.equal(r.kind, "exit");
+		assert.equal((r as Extract<LauncherResult, { kind: "exit" }>).code, 1);
+		assert.deepEqual(fs.readdirSync(dirname(configPath(s))), []);
+	});
+
 	it("home usage errors: a launcher flag before it, two arguments, a dash argument, an empty argument", () => {
 		const s = sandbox();
 		for (const argv of [["--link", "home"], ["home", "a", "b"], ["home", "--link"], ["home", "--home=x"], ["home", ""]]) {
