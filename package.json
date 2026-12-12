@@ -44,8 +44,12 @@
 			"./prompts"
 		]
 	},
+	"bin": {
+		"brigadev": "bin/brigadev.mjs"
+	},
 	"files": [
 		"assets/",
+		"bin/",
 		"extensions/",
 		"lib/",
 		"prompts/",

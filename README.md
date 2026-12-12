@@ -15,6 +15,18 @@ pi install /path/to/brigadev-harness
 pi install -l /path/to/brigadev-harness
 ```
 
+Or use the standalone `brigadev` command, which opens Pi with brigadev loaded without adding it to any `settings.json` (macOS and Linux):
+
+```bash
+npm i -g github:webbegg/brigadev-pi-harness   # or, from a checkout: npm link
+
+brigadev            # its own Pi home, ~/.brigadev/.launcher/agent: sign in there with /login
+brigadev --link     # your pi home (~/.pi/agent): its sign-ins, models, and chats
+brigadev -p "..."   # any other argument goes to Pi unchanged
+```
+
+Home selection, `brigadev home`, and resuming sessions: [Configuration](docs/configuration.md#the-brigadev-command).
+
 Check it loaded: `/brigadev:status`. Run `/brigadev:doctor` if something looks off.
 
 ## The loop

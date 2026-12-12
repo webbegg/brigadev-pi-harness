@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { childLaunch, type ChildLaunchInput } from "../lib/child-launch.ts";
-import { CHILD_ENV, EVIDENCE_EXTENSION_PATH, GUARD_EXTENSION_PATH, STRUCTURED_OUTPUT_EXTENSION_PATH } from "../lib/runtime.ts";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { LAUNCHER_PACKAGE_ENV } from "../lib/launcher.mjs";
+import { CHILD_ENV, EVIDENCE_EXTENSION_PATH, GUARD_EXTENSION_PATH, PACKAGE_ROOT, STRUCTURED_OUTPUT_EXTENSION_PATH } from "../lib/runtime.ts";
 import { STRUCTURED_OUTPUT_TOOL } from "../lib/structured-output.ts";
 
 const input = (over: Partial<ChildLaunchInput> = {}): ChildLaunchInput => ({
@@ -137,5 +140,42 @@ describe("childLaunch: environment", () => {
 		const parentEnv = { PATH: "/usr/bin" };
 		childLaunch(input({ parentEnv }));
 		assert.deepEqual(parentEnv, { PATH: "/usr/bin" });
+	});
+});
+
+describe("childLaunch under the brigadev launcher (S7)", () => {
+	const manifest: string[] = JSON.parse(readFileSync(join(PACKAGE_ROOT, "package.json"), "utf8")).pi.extensions.map((entry: string) => resolve(PACKAGE_ROOT, entry));
+
+	it("the env var names agree between lib/launcher.mjs and CHILD_ENV (D8)", () => {
+		assert.equal(CHILD_ENV.LAUNCHER_PACKAGE, LAUNCHER_PACKAGE_ENV);
+	});
+
+	for (const value of [PACKAGE_ROOT, "/stale/missing/folder"]) {
+		it(`loads each manifest extension from the package's own root, guard and evidence once (flag ${value})`, () => {
+			const parentEnv = { PATH: "/usr/bin", [CHILD_ENV.LAUNCHER_PACKAGE]: value };
+			const { args, env } = childLaunch(input({ parentEnv }));
+			const loaded = pairs(args, "-e");
+			assert.deepEqual([...loaded].sort(), [...manifest].sort());
+			assert.deepEqual(loaded.slice(0, 2), [GUARD_EXTENSION_PATH, EVIDENCE_EXTENSION_PATH], "guard and evidence still load first");
+			assert.equal(loaded.filter((p) => p === GUARD_EXTENSION_PATH).length, 1);
+			assert.equal(loaded.filter((p) => p === EVIDENCE_EXTENSION_PATH).length, 1);
+			assert.ok(!loaded.includes(PACKAGE_ROOT) && !loaded.includes(value), "never the package folder or the var's value");
+			assert.ok(args.includes("--no-skills"));
+			assert.equal(env[CHILD_ENV.LAUNCHER_PACKAGE], value, "passed on");
+		});
+	}
+
+	it("keeps the structured output extension", () => {
+		const parentEnv = { [CHILD_ENV.LAUNCHER_PACKAGE]: PACKAGE_ROOT };
+		const { args } = childLaunch(input({ parentEnv, structured: true, agent: { name: "s", writer: false, outputSchema: "/schemas/s.json" } }));
+		const loaded = pairs(args, "-e");
+		assert.equal(loaded.at(-1), STRUCTURED_OUTPUT_EXTENSION_PATH);
+		assert.equal(loaded.length, manifest.length + 1);
+	});
+
+	it("without the var (or with an empty one) argv is unchanged", () => {
+		for (const parentEnv of [{ PATH: "/usr/bin" }, { [CHILD_ENV.LAUNCHER_PACKAGE]: "" }]) {
+			assert.deepEqual(pairs(childLaunch(input({ parentEnv })).args, "-e"), [GUARD_EXTENSION_PATH, EVIDENCE_EXTENSION_PATH]);
+		}
 	});
 });

@@ -24,7 +24,23 @@ export const CHILD_ENV = {
 	READ_ONLY: "BRIGADEV_READ_ONLY",
 	/** Absolute path of the agent's output JSON Schema. */
 	OUTPUT_SCHEMA: "BRIGADEV_OUTPUT_SCHEMA",
+	/**
+	 * Set by the `brigadev` launcher (lib/launcher.mjs LAUNCHER_PACKAGE_ENV) when it loaded this package with `-e`: a flag only;
+	 * children then load the manifest's extensions from PACKAGE_ROOT (lib/child-launch.ts), never from the value.
+	 */
+	LAUNCHER_PACKAGE: "BRIGADEV_LAUNCHER_PACKAGE",
 } as const;
+
+let manifestExtensions: string[] | undefined;
+
+/** Absolute paths of this package's `package.json` `pi.extensions`, resolved against PACKAGE_ROOT (read once). */
+export function manifestExtensionPaths(): string[] {
+	if (!manifestExtensions) {
+		const entries: unknown = JSON.parse(readFileSync(join(PACKAGE_ROOT, "package.json"), "utf8"))?.pi?.extensions;
+		manifestExtensions = Array.isArray(entries) ? entries.filter((e): e is string => typeof e === "string").map((e) => resolve(PACKAGE_ROOT, e)) : [];
+	}
+	return manifestExtensions;
+}
 
 export function isChildSession(env: NodeJS.ProcessEnv = process.env): boolean {
 	return env[CHILD_ENV.CHILD] === "1";
