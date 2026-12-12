@@ -31,6 +31,7 @@
 
 ### Fixed
 
+- A plan that passed its review no longer fails `/brigadev:ready` on its format (a task with no status, a `Check:` on a sub-line, a `done:` that is not a command). The plan review now runs the ready gate's format checks first and refuses a plan that fails them, listing each problem with the expected line format, so no review is spent on it. A clean review is called ready only when those checks still pass. Open decisions still block only at the gate.
 - `bg_start` runs its command with Git Bash on Windows. Pi 1.9.1 passes the command there in `PI_BASH_COMMAND` (`commandTransport: "env"`, with a runner script in the shell's arguments), and `bg_start` appended it as an argument the runner never reads, so nothing ran.
 - The runner's review brief and ledger give R5 a reason ("changes a UI file") instead of `undefined`.
 - The guard reads a quote inside a double-quoted `${…}` as bash does: in `echo "${U-'"'}"; git push --force`, the `"` between the single quotes no longer ends the double quotes, which hid the push (and a `$(…)` after it) from the guard and the runner. dash (Debian's `/bin/sh`) reads those single quotes as text, so `"${U-'}"; rm f; echo "'}"` runs `rm f` there: the guard also judges that reading.
