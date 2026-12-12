@@ -77,6 +77,22 @@ export function runnableProblems(text: string): string[] {
 
 /** The ready gate: every check with the items it names. `ok` only when all pass. */
 export function readyGate(text: string): ReadyGate {
+	const checks = gateChecks(text, { openDecisions: true });
+	return { ok: checks.every((check) => check.ok), checks, fingerprint: planFingerprint(text) };
+}
+
+/**
+ * The ready gate's format problems, `<check>: <problem>` in its order: every check but `reviewed`, and without open decisions (the
+ * user's questions, which a review may run with). The plan review refuses a plan that has any (plan-review-format-gate S1, S2), so a
+ * reviewed plan never fails `/brigadev:ready` on its format.
+ */
+export function formatProblems(text: string): string[] {
+	return gateChecks(text, { openDecisions: false })
+		.filter((check) => check.name !== "reviewed")
+		.flatMap((check) => check.problems.map((problem) => `${check.name}: ${problem}`));
+}
+
+function gateChecks(text: string, options: { openDecisions: boolean }): GateCheck[] {
 	const specs = specLines(text);
 	const tickets = parseTicketList(text).tickets;
 	const live = tickets.filter((ticket) => ticket.status !== "dropped");
@@ -94,11 +110,11 @@ export function readyGate(text: string): ReadyGate {
 		{ name: "specs resolve", problems: resolve },
 		{ name: "specs checked", problems: checked },
 		{ name: "specs covered", problems: covered },
-		{ name: "decisions", problems: decisionProblems(text) },
+		{ name: "decisions", problems: decisionProblems(text, options.openDecisions) },
 		{ name: "acceptance", problems: acceptanceProblems(tickets) },
 		{ name: "reviewed", problems: reviewProblems(text) },
 	].map((check) => ({ ...check, ok: check.problems.length === 0 }) as GateCheck);
-	return { ok: checks.every((check) => check.ok), checks, fingerprint: planFingerprint(text) };
+	return checks;
 }
 
 export interface Decision {
@@ -158,14 +174,14 @@ export function specDecisionRefs(line: string): string[] {
 	return [...head.matchAll(/\[([^\]]*)\]/g)].flatMap((group) => group[1].match(/\bD\d+\b/g) ?? []);
 }
 
-function decisionProblems(text: string): string[] {
+function decisionProblems(text: string, openDecisions = true): string[] {
 	const { decisions, unreadable, commands, headings } = readDecisions(text);
 	if (headings > 1) return [`## Decisions appears ${headings} times above ## Log: keep one section`];
 	const ids = new Set(decisions.map((decision) => decision.id));
 	const problems: string[] = [];
 	for (const decision of decisions) {
 		if (decision.qualifier !== undefined && !QUALIFIERS.has(decision.qualifier)) problems.push(`${decision.id} has an unknown qualifier (${decision.qualifier}): use \`- ${decision.id}: ...\`, \`- ${decision.id} (open): ...\`, or \`- ${decision.id} (allow): ...\``);
-		if (decision.qualifier === "open") problems.push(`${decision.id} is open: decide it in the plan (a decided D# line), then review again`);
+		if (decision.qualifier === "open" && openDecisions) problems.push(`${decision.id} is open: decide it in the plan (a decided D# line), then review again`);
 		if (decision.qualifier === "allow" && (commands[decision.id] ?? 0) === 0) problems.push(`${decision.id} (allow) names no \`command\``);
 		if (decision.qualifier === "allow" && (commands[decision.id] ?? 0) > 1) problems.push(`${decision.id} (allow) names more than one \`command\`: one decision per command`);
 	}
