@@ -12,6 +12,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { contextGauge, KNOWN_STATUS_ORDER, layoutSegments, SEPARATOR, statusSegment, type Segment } from "../lib/shell-bar.ts";
 import { isChildSession, readSettings, runUiCommand } from "../lib/runtime.ts";
+import { installStartupHeader } from "./startup-header.ts";
 
 const DIRTY_REFRESH_MS = 2000;
 const FILE_TOOLS = new Set(["edit", "write", "bash"]);
@@ -90,14 +91,16 @@ export default function (pi: ExtensionAPI) {
 	pi.on("turn_end", async () => requestRender?.());
 
 	pi.registerCommand("brigadev:ui", {
-		description: "Toggle the brigadev footer: footer on|off",
+		description: "Toggle the brigadev footer or startup header: footer|header on|off",
 		getArgumentCompletions: (prefix) => {
-			const items = ["footer on", "footer off"].filter((v) => v.startsWith(prefix)).map((value) => ({ value, label: value }));
+			const items = ["footer on", "footer off", "header on", "header off"].filter((v) => v.startsWith(prefix)).map((value) => ({ value, label: value }));
 			return items.length ? items : null;
 		},
 		handler: async (args, ctx) => {
 			const { feature, message } = runUiCommand(args);
 			if (feature === "footer") install(ctx);
+			// Re-reads the saved setting: `off` restores Pi's header at once, `on` sets brigadev's where it may show.
+			if (feature === "header") installStartupHeader(pi, ctx);
 			ctx.ui.notify(message, "info");
 		},
 	});

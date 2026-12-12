@@ -7,6 +7,12 @@ import { join } from "node:path";
 
 export const getMarkdownTheme = () => ({});
 
+/** Pi's version and key-hint helpers (extensions/startup-header.ts): a hint reads `<keybinding id> <description>`. */
+export const VERSION = "0.0.0-stub";
+export const keyText = (keybinding: string): string => keybinding;
+export const keyHint = (keybinding: string, description: string): string => `${keybinding} ${description}`;
+export const rawKeyHint = (key: string, description: string): string => `${key} ${description}`;
+
 /** Pi's `isToolCallEventType`: narrows a tool_call event by its tool name (extensions/guard.ts). */
 export const isToolCallEventType = (toolName: string, event: { toolName?: string }): boolean => event.toolName === toolName;
 

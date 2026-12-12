@@ -75,13 +75,21 @@ describe("runUiCommand", () => {
 		assert.deepEqual(s.writes, [{ ui: { compactTools: false, footer: false } }]);
 	});
 
-	it("shows the current state and the usage, and writes nothing, for anything else", () => {
-		for (const args of ["", "footer", "footer maybe", "dashboard off", "phase on"]) {
+	it("writes the header setting (startup-header S3), keeping the other ui settings", () => {
+		const s = store({ ui: { footer: false } });
+		assert.deepEqual(runUiCommand("header off", s), { feature: "header", message: "brigadev header off" });
+		assert.deepEqual(runUiCommand("header on", s), { feature: "header", message: "brigadev header on" });
+		assert.deepEqual(s.writes, [{ ui: { footer: false, header: false } }, { ui: { footer: false, header: true } }]);
+	});
+
+	it("shows the current state of both features and the usage, and writes nothing, for anything else", () => {
+		for (const args of ["", "footer", "header", "footer maybe", "header maybe", "dashboard off", "phase on"]) {
 			const s = store({ ui: { footer: false } });
 			const result = runUiCommand(args, s);
 			assert.equal(result.feature, undefined, args);
-			assert.equal(result.message, "footer: off\nUsage: /brigadev:ui footer on|off", args);
+			assert.equal(result.message, "footer: off\nheader: on\nUsage: /brigadev:ui footer|header on|off", args);
 			assert.deepEqual(s.writes, [], args);
 		}
+		assert.equal(runUiCommand("", store({ ui: { header: false } })).message, "footer: on\nheader: off\nUsage: /brigadev:ui footer|header on|off");
 	});
 });

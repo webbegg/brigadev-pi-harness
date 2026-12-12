@@ -80,6 +80,8 @@ export interface BrigadevSettings {
 	/** UI features, each on by default. */
 	ui?: {
 		footer?: boolean;
+		/** The branded startup header in place of Pi's; on unless false. */
+		header?: boolean;
 		/** One-line rows for built-in tools; on unless false. */
 		compactTools?: boolean;
 	};
@@ -125,7 +127,7 @@ export function writeSettings(update: BrigadevSettings): void {
 	writeFileSync(path, `${JSON.stringify({ ...readSettings(), ...update }, null, 2)}\n`, "utf8");
 }
 
-const UI_FEATURES = ["footer"] as const;
+const UI_FEATURES = ["footer", "header"] as const;
 export type UiFeature = (typeof UI_FEATURES)[number];
 
 export interface UiSettingsStore {
@@ -144,5 +146,6 @@ export function runUiCommand(args: string, store: UiSettingsStore = { read: read
 		store.write({ ui: { ...ui, [feature]: value === "on" } });
 		return { feature: feature as UiFeature, message: `brigadev ${feature} ${value}` };
 	}
-	return { message: `footer: ${ui.footer === false ? "off" : "on"}\nUsage: /brigadev:ui footer on|off` };
+	const state = (on: boolean | undefined) => (on === false ? "off" : "on");
+	return { message: `footer: ${state(ui.footer)}\nheader: ${state(ui.header)}\nUsage: /brigadev:ui footer|header on|off` };
 }
