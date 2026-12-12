@@ -402,10 +402,9 @@ function onlyExpansions(text: string): boolean {
 
 /**
  * The text with its line continuations (`\` and a newline, the `\` not itself escaped) removed, as bash's lexer removes them before it
- * reads words (`$\<newline>{X}` is `${X}`), and its `origins`: the index in `text` of each character kept. No quote is tracked: in single
- * quotes bash keeps them as text, so only that text changes (and a `bash -c` script joins them anyway), and a separator is never lost,
- * as a backslash pairs the same way in and out of quotes. A comment's is removed too, though bash ends a comment at its line:
- * `tokenize` always skipped an unquoted one, and callers also read the comment-blanked text.
+ * reads words (`$\<newline>{X}` is `${X}`), and its `origins`: the index in `text` of each character kept. No quote or comment is
+ * tracked, so it also joins what bash keeps: one in single quotes, and one that ends a comment (`true # \<newline>rm f` runs `rm f`,
+ * also in a `bash -c '…'` script). Callers read the joined text beside the original one, never instead of it.
  */
 function joinWithOrigins(text: string): { joined: string; origins: number[] } {
 	const out: string[] = [];
@@ -425,7 +424,7 @@ function joinWithOrigins(text: string): { joined: string; origins: number[] } {
 	return { joined: out.join(""), origins };
 }
 
-/** The text with its line continuations removed, as bash's lexer removes them (`joinWithOrigins`). */
+/** The text with its line continuations removed, as bash's lexer removes them (`joinWithOrigins`): a reading beside the original. */
 export function joinContinuations(text: string): string {
 	return text.includes("\\\n") ? joinWithOrigins(text).joined : text;
 }
@@ -791,8 +790,7 @@ function substitutionEnd(text: string, from: number): number {
  * right after a `)`), and a quoted `$(…)` whose end may be hidden by a comment, a `case` pattern, or `$'…'` is also read to
  * the end of the text.
  */
-export function hiddenSubstitutions(unjoined: string): string[] {
-	const text = joinContinuations(unjoined);
+export function hiddenSubstitutions(text: string): string[] {
 	const found: string[] = [];
 	let dquote = false;
 	let inWord = false;
@@ -1005,9 +1003,7 @@ function decodeAnsiC(body: string): string {
  * scope of a subshell can be followed. An unquoted `<` ends the word before it (`f<in` is `f`, then `<in`), and the words of
  * each input redirection are listed in `inputs`.
  */
-export function tokenize(unjoined: string, options: { redirections?: boolean } = {}): Segment[] {
-	// Bash joins continued lines before it reads words: `$\<newline>{X}` is the variable `${X}`, `"a\<newline>b"` is `ab`.
-	const command = joinContinuations(unjoined);
+export function tokenize(command: string, options: { redirections?: boolean } = {}): Segment[] {
 	const redirections = options.redirections === true;
 	const segments: Segment[] = [];
 	let argv: string[] = [];
@@ -2147,6 +2143,12 @@ export function classifyCommand(command: string): CommandMatch[] {
 	// Each is also read with its backticks and `${…}` collapsed to one dynamic word (`collapseExpansions`): the command after one runs.
 	// A push's remote and ref are part of its key: a reading that shows another push keeps it, so the guard checks where each one lands.
 	const readings: Array<[string, boolean, boolean]> = blanked === command ? [[command, false, false]] : [[command, true, false], [blanked, false, false]];
+	// Also with its line continuations joined (`$\<newline>{X} git push` is `${X} git push`): beside the text as given, where a comment's
+	// still ends its line.
+	for (const [text, commentWords] of [...readings]) {
+		const joined = joinContinuations(text);
+		if (joined !== text) readings.push([joined, commentWords, false]);
+	}
 	// Also as dash reads it, when that differs (`dashReading`): a script may be run by `sh`. Like a collapsed reading, it leaves what a
 	// substitution runs to the bash one, which reads each with its own readings (no blow-up with nesting).
 	const dashed = new Set<string>();
@@ -2160,11 +2162,13 @@ export function classifyCommand(command: string): CommandMatch[] {
 		const collapsed = collapseExpansions(blankHeredocs(text), true);
 		if (collapsed !== blankHeredocs(text)) readings.push([collapsed, commentWords, true]);
 	}
+	// What a substitution runs is classified once per call, however many readings hold it.
+	const inner = new Map<string, CommandMatch[]>();
 	const [[first, firstWords], ...others] = readings;
-	const matches = classifyText(first, firstWords);
+	const matches = classifyText(first, firstWords, false, false, inner);
 	const seen = new Set(matches.map(matchKey));
 	for (const [text, commentWords, collapsed] of others) {
-		for (const match of classifyText(text, commentWords, collapsed, collapsed || dashed.has(text))) {
+		for (const match of classifyText(text, commentWords, collapsed, collapsed || dashed.has(text), inner)) {
 			if (seen.has(matchKey(match))) continue;
 			seen.add(matchKey(match));
 			matches.push(match);
@@ -2176,7 +2180,7 @@ export function classifyCommand(command: string): CommandMatch[] {
 const matchKey = (match: CommandMatch) => `${match.kind}\u0000${match.reason}\u0000${match.commit ? 1 : 0}\u0000${match.elsewhere ? 1 : 0}\u0000${match.push ? `push:${match.push.remote ?? ""}:${match.push.ref ?? ""}` : ""}`;
 
 /** `commentWords`: the text still holds its comments (the raw reading), so a plain push ends at a word that begins with `#`. */
-function classifyText(command: string, commentWords: boolean, collapsed = false, skipSubstitutions = collapsed): CommandMatch[] {
+function classifyText(command: string, commentWords: boolean, collapsed = false, skipSubstitutions = collapsed, inner = new Map<string, CommandMatch[]>()): CommandMatch[] {
 	const matches: CommandMatch[] = [];
 	let moved = false;
 	const text = blankHeredocs(command);
@@ -2196,9 +2200,11 @@ function classifyText(command: string, commentWords: boolean, collapsed = false,
 	}
 	// What a backtick or a quoted `$(…)` runs is a command too (#104). Its order against a move is unknown, and a push in it or beside it is not plain.
 	// The collapsed reading leaves them to the original one, which reads each with its own collapsed reading (no blow-up with nesting).
-	for (const inner of skipSubstitutions ? [] : hiddenSubstitutions(text)) {
+	for (const substitution of skipSubstitutions ? [] : hiddenSubstitutions(text)) {
 		pushOnly = false;
-		const found = classifyCommand(inner);
+		if (!inner.has(substitution)) inner.set(substitution, classifyCommand(substitution));
+		// A copy: the marks below belong to this reading.
+		const found = structuredClone(inner.get(substitution) ?? []);
 		for (const match of found) markElsewhere(match);
 		// Its order against an export is unknown too: an exported hook variable anywhere in the line applies to it.
 		if (hookEnv) addHooksBypass(found);

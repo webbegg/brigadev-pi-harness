@@ -326,6 +326,13 @@ describe("bash write targets: line continuations and quotes in a double-quoted $
 		}
 		assert.deepEqual(targets("echo ${X:-a b} > /tmp/o"), ["/tmp/o"], "no target twice");
 	});
+
+	// Round 2 (verify B2): a comment that ends in a backslash still ends its line, so the substitution on the next one runs.
+	it("reads a substitution on the line after a comment that ends in a backslash", () => {
+		for (const command of ['true # \\\necho "$(tee /etc/zz)"', "true # \\\necho `tee /etc/zz`", "bash -c 'true # \\\ntee /etc/zz'"]) {
+			assert.ok(targets(command).includes("/etc/zz"), JSON.stringify(command));
+		}
+	});
 });
 
 describe("bash write targets: conditionals and cd scope", () => {

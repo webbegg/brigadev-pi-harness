@@ -427,6 +427,9 @@ describe("evidence log protection", () => {
 			`echo "\${U-'"'}"; rm ${evidence}/b.jsonl`,
 			`echo "\${U-'}"; rm ${evidence}/b.jsonl; echo "'}"`,
 			`echo "\${U-'"'}$(rm ${evidence}/b.jsonl)"`,
+			// Round 2 (verify B2): a comment that ends in a backslash still ends its line.
+			`true # \\\necho "$(rm ${evidence}/b.jsonl)"`,
+			`bash -c 'true # \\\nrm ${evidence}/b.jsonl'`,
 		]) {
 			assert.equal(bashWritesEvidence(command, dirs), true, command);
 		}

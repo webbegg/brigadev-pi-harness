@@ -1236,9 +1236,8 @@ describe("line continuations and quotes inside a double-quoted ${…} (guard bra
 			assert.deepEqual(kinds(command), [COMMAND_KIND.DESTRUCTIVE], JSON.stringify(command));
 		}
 		assert.deepEqual(kinds('echo "$\\\n(rm -rf build)"'), [COMMAND_KIND.DESTRUCTIVE], "a $( split by a continuation in double quotes runs");
-		assert.deepEqual(tokenize("$\\\n{X} tee f")[0].dynamic, [0]);
-		assert.deepEqual(tokenize('"a\\\nb" c')[0].argv, ["ab", "c"], "joined in double quotes too");
-		assert.deepEqual(tokenize("'a\\\nb' c")[0].argv, ["ab", "c"], "joined in single quotes too (bash keeps them there; only the text changes)");
+		assert.deepEqual(tokenize(joinContinuations("$\\\n{X} tee f"))[0].dynamic, [0]);
+		assert.deepEqual(tokenize("'a\\\nb' c")[0].argv, ["a\\\nb", "c"], "tokenize itself joins nothing in single quotes (the joined text is another reading)");
 		// A comment does not continue on the next line: the next line runs.
 		assert.deepEqual(kinds("echo a # note \\\ngit push --force origin main"), [COMMAND_KIND.DESTRUCTIVE]);
 	});
@@ -1252,6 +1251,21 @@ describe("line continuations and quotes inside a double-quoted ${…} (guard bra
 		assert.equal(joinContinuations("a\\\\\nb"), "a\\\\\nb", "an escaped backslash before a newline is no continuation");
 		assert.equal(joinContinuations("a\\\\\\\nb"), "a\\\\b");
 		assert.equal(joinContinuations("plain"), "plain");
+	});
+
+	// Round 2 (verify B1, B2): one that ends a comment ends its line, also in a `bash -c` or `eval` script: the next line runs.
+	it("still reads the line after a comment that ends in a backslash, in a script or a substitution too", () => {
+		for (const command of ["bash -c 'true # \\\ngit push --force origin main'", "bash -c 'true # \\\nrm -rf build'", "eval 'echo # \\\ngit push --force origin main'", "sh -c 'true # \\\necho \"$(git push --force origin main)\"'", "bash -c 'true # \\\ngh pr merge 1'", 'true # \\\necho "$(rm -rf build)"', "true # \\\necho `rm -rf build`"]) {
+			assert.deepEqual(kinds(command), kinds(command.replace(" # \\\n", "\n")), JSON.stringify(command));
+			assert.notDeepEqual(kinds(command), [], JSON.stringify(command));
+		}
+	});
+
+	// Review round 1 (R1-001, R3-001): a script or substitution only dash runs still gets its own readings.
+	it("reads a script that only the dash reading runs with its own readings", () => {
+		assert.deepEqual(kinds("echo \"${U-'}\"; sh -c '${X:-a b} git push --force origin main'; echo \"'}\""), [COMMAND_KIND.DESTRUCTIVE]);
+		assert.deepEqual(kinds("echo \"${U-'}\"; sh -c '$\\\n{X} git push --force origin main'; echo \"'}\""), [COMMAND_KIND.DESTRUCTIVE]);
+		assert.ok(extractWriteTargets("echo \"${U-'}\"; sh -c '${X:-a b} tee /etc/zz'; echo \"'}\"", "/w").includes("/etc/zz"));
 	});
 
 	it("dashReading turns only the single quotes dash reads as text into _, in the text as given", () => {

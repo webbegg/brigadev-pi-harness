@@ -21,7 +21,7 @@ import { join, relative, resolve } from "node:path";
 import { defineExtension, hook, ToolTask } from "@earendil-works/pi-durable";
 import type { ToolHookCall } from "@earendil-works/pi-durable";
 import { extractWriteTargets } from "../../lib/bash-writes.ts";
-import { basename, blankHeredocs, classifyCommand, collapseExpansions, COMMAND_KIND, dashReading, HOOKS_BYPASS_REASON, HOOKS_PATH_REASON, hiddenSubstitutions, SHELLS, tokenize, unwrap } from "../../lib/command-classifier.ts";
+import { basename, blankComments, blankHeredocs, classifyCommand, collapseExpansions, COMMAND_KIND, dashReading, joinContinuations, HOOKS_BYPASS_REASON, HOOKS_PATH_REASON, hiddenSubstitutions, SHELLS, tokenize, unwrap } from "../../lib/command-classifier.ts";
 import { checkRefusal, resolveCommand } from "../../lib/check.ts";
 import { onFeatureBranch, readBranchFacts, type BranchFacts } from "../../lib/commit-branch.ts";
 import { bashWritesEvidence, bashWritesPlanApproval, CHECK_TOOL, decideBashCommand, decideFileAccess, EVIDENCE_BLOCK, isProtectedPath, PLAN_APPROVAL_BLOCK, readReceiptTarget, sensitiveWords, shellCallOf, writesPlanApproval } from "../../lib/guard-rules.ts";
@@ -113,10 +113,20 @@ function ghGroup(args: string[]): string | undefined {
  */
 function textualDelivery(command: string, depth = 0): string | undefined {
 	// Also with backticks and `${…}` as one dynamic word, as the classifier reads them: the command after one runs (`` `a; b` git merge ``).
-	// And as dash reads it (`dashReading`), when that differs.
+	// And with its comments blanked (a tokenizer that does not know them reads `true # \<newline>git merge` as one comment line), with its
+	// line continuations joined, and as dash reads it (`joinContinuations`, `dashReading`), when those differ.
 	const text = blankHeredocs(command);
-	const dash = dashReading(text);
-	for (const segment of [...new Set([text, collapseExpansions(text, true), dash, collapseExpansions(dash, true)])].flatMap((reading) => tokenize(reading))) {
+	const uncommented = blankComments(text);
+	const bases = [...new Set([text, uncommented, joinContinuations(text), joinContinuations(uncommented)])];
+	const readings = bases.flatMap((base) => [base, dashReading(base)]).flatMap((reading) => [reading, collapseExpansions(reading, true)]);
+	// Each script or substitution is read once, however many readings hold it.
+	const read = new Set<string>();
+	const readNested = (inner: string) => {
+		if (read.has(inner)) return undefined;
+		read.add(inner);
+		return depth < 4 ? textualDelivery(inner, depth + 1) : TOO_DEEP;
+	};
+	for (const segment of [...new Set(readings)].flatMap((reading) => tokenize(reading))) {
 		const { argv } = unwrap(segment.argv, segment.dynamic);
 		if (argv.length === 0) continue;
 		const name = basename(argv[0]);
@@ -132,12 +142,12 @@ function textualDelivery(command: string, depth = 0): string | undefined {
 		if (SHELLS.has(name) || name === "eval") {
 			const flag = name === "eval" ? 0 : args.findIndex((arg) => /^-[a-z]*c[a-z]*$/.test(arg));
 			const script = name === "eval" ? args.join(" ") : flag >= 0 ? args[flag + 1] : undefined;
-			const nested = script === undefined ? undefined : depth < 4 ? textualDelivery(script, depth + 1) : TOO_DEEP;
+			const nested = script === undefined ? undefined : readNested(script);
 			if (nested) return nested;
 		}
 	}
-	for (const inner of hiddenSubstitutions(blankHeredocs(command))) {
-		const nested = depth < 4 ? textualDelivery(inner, depth + 1) : TOO_DEEP;
+	for (const inner of bases.flatMap((base) => hiddenSubstitutions(base))) {
+		const nested = readNested(inner);
 		if (nested) return nested;
 	}
 	return undefined;
