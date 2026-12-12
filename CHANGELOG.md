@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The startup header's wordmark is smaller: a 4-pixel block font drawn with half blocks, 2 rows of 31 columns instead of 6 rows of 61. `BRIGA` is muted and `DEV` takes the brand color (the amber→coral gradient runs across its columns). The tagline and the versions sit beside it when the terminal is at least 95 columns wide, and under it otherwise. The compact card now appears only below 34 columns.
+
 ## [0.32.0] - 2026-12-12
 
 ### Added

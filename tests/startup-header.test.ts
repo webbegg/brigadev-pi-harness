@@ -1,7 +1,7 @@
 // startup-header S1, S2: the branded header's layout, when it installs, and its info segments. Pure: no Pi import.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { infoSegments, renderHeader, shouldInstallHeader, TAGLINE, WORDMARK, type HeaderDeps, type HeaderInput } from "../lib/startup-header.ts";
+import { infoSegments, renderHeader, shouldInstallHeader, TAGLINE, WIDE_MIN, WORDMARK, type HeaderDeps, type HeaderInput } from "../lib/startup-header.ts";
 
 // Zero-width markers the stub measure strips, like real ANSI: accent 91, muted 92, dim 93, text 94.
 const ANSI = /\x1b\[[0-9;]*m/g;
@@ -40,39 +40,43 @@ const input = (over: Partial<HeaderInput> = {}): HeaderInput => ({
 });
 
 describe("renderHeader: wide layout (S1)", () => {
-	it("the wordmark is 6 rows of 61 columns, indented one column, with no leading blank line", () => {
-		assert.equal(WORDMARK.length, 6);
-		for (const row of WORDMARK) assert.equal([...row].length, 61, row);
+	it("the wordmark is a 4-pixel block font in half blocks: 2 rows of 31 columns, indented one column, no leading blank line", () => {
+		assert.deepEqual(WORDMARK, ["██▄ █▀█ ▀█▀ █▀▀ ▄▀█ █▀▄ ██▀ █ █", "█▄█ █▀▄ ▄█▄ █▄█ █▀█ █▄▀ █▄▄ ▀▄▀"]);
+		for (const row of WORDMARK) assert.equal([...row].length, 31, row);
 		const lines = renderHeader(input(), 100, deps);
 		assert.notEqual(strip(lines[0]).trim(), "", "Pi already puts a Spacer above the header");
-		for (let i = 0; i < 6; i++) assert.equal(strip(lines[i]), ` ${WORDMARK[i]}`);
-		assert.ok(strip(lines[0]).startsWith(" ██████╗ ██████╗ ██╗ ██████╗"), strip(lines[0]));
+		for (let i = 0; i < 2; i++) assert.ok(strip(lines[i]).startsWith(` ${WORDMARK[i]}   `), strip(lines[i]));
 	});
 
-	it("tagline then versions on one line; blank line; muted info; hints", () => {
+	it("BRIGA muted and DEV in the brand color; the tagline and the versions beside the wordmark; blank line; muted info; hints", () => {
 		const lines = renderHeader(input(), 100, deps);
-		assert.equal(lines[6], ` ${paint(93)(TAGLINE)}    ${paint(92)("v0.31.0 · pi 1.10.0")}`);
-		assert.equal(lines[7], "");
-		assert.equal(lines[8], ` ${paint(92)("◆ proj main   ⚙ economy")}`);
-		assert.equal(strip(lines[9]), ` ${HINTS}`);
-		assert.equal(lines.length, 10);
+		const mark = (row: string) => `${paint(92)(row.slice(0, 20))}${paint(91)(row.slice(20))}`;
+		assert.equal(lines[0], ` ${mark(WORDMARK[0])}   ${paint(93)(TAGLINE)}`);
+		assert.equal(lines[1], ` ${mark(WORDMARK[1])}   ${paint(92)("v0.31.0 · pi 1.10.0")}`);
+		assert.equal(lines[2], "");
+		assert.equal(lines[3], ` ${paint(92)("◆ proj main   ⚙ economy")}`);
+		assert.equal(strip(lines[4]), ` ${HINTS}`);
+		assert.equal(lines.length, 5);
 	});
 
-	it("the versions wrap under the tagline when the line does not fit", () => {
-		const lines = renderHeader(input(), 70, deps);
-		assert.equal(lines[6], ` ${paint(93)(TAGLINE)}`);
-		assert.equal(lines[7], ` ${paint(92)("v0.31.0 · pi 1.10.0")}`);
+	it("too narrow for the side text: tagline and versions go under the wordmark, on one line or wrapped", () => {
+		const under = renderHeader(input(), 90, deps);
+		assert.deepEqual(under.slice(0, 2).map(strip), WORDMARK.map((row) => ` ${row}`));
+		assert.equal(under[2], ` ${paint(93)(TAGLINE)}    ${paint(92)("v0.31.0 · pi 1.10.0")}`);
+		const wrapped = renderHeader(input(), 70, deps);
+		assert.equal(wrapped[2], ` ${paint(93)(TAGLINE)}`);
+		assert.equal(wrapped[3], ` ${paint(92)("v0.31.0 · pi 1.10.0")}`);
 	});
 
 	it("no segments: no info line and no blank line before it", () => {
 		const lines = renderHeader(input({ segments: [] }), 100, deps);
-		assert.equal(lines.length, 8);
-		assert.equal(strip(lines[7]), ` ${HINTS}`);
+		assert.equal(lines.length, 3);
+		assert.equal(strip(lines[2]), ` ${HINTS}`);
 	});
 
 	it("expanded shows the expanded hints, one per line", () => {
 		const lines = renderHeader(input({ expanded: true }), 100, deps);
-		assert.deepEqual(lines.slice(9).map(strip), EXPANDED.split("\n").map((l) => ` ${l}`));
+		assert.deepEqual(lines.slice(4).map(strip), EXPANDED.split("\n").map((l) => ` ${l}`));
 	});
 
 	it("an over-wide hint line is truncated with …, never wrapped (width 64)", () => {
@@ -84,42 +88,46 @@ describe("renderHeader: wide layout (S1)", () => {
 	});
 });
 
-describe("renderHeader: compact card below 64 columns (S1)", () => {
-	it("four row kinds at width 50, text from column 8, truncated with …", () => {
-		const lines = renderHeader(input(), 50, deps).map(strip);
+describe("renderHeader: compact card below 34 columns (S1)", () => {
+	it("four row kinds at width 33, text from column 8, truncated with …", () => {
+		assert.equal(WIDE_MIN, 34);
+		const lines = renderHeader(input({ segments: ["◆ proj"] }), 33, deps).map(strip);
 		assert.equal(lines.length, 4);
-		assert.equal(lines[0], " ╭───╮  brigadev  v0.31.0 · pi 1.10.0");
+		assert.ok(lines[0].startsWith(" ╭───╮  brigadev  v0.31"), lines[0]);
 		assert.ok(lines[1].startsWith(" │ ◆ │  one orchestrator"), lines[1]);
 		assert.ok(lines[1].endsWith("…"), lines[1]);
-		assert.equal(visibleWidth(lines[1]), 50);
-		assert.equal(lines[2], " ╰───╯  ◆ proj main   ⚙ economy");
+		assert.equal(visibleWidth(lines[1]), 33);
+		assert.equal(lines[2], " ╰───╯  ◆ proj");
 		assert.ok(lines[3].startsWith("        esc interrupt"), lines[3]);
 		assert.ok(lines[3].endsWith("…"));
 	});
 
 	it("no segments keeps the emblem's last row with empty text", () => {
-		const lines = renderHeader(input({ segments: [] }), 50, deps).map(strip);
+		const lines = renderHeader(input({ segments: [] }), 33, deps).map(strip);
 		assert.equal(lines[2].trimEnd(), " ╰───╯");
 	});
 
 	it("the emblem and the name use the brand color: accent under theme", () => {
-		const first = renderHeader(input(), 50, deps)[0];
+		const first = renderHeader(input(), 33, deps)[0];
 		assert.ok(first.includes(paint(91)("╭───╮")), first);
 		assert.ok(first.includes(paint(91)("brigadev")), first);
 	});
 });
 
 describe("renderHeader: colors and width (S1)", () => {
-	it("truecolor: an amber→coral gradient over the wordmark rows", () => {
+	it("truecolor: an amber→coral gradient across DEV, column by column; BRIGA stays muted", () => {
 		const lines = renderHeader(input({ color: "truecolor" }), 100, deps);
-		assert.ok(lines[0].includes("\x1b[38;2;255;183;77m"), lines[0]);
-		assert.ok(lines[5].includes("\x1b[38;2;255;94;98m"), lines[5]);
-		assert.notEqual(lines[2].match(/38;2;[0-9;]+m/)?.[0], lines[0].match(/38;2;[0-9;]+m/)?.[0]);
-		assert.ok(renderHeader(input({ color: "truecolor" }), 50, deps)[0].includes("\x1b[38;2;255;183;77m╭───╮"));
+		for (const line of lines.slice(0, 2)) {
+			assert.ok(line.includes("\x1b[38;2;255;183;77m"), line);
+			assert.ok(line.includes("\x1b[38;2;255;94;98m"), line);
+			assert.equal(new Set(line.match(/38;2;[0-9;]+m/g)).size, 11, "one color per DEV column");
+		}
+		assert.ok(lines[0].startsWith(` ${paint(92)(WORDMARK[0].slice(0, 20))}`), lines[0]);
+		assert.ok(renderHeader(input({ color: "truecolor" }), 33, deps)[0].includes("\x1b[38;2;255;183;77m╭───╮"));
 	});
 
-	it("theme: accent rows and no 24-bit sequence anywhere", () => {
-		for (const width of [100, 50]) {
+	it("theme: accent DEV and no 24-bit sequence anywhere", () => {
+		for (const width of [100, 33]) {
 			const lines = renderHeader(input(), width, deps);
 			assert.ok(lines.every((l) => !l.includes("38;2")));
 		}

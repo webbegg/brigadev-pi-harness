@@ -1,5 +1,5 @@
-// The branded startup header (startup-header S1, S2): a block `BRIGADEV` wordmark with the tagline, the versions, a startup info
-// line, and Pi's key hints; a compact card below 64 columns. Pure: width measuring, truncation, and theme colors come from the
+// The branded startup header (startup-header S1, S2): a 2-row pixel `BRIGADEV` wordmark with the tagline and the versions beside
+// it, a startup info line, and Pi's key hints; a compact card below 34 columns. Pure: width measuring, truncation, and theme colors come from the
 // caller, so this file imports nothing from Pi.
 
 import { basename, resolve, sep } from "node:path";
@@ -7,23 +7,33 @@ import { brigadevHome, LAUNCHER_PACKAGE_ENV } from "./launcher.mjs";
 
 export const TAGLINE = "one orchestrator · a focused crew · evidence before every PR";
 
-/** `BRIGADEV` in the ANSI Shadow style: 6 rows of 61 columns. */
+/**
+ * `BRIGADEV` in a 4-pixel-tall block font (3 pixels wide, a 1-pixel gap), drawn with half blocks: two pixel rows per terminal
+ * row, so 2 rows of 31 columns.
+ */
 export const WORDMARK: readonly string[] = (() => {
-	const letters = [
-		["██████╗ ", "██╔══██╗", "██████╔╝", "██╔══██╗", "██████╔╝", "╚═════╝ "], // B
-		["██████╗ ", "██╔══██╗", "██████╔╝", "██╔══██╗", "██║  ██║", "╚═╝  ╚═╝"], // R
-		["██╗", "██║", "██║", "██║", "██║", "╚═╝"], // I
-		[" ██████╗ ", "██╔════╝ ", "██║  ███╗", "██║   ██║", "╚██████╔╝", " ╚═════╝ "], // G
-		[" █████╗ ", "██╔══██╗", "███████║", "██╔══██║", "██║  ██║", "╚═╝  ╚═╝"], // A
-		["██████╗ ", "██╔══██╗", "██║  ██║", "██║  ██║", "██████╔╝", "╚═════╝ "], // D
-		["███████╗", "██╔════╝", "█████╗  ", "██╔══╝  ", "███████╗", "╚══════╝"], // E
-		["██╗   ██╗", "██║   ██║", "██║   ██║", "╚██╗ ██╔╝", " ╚████╔╝ ", "  ╚═══╝  "], // V
-	];
-	return Array.from({ length: 6 }, (_, row) => letters.map((letter) => letter[row]).join(""));
+	const font: Record<string, readonly string[]> = {
+		B: ["##.", "###", "#.#", "###"],
+		R: ["###", "#.#", "##.", "#.#"],
+		I: ["###", ".#.", ".#.", "###"],
+		G: ["###", "#..", "#.#", "###"],
+		A: [".##", "#.#", "###", "#.#"],
+		D: ["##.", "#.#", "#.#", "##."],
+		E: ["###", "##.", "#..", "###"],
+		V: ["#.#", "#.#", "#.#", ".#."],
+	};
+	const pixels = [0, 1, 2, 3].map((row) => [..."BRIGADEV"].map((letter) => font[letter][row]).join("."));
+	const half = (top: boolean, bottom: boolean) => (top && bottom ? "█" : top ? "▀" : bottom ? "▄" : " ");
+	return [0, 2].map((row) => [...pixels[row]].map((pixel, i) => half(pixel === "#", pixels[row + 1][i] === "#")).join(""));
 })();
 
-/** Below this width the wordmark (61 columns plus its indent) gives way to the compact card. */
-export const WIDE_MIN = 64;
+/** The wordmark's `BRIGA ` columns, drawn muted; `DEV` after them takes the brand color. */
+const WORDMARK_SPLIT = 20;
+/** The gap between the wordmark and the tagline or versions beside it. */
+const SIDE_GAP = "   ";
+
+/** Below this width the wordmark (31 columns plus its indent) gives way to the compact card. */
+export const WIDE_MIN = 34;
 
 const AMBER = [255, 183, 77] as const;
 const CORAL = [255, 94, 98] as const;
@@ -66,11 +76,18 @@ export function renderHeader(input: HeaderInput, width: number, deps: HeaderDeps
 	const rows: string[] = [];
 
 	if (width >= WIDE_MIN) {
-		WORDMARK.forEach((row, i) => rows.push(` ${brand(row, i / (WORDMARK.length - 1))}`));
+		// The gradient runs across DEV's columns, so both rows show it.
+		const dev = (text: string) =>
+			input.color === "truecolor" ? [...text].map((ch, i, all) => rgb(mix(i / (all.length - 1)), ch)).join("") : deps.accent(text);
+		const mark = WORDMARK.map((row) => ` ${deps.muted(row.slice(0, WORDMARK_SPLIT))}${dev(row.slice(WORDMARK_SPLIT))}`);
 		const tagline = deps.dim(TAGLINE);
 		const together = ` ${tagline}    ${versions}`;
-		if (deps.visibleWidth(together) <= width) rows.push(together);
-		else rows.push(` ${fit(tagline, width - 1)}`, ` ${fit(versions, width - 1)}`);
+		if (deps.visibleWidth(`${mark[0]}${SIDE_GAP}${tagline}`) <= width) rows.push(`${mark[0]}${SIDE_GAP}${tagline}`, `${mark[1]}${SIDE_GAP}${versions}`);
+		else {
+			rows.push(...mark);
+			if (deps.visibleWidth(together) <= width) rows.push(together);
+			else rows.push(` ${fit(tagline, width - 1)}`, ` ${fit(versions, width - 1)}`);
+		}
 		if (info) rows.push("", ` ${fit(info, width - 1)}`);
 		for (const line of hints) rows.push(` ${fit(line, width - 1)}`);
 	} else {
