@@ -138,6 +138,50 @@ describe("launcher: default settings for a new home (seed S1, S2)", () => {
 		assert.equal(run([], settingsFsError(s, "EEXIST")).kind, "spawn");
 	});
 
+	it("a settings.json created between the check and the write is kept (exclusive write)", () => {
+		const s = sandbox();
+		const file = join(isolatedDir(s), "settings.json");
+		const racing: LauncherDeps = {
+			...deps(s),
+			fs: {
+				...fs,
+				writeFileSync: ((path: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+					if (String(path) === file) fs.writeFileSync(file, "other");
+					return (fs.writeFileSync as (...args: unknown[]) => void)(path, ...rest);
+				}) as typeof fs.writeFileSync,
+			},
+		};
+		assert.equal(run([], racing).kind, "spawn");
+		assert.equal(readFileSync(file, "utf8"), "other");
+	});
+
+	it("a write error keeps a home this run did not create, and a created home that is not empty", () => {
+		const s = sandbox();
+		mkdirSync(isolatedDir(s), { recursive: true });
+		const r = run([], settingsFsError(s, "EACCES")) as Extract<LauncherResult, { kind: "exit" }>;
+		assert.equal(r.code, 1);
+		assert.ok(fs.existsSync(isolatedDir(s)), "existing isolated home kept");
+		const t = sandbox();
+		const fresh = join(t.root, "fresh");
+		const partial: LauncherDeps = {
+			...deps(t),
+			fs: {
+				...fs,
+				writeFileSync: ((path: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+					if (String(path) === join(fresh, "settings.json")) {
+						fs.writeFileSync(path, "{");
+						throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC", syscall: "write", path: String(path) });
+					}
+					return (fs.writeFileSync as (...args: unknown[]) => void)(path, ...rest);
+				}) as typeof fs.writeFileSync,
+			},
+		};
+		const p = run(["--home", fresh], partial) as Extract<LauncherResult, { kind: "exit" }>;
+		assert.equal(p.code, 1);
+		assert.ok(p.stderr.includes("ENOSPC") && p.stderr.includes(join(fresh, "settings.json")), p.stderr);
+		assert.ok(fs.existsSync(join(fresh, "settings.json")), "partial file kept under D6");
+	});
+
 	it("another write error exits 1 naming settings.json and removes the home created in this run", () => {
 		const s = sandbox();
 		const fresh = join(s.root, "fresh");
@@ -159,6 +203,8 @@ describe("launcher: default settings for a new home (seed S1, S2)", () => {
 			assert.match(r.stderr, /^brigadev: /);
 			assert.ok(r.stderr.includes(assetPath(s)), r.stderr);
 			assert.equal(fs.existsSync(isolatedDir(s)), false, String(content));
+			copyFileSync(join(REPO, "assets", "launcher-settings.json"), assetPath(s));
+			assert.match(launch(s, []).stderr, /created a new home/, "the hint appears once the asset is fixed");
 		}
 	});
 
