@@ -33,6 +33,9 @@
 
 - `bg_start` runs its command with Git Bash on Windows. Pi 1.9.1 passes the command there in `PI_BASH_COMMAND` (`commandTransport: "env"`, with a runner script in the shell's arguments), and `bg_start` appended it as an argument the runner never reads, so nothing ran.
 - The runner's review brief and ledger give R5 a reason ("changes a UI file") instead of `undefined`.
+- The guard reads a quote inside a double-quoted `${…}` as bash does: in `echo "${U-'"'}"; git push --force`, the `"` between the single quotes no longer ends the double quotes, which hid the push (and a `$(…)` after it) from the guard and the runner. dash (Debian's `/bin/sh`) reads those single quotes as text, so `"${U-'}"; rm f; echo "'}"` runs `rm f` there: the guard also judges that reading.
+- The guard joins line continuations as bash does before reading words: `$\<newline>{X} git push` is `${X} git push`, and `"$\<newline>(rm f)"` runs `rm f`. A comment still ends at its line.
+- A protected-path write behind a `${…}` or backtick name that holds a blank, quote, or separator (`${X:-a b} tee ~/.zshrc`, `` `true; true` tee ~/.zshrc ``) asks, as the classifier and the evidence check already read them.
 
 ## [0.31.0] - 2026-12-02
 

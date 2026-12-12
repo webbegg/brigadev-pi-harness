@@ -135,7 +135,9 @@ const SPLITS_OR_QUOTES = /[\s;&|()<>'"\\`]/;
 function variableEnd(text: string, i: number): number {
 	if (text[i] !== "$") return -1;
 	if (text[i + 1] === "{") {
-		const end = opaqueEnd(text, i);
+		// `braceEnd`, as bash ends it (`${X:-{a}` at the first `}`), and linear on runs of unclosed ones: a body that holds a quote, a
+		// backtick, or `$(` is no variable whichever `}` ends it.
+		const end = braceEnd(text, i);
 		return text[end - 1] === "}" && end - 1 > i + 2 && !SPLITS_OR_QUOTES.test(text.slice(i + 2, end - 1)) ? end : -1;
 	}
 	const name = /^[A-Za-z_][A-Za-z0-9_]*/.exec(text.slice(i + 1))?.[0];
@@ -163,33 +165,99 @@ function opaqueEnd(text: string, i: number): number {
 	};
 	if (ch === "\\") return Math.min(i + 2, text.length);
 	if (ch === "'") return scan(i + 1, "'", false);
-	if (ch === '"') return scan(i + 1, '"', true);
+	if (ch === '"') return dquoteEnd(text, i);
 	if (ch === "`") return scan(i + 1, "`", true);
 	if (ch === "$" && text[i + 1] === "'") return scan(i + 2, "'", true);
 	if (ch === "$" && text[i + 1] === "{") return scan(i + 2, "}", true, "{");
 	return -1;
 }
 
+/** Index just past the next unescaped `"` after the one at `i`. Unclosed: the end. */
+function plainDquoteEnd(text: string, i: number): number {
+	for (let j = i + 1; j < text.length; j++) {
+		if (text[j] === "\\") j++;
+		else if (text[j] === '"') return j + 1;
+	}
+	return text.length;
+}
+
+/**
+ * Index just past the double-quoted string that opens at `i`: a `"` in a closed `${…}` in it does not close it (`"${U-'"'}"`), as in
+ * bash. A `"` in a `$(…)` or backtick still does here (callers that need those read them whole), which keeps nested ones linear.
+ * Unclosed, or holding an unclosed `${` (bash finds no end there either): the end. Only `collapseExpansions` asks, for readings
+ * judged beside the original text, and this keeps runs of unclosed ones (`"${"${…`) linear.
+ */
+function dquoteEnd(text: string, i: number): number {
+	for (let j = i + 1; j < text.length; j++) {
+		const c = text[j];
+		if (c === "\\") j++;
+		else if (c === '"') return j + 1;
+		else if (c === "$" && text[j + 1] === "{") {
+			const end = closedBraceEnd(text, j);
+			if (end < 0) return text.length;
+			j = end - 1;
+		}
+	}
+	return text.length;
+}
+
 /**
  * Index just past the `}` closing the `${` at `i`, as bash finds it: a `}` in quotes, a backtick, `$(…)`, or `$'…'` does not close it
- * (`${X:+'}'}`); a nested `${…}` holds its own. Single quotes and `$'…'` are text inside double quotes. Unclosed: the end.
+ * (`${X:+'}'}`), also inside double quotes (`"${U-'"'}"`); a nested `${…}` holds its own. Unclosed: the end.
+ *
+ * With `literals`, as dash reads a double-quoted `${…}`: its single quotes are text, and their indexes are added to `literals`.
  */
-function braceEnd(text: string, i: number, dquote: boolean): number {
+function braceEnd(text: string, i: number, literals?: number[]): number {
+	if (literals) return braceScan(text, i, literals);
+	if (braceEnds.text !== text) braceEnds = { text, ends: new Map() };
+	return braceEnds.ends.get(i) ?? braceScan(text, i, undefined, braceEnds.ends);
+}
+
+/**
+ * The ends `braceEnd` found in the last text it read, by the index of their `${`: a scan also finds the end of each `${` nested at its own
+ * level (the same rules read it from there), so a run of unclosed ones (`"${"${…`) is scanned once, not once each.
+ */
+let braceEnds: { text: string; ends: Map<number, number> } = { text: "", ends: new Map() };
+
+function braceScan(text: string, i: number, literals?: number[], ends?: Map<number, number>): number {
 	let depth = 1;
+	const open: number[] = [];
+	const done = (end: number) => {
+		if (ends) for (const at of [i, ...open]) ends.set(at, end);
+		return end;
+	};
 	for (let j = i + 2; j < text.length; j++) {
 		const c = text[j];
 		if (c === "\\") j++;
-		else if (c === '"' || c === "`" || (!dquote && (c === "'" || (c === "$" && text[j + 1] === "'")))) j = opaqueEnd(text, j) - 1;
+		else if (literals && c === "'") literals.push(j);
+		// A nested double-quoted string ends at its next `"`, not through `dquoteEnd`: that one calls this, and the two would rescan nested
+		// unclosed ones (`"${"${…`) without end.
+		else if (c === '"') j = plainDquoteEnd(text, j) - 1;
+		else if (c === "`" || (!literals && (c === "'" || (c === "$" && text[j + 1] === "'")))) j = opaqueEnd(text, j) - 1;
 		else if (c === "$" && text[j + 1] === "(") {
 			const end = substitutionEnd(text, j + 2);
-			if (end === -1) return text.length;
+			if (end === -1) return done(text.length);
 			j = end - 1;
 		} else if (c === "$" && text[j + 1] === "{") {
 			depth++;
+			open.push(j);
 			j++;
-		} else if (c === "}" && --depth === 0) return j + 1;
+		} else if (c === "}") {
+			if (--depth === 0) return done(j + 1);
+			const at = open.pop();
+			if (ends && at !== undefined) ends.set(at, j + 1);
+		}
 	}
-	return text.length;
+	return done(text.length);
+}
+
+/**
+ * `braceEnd` of the `${` at `i` when a `}` closes it, else -1. An unclosed one is read as before, character by character: bash finds no
+ * end there and runs nothing after it, but a guard that misjudged its end would hide what follows.
+ */
+function closedBraceEnd(text: string, i: number): number {
+	const end = braceEnd(text, i);
+	return end - 1 > i + 1 && text[end - 1] === "}" ? end : -1;
 }
 
 /** The dynamic word `collapseExpansions` puts in place of a backtick or `${…}`: `tokenize` marks it `dynamic`. */
@@ -208,7 +276,7 @@ export const LITERAL_PATH = /^\/[^$`]*[^/$`]$/;
 export function leadingExpansionRest(word: string): string | undefined {
 	let end = -1;
 	if (word[0] === "`") end = opaqueEnd(word, 0);
-	else if (word.startsWith("${")) end = braceEnd(word, 0, false);
+	else if (word.startsWith("${")) end = braceEnd(word, 0);
 	else if (word[0] === "$") end = variableEnd(word, 0);
 	const closed = end > 1 && (word[0] !== "$" || word[1] !== "{" || word[end - 1] === "}") && (word[0] !== "`" || word[end - 1] === "`");
 	return closed && end < word.length ? word.slice(end) : undefined;
@@ -227,7 +295,8 @@ export function leadingExpansionRest(word: string): string | undefined {
  * - `"word"`: the whole word is read as one dynamic word when anything but a `/` path follows them (`$X"rm" f` reads `${_} f`), as
  *   `tokenize` joins `$X"rm"` into the one variable `$Xrm`.
  */
-export function collapseExpansions(text: string, detach: boolean | "word" = false): string {
+export function collapseExpansions(unjoined: string, detach: boolean | "word" = false): string {
+	const text = joinContinuations(unjoined);
 	// Chunks, not one string: a word read as one dynamic word drops what it emitted (linear time on long commands).
 	const out: string[] = [];
 	let dquote = false;
@@ -265,7 +334,7 @@ export function collapseExpansions(text: string, detach: boolean | "word" = fals
 		const quoted = !dquote && (ch === "'" || (ch === "$" && text[i + 1] === "'"));
 		const collapsible = (ch === "`" && !dquote) || (ch === "$" && text[i + 1] === "{");
 		if (ch === "\\" || quoted || collapsible || (dquote && ch === "`")) {
-			const end = ch === "$" && text[i + 1] === "{" ? braceEnd(text, i, dquote) : opaqueEnd(text, i);
+			const end = ch === "$" && text[i + 1] === "{" ? braceEnd(text, i) : opaqueEnd(text, i);
 			const body = text.slice(ch === "$" ? i + 2 : i + 1, end - 1);
 			const splits = SPLITS_OR_QUOTES.test(ch === "$" ? body : body.replace(/[ \t]/g, ""));
 			const closed = collapsible && text[end - 1] === (ch === "$" ? "}" : "`") && end - 1 > i;
@@ -322,13 +391,74 @@ function onlyExpansions(text: string): boolean {
 	while (j < to) {
 		let end = -1;
 		if (text[j] === "`") end = opaqueEnd(text, j);
-		else if (text[j] === "$" && text[j + 1] === "{") end = braceEnd(text, j, true);
+		else if (text[j] === "$" && text[j + 1] === "{") end = braceEnd(text, j);
 		else if (text[j] === "$" && text[j + 1] === "(") end = substitutionEnd(text, j + 2);
 		else if (text[j] === "$") end = variableEnd(text, j);
 		if (end <= j || end > to) return false;
 		j = end;
 	}
 	return to > 0;
+}
+
+/**
+ * The text with its line continuations (`\` and a newline, the `\` not itself escaped) removed, as bash's lexer removes them before it
+ * reads words (`$\<newline>{X}` is `${X}`), and its `origins`: the index in `text` of each character kept. No quote or comment is
+ * tracked, so it also joins what bash keeps: one in single quotes, and one that ends a comment (`true # \<newline>rm f` runs `rm f`,
+ * also in a `bash -c '…'` script). Callers read the joined text beside the original one, never instead of it.
+ */
+function joinWithOrigins(text: string): { joined: string; origins: number[] } {
+	const out: string[] = [];
+	const origins: number[] = [];
+	for (let i = 0; i < text.length; i++) {
+		if (text[i] === "\\" && text[i + 1] === "\n") {
+			i++;
+			continue;
+		}
+		out.push(text[i]);
+		origins.push(i);
+		if (text[i] === "\\" && i + 1 < text.length) {
+			out.push(text[++i]);
+			origins.push(i);
+		}
+	}
+	return { joined: out.join(""), origins };
+}
+
+/** The text with its line continuations removed, as bash's lexer removes them (`joinWithOrigins`): a reading beside the original. */
+export function joinContinuations(text: string): string {
+	return text.includes("\\\n") ? joinWithOrigins(text).joined : text;
+}
+
+/**
+ * The text as dash (Debian's /bin/sh) reads it, when that differs from bash: dash reads the single quotes in a double-quoted `${…}` as
+ * text, so `"${U-'}"; rm f; echo "'}"` runs `rm f` there and not in bash. Those quotes become `_` in the text as given (its line
+ * continuations and heredocs kept); callers read it beside the bash one, never instead of it. The text itself when there are none.
+ * A double-quoted `$(…)` or backtick is read when its own text is.
+ */
+export function dashReading(unjoined: string): string {
+	if (!unjoined.includes("${") || !unjoined.includes("'")) return unjoined;
+	const { joined: text, origins } = unjoined.includes("\\\n") ? joinWithOrigins(unjoined) : { joined: unjoined, origins: undefined };
+	const literals: number[] = [];
+	let dquote = false;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		if (ch === "\\") i++;
+		else if (dquote) {
+			if (ch === '"') dquote = false;
+			else if (ch === "$" && text[i + 1] === "{") i = braceEnd(text, i, literals) - 1;
+			else if (ch === "`") i = opaqueEnd(text, i) - 1;
+			else if (ch === "$" && text[i + 1] === "(") {
+				const end = substitutionEnd(text, i + 2);
+				i = (end === -1 ? text.length : end) - 1;
+			}
+		} else if (ch === '"') dquote = true;
+		else if (ch === "'" || ch === "`" || (ch === "$" && text[i + 1] === "'")) i = opaqueEnd(text, i) - 1;
+		else if (ch === "$" && text[i + 1] === "{") i = braceEnd(text, i) - 1;
+	}
+	if (literals.length === 0) return unjoined;
+	const chars = unjoined.split("");
+	for (const at of literals) chars[origins ? origins[at] : at] = "_";
+	return chars.join("");
 }
 
 /** Index just past the unquoted word that goes on at `from`. */
@@ -692,6 +822,24 @@ export function hiddenSubstitutions(text: string): string[] {
 		}
 		if (dquote) {
 			if (ch === '"') dquote = false;
+			// A `${…}` matches its braces with its own quotes, so a `"` in it does not end these (`"${U-'"'}$(rm f)"`). Each `$(…)` and
+			// backtick in it runs, also in its single quotes, which bash keeps as text there (`"${U-'$(rm f)'}"`).
+			else if (ch === "$" && text[i + 1] === "{" && closedBraceEnd(text, i) > 0) {
+				const end = closedBraceEnd(text, i);
+				for (let j = i + 2; j < end - 1; j++) {
+					if (text[j] === "\\") j++;
+					else if (text[j] === "$" && text[j + 1] === "(") {
+						const close = substitutionEnd(text, j + 2);
+						found.push(text.slice(j + 2, close === -1 ? end - 1 : close - 1));
+						if (close !== -1) j = close - 1;
+					} else if (text[j] === "`") {
+						const close = opaqueEnd(text, j);
+						found.push(text.slice(j + 1, close - 1));
+						j = close - 1;
+					}
+				}
+				i = end - 1;
+			}
 			// arithmeticEnd does not skip quotes or backticks as bash does: arithmetic that holds them may be a substitution.
 			else if (ch === "$" && text[i + 1] === "(" && text[i + 2] === "(" && arithmeticEnd(text, i + 3) !== -1) {
 				if (/['"`\\]/.test(text.slice(i + 3, arithmeticEnd(text, i + 3) - 2))) found.push(text.slice(i + 3));
@@ -965,6 +1113,13 @@ export function tokenize(command: string, options: { redirections?: boolean } = 
 				const stop = end === -1 ? command.length : end;
 				current += command.slice(i, stop);
 				i = stop - 1;
+			} else if (quote === '"' && ch === "$" && command[i + 1] === "{" && closedBraceEnd(command, i) > 0) {
+				// A closed `${…}` matches its braces with its own quotes, as bash reads it: a `"` in it (`"${U-'"'}"`) does not close this one.
+				// A variable when it holds no blank, quote, or separator; otherwise a literal, as before (`collapseExpansions` reads those).
+				const end = closedBraceEnd(command, i);
+				plain(i);
+				current += command.slice(i, end);
+				i = end - 1;
 			} else {
 				current += ch;
 				if (quote === '"') plain(i);
@@ -1988,15 +2143,32 @@ export function classifyCommand(command: string): CommandMatch[] {
 	// Each is also read with its backticks and `${…}` collapsed to one dynamic word (`collapseExpansions`): the command after one runs.
 	// A push's remote and ref are part of its key: a reading that shows another push keeps it, so the guard checks where each one lands.
 	const readings: Array<[string, boolean, boolean]> = blanked === command ? [[command, false, false]] : [[command, true, false], [blanked, false, false]];
+	// Also with its line continuations joined (`$\<newline>{X} git push` is `${X} git push`): beside the text as given, where a comment's
+	// still ends its line.
+	for (const [text, commentWords] of [...readings]) {
+		const joined = joinContinuations(text);
+		if (joined !== text) readings.push([joined, commentWords, false]);
+	}
+	// Also as dash reads it, when that differs (`dashReading`): a script may be run by `sh`. Like a collapsed reading, it leaves what a
+	// substitution runs to the bash one, which reads each with its own readings (no blow-up with nesting).
+	const dashed = new Set<string>();
+	for (const [text, commentWords] of [...readings]) {
+		const dash = dashReading(text);
+		if (dash === text) continue;
+		readings.push([dash, commentWords, false]);
+		dashed.add(dash);
+	}
 	for (const [text, commentWords] of [...readings]) {
 		const collapsed = collapseExpansions(blankHeredocs(text), true);
 		if (collapsed !== blankHeredocs(text)) readings.push([collapsed, commentWords, true]);
 	}
+	// What a substitution runs is classified once per call, however many readings hold it.
+	const inner = new Map<string, CommandMatch[]>();
 	const [[first, firstWords], ...others] = readings;
-	const matches = classifyText(first, firstWords);
+	const matches = classifyText(first, firstWords, false, false, inner);
 	const seen = new Set(matches.map(matchKey));
 	for (const [text, commentWords, collapsed] of others) {
-		for (const match of classifyText(text, commentWords, collapsed)) {
+		for (const match of classifyText(text, commentWords, collapsed, collapsed || dashed.has(text), inner)) {
 			if (seen.has(matchKey(match))) continue;
 			seen.add(matchKey(match));
 			matches.push(match);
@@ -2008,7 +2180,7 @@ export function classifyCommand(command: string): CommandMatch[] {
 const matchKey = (match: CommandMatch) => `${match.kind}\u0000${match.reason}\u0000${match.commit ? 1 : 0}\u0000${match.elsewhere ? 1 : 0}\u0000${match.push ? `push:${match.push.remote ?? ""}:${match.push.ref ?? ""}` : ""}`;
 
 /** `commentWords`: the text still holds its comments (the raw reading), so a plain push ends at a word that begins with `#`. */
-function classifyText(command: string, commentWords: boolean, collapsed = false): CommandMatch[] {
+function classifyText(command: string, commentWords: boolean, collapsed = false, skipSubstitutions = collapsed, inner = new Map<string, CommandMatch[]>()): CommandMatch[] {
 	const matches: CommandMatch[] = [];
 	let moved = false;
 	const text = blankHeredocs(command);
@@ -2028,9 +2200,11 @@ function classifyText(command: string, commentWords: boolean, collapsed = false)
 	}
 	// What a backtick or a quoted `$(…)` runs is a command too (#104). Its order against a move is unknown, and a push in it or beside it is not plain.
 	// The collapsed reading leaves them to the original one, which reads each with its own collapsed reading (no blow-up with nesting).
-	for (const inner of collapsed ? [] : hiddenSubstitutions(text)) {
+	for (const substitution of skipSubstitutions ? [] : hiddenSubstitutions(text)) {
 		pushOnly = false;
-		const found = classifyCommand(inner);
+		if (!inner.has(substitution)) inner.set(substitution, classifyCommand(substitution));
+		// A copy: the marks below belong to this reading.
+		const found = structuredClone(inner.get(substitution) ?? []);
 		for (const match of found) markElsewhere(match);
 		// Its order against an export is unknown too: an exported hook variable anywhere in the line applies to it.
 		if (hookEnv) addHooksBypass(found);

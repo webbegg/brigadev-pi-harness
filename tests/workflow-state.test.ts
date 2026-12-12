@@ -1,9 +1,19 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { after, before, test } from "node:test";
 import * as bus from "../lib/bus.ts";
 import { BUS, CHANNELS, createBus, publish } from "../lib/bus.ts";
 import workflowState from "../extensions/workflow-state.ts";
 import { createFakeCtx, createFakePi } from "./helpers/fake-pi.ts";
+
+// The extension is inert in a child session (BRIGADEV_CHILD=1), which a subagent running these tests is: start from no BRIGADEV_* at all.
+const savedEnv = { ...process.env };
+before(() => {
+	for (const key of Object.keys(process.env)) if (key.startsWith("BRIGADEV_")) delete process.env[key];
+});
+after(() => {
+	for (const key of Object.keys(process.env)) if (key.startsWith("BRIGADEV_")) delete process.env[key];
+	Object.assign(process.env, savedEnv);
+});
 
 const on = (pi: ReturnType<typeof createFakePi>, channel: string) => pi.emitted.filter((e) => e.channel === channel).map((e) => e.data as any);
 

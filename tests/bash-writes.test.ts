@@ -313,6 +313,28 @@ describe("bash write targets: cd scope", () => {
 	});
 });
 
+describe("bash write targets: line continuations and quotes in a double-quoted ${…} (guard brace gaps)", () => {
+	it("reads the command after a split or quoted ${…} as bash and sh do", () => {
+		for (const command of ["$\\\n{X} tee /etc/zz", '"$\\\n{X}" tee /etc/zz', "${X\\\n} tee /etc/zz", "echo x | $\\\n{P} tee /etc/zz", 'echo "${U-\'"\'}"; tee /etc/zz', '"${U-\'"\'}" tee /etc/zz', 'echo "${U-\'}"; tee /etc/zz; echo "\'}"', 'echo "${U-\'"\'}$(touch /etc/zz)"']) {
+			assert.ok(targets(command).includes("/etc/zz"), JSON.stringify(command));
+		}
+	});
+
+	it("reads a ${…} name that holds a blank or quote as one dynamic word, as the classifier does", () => {
+		for (const command of ['"${X:-a b}" tee /etc/zz', "${X:-a b} tee /etc/zz", "${X:+'}'} tee /etc/zz", "`true; true` tee /etc/zz", "cd /etc && ${X:-a b} tee zz"]) {
+			assert.ok(targets(command).includes("/etc/zz"), command);
+		}
+		assert.deepEqual(targets("echo ${X:-a b} > /tmp/o"), ["/tmp/o"], "no target twice");
+	});
+
+	// Round 2 (verify B2): a comment that ends in a backslash still ends its line, so the substitution on the next one runs.
+	it("reads a substitution on the line after a comment that ends in a backslash", () => {
+		for (const command of ['true # \\\necho "$(tee /etc/zz)"', "true # \\\necho `tee /etc/zz`", "bash -c 'true # \\\ntee /etc/zz'"]) {
+			assert.ok(targets(command).includes("/etc/zz"), JSON.stringify(command));
+		}
+	});
+});
+
 describe("bash write targets: conditionals and cd scope", () => {
 	it("keeps a real redirect after an arithmetic or [[ ]] test", () => {
 		assert.deepEqual(targets("(( x > 1 )) && echo y > README.md"), ["/proj/README.md"]);

@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { blankHeredocs, classifyCommand, collapseExpansions, COMMAND_KIND, commitDirectory, HOOKS_BYPASS_REASON, HOOKS_PATH_REASON, segmentDirectories, shellComments, tokenize, unwrap } from "../lib/command-classifier.ts";
+import { extractWriteTargets } from "../lib/bash-writes.ts";
+import { blankHeredocs, classifyCommand, collapseExpansions, COMMAND_KIND, commitDirectory, dashReading, HOOKS_BYPASS_REASON, HOOKS_PATH_REASON, joinContinuations, segmentDirectories, shellComments, tokenize, unwrap } from "../lib/command-classifier.ts";
 
 const kinds = (command: string) => classifyCommand(command).map((m) => m.kind);
 const hardDenied = (command: string) => classifyCommand(command).some((m) => m.hardDeny);
@@ -1225,6 +1226,82 @@ describe("a command name that only holds substitutions or variables", () => {
 		const { checkKind } = await import("../lib/evidence.ts");
 		assert.equal(checkKind("`true` npm test"), undefined);
 		assert.equal(checkKind('"$(echo echo)" npm test'), undefined);
+	});
+});
+
+describe("line continuations and quotes inside a double-quoted ${…} (guard brace gaps)", () => {
+	// Bash joins `\<newline>` before it reads words (not in single quotes): `$\<newline>{X}` is `${X}`.
+	it("reads an expansion split by a line continuation as the expansion", () => {
+		for (const command of ["$\\\n{X} git push --force origin main", '"$\\\n{X}" git push --force origin main', "${X\\\n} git push --force origin main", "$\\\n{X}git push --force origin main", "$\\\nX git push --force origin main", "$X\\\nY git push --force origin main"]) {
+			assert.deepEqual(kinds(command), [COMMAND_KIND.DESTRUCTIVE], JSON.stringify(command));
+		}
+		assert.deepEqual(kinds('echo "$\\\n(rm -rf build)"'), [COMMAND_KIND.DESTRUCTIVE], "a $( split by a continuation in double quotes runs");
+		assert.deepEqual(tokenize(joinContinuations("$\\\n{X} tee f"))[0].dynamic, [0]);
+		assert.deepEqual(tokenize("'a\\\nb' c")[0].argv, ["a\\\nb", "c"], "tokenize itself joins nothing in single quotes (the joined text is another reading)");
+		// A comment does not continue on the next line: the next line runs.
+		assert.deepEqual(kinds("echo a # note \\\ngit push --force origin main"), [COMMAND_KIND.DESTRUCTIVE]);
+	});
+
+	// Round 1 (R1-001): joined wherever they are, so no quote misread before one (a `"` in a `${…}`, an apostrophe in a comment) keeps it.
+	it("joins a continuation after any quote, brace, or comment", () => {
+		for (const command of ['echo "${U-\'"\'}"; $\\\n{X} git push --force origin main', "echo it's # it's\n$\\\n{X} git push --force origin main", "echo 'a' \"b\" $'c' `d`; $\\\n{X} git push --force origin main"]) {
+			assert.deepEqual(kinds(command), [COMMAND_KIND.DESTRUCTIVE], JSON.stringify(command));
+		}
+		assert.equal(joinContinuations("a\\\nb 'c\\\nd' \"e\\\nf\" $'g\\\nh'"), "ab 'cd' \"ef\" $'gh'", "in single quotes too: only their text changes");
+		assert.equal(joinContinuations("a\\\\\nb"), "a\\\\\nb", "an escaped backslash before a newline is no continuation");
+		assert.equal(joinContinuations("a\\\\\\\nb"), "a\\\\b");
+		assert.equal(joinContinuations("plain"), "plain");
+	});
+
+	// Round 2 (verify B1, B2): one that ends a comment ends its line, also in a `bash -c` or `eval` script: the next line runs.
+	it("still reads the line after a comment that ends in a backslash, in a script or a substitution too", () => {
+		for (const command of ["bash -c 'true # \\\ngit push --force origin main'", "bash -c 'true # \\\nrm -rf build'", "eval 'echo # \\\ngit push --force origin main'", "sh -c 'true # \\\necho \"$(git push --force origin main)\"'", "bash -c 'true # \\\ngh pr merge 1'", 'true # \\\necho "$(rm -rf build)"', "true # \\\necho `rm -rf build`"]) {
+			assert.deepEqual(kinds(command), kinds(command.replace(" # \\\n", "\n")), JSON.stringify(command));
+			assert.notDeepEqual(kinds(command), [], JSON.stringify(command));
+		}
+	});
+
+	// Review round 1 (R1-001, R3-001): a script or substitution only dash runs still gets its own readings.
+	it("reads a script that only the dash reading runs with its own readings", () => {
+		assert.deepEqual(kinds("echo \"${U-'}\"; sh -c '${X:-a b} git push --force origin main'; echo \"'}\""), [COMMAND_KIND.DESTRUCTIVE]);
+		assert.deepEqual(kinds("echo \"${U-'}\"; sh -c '$\\\n{X} git push --force origin main'; echo \"'}\""), [COMMAND_KIND.DESTRUCTIVE]);
+		assert.ok(extractWriteTargets("echo \"${U-'}\"; sh -c '${X:-a b} tee /etc/zz'; echo \"'}\"", "/w").includes("/etc/zz"));
+	});
+
+	it("dashReading turns only the single quotes dash reads as text into _, in the text as given", () => {
+		assert.equal(dashReading('echo "${U-\'}"; rm f; echo "\'}"'), 'echo "${U-_}"; rm f; echo "\'}"', "not the one outside a ${…}");
+		assert.equal(dashReading('echo "${U-\\\n\'}" x'), 'echo "${U-\\\n_}" x', "continuations kept");
+		for (const text of ["echo '${U}'", 'echo ${U-\'}\'}', 'echo "$(echo \'}\')"', 'echo "${U}" \'x\'', "plain"]) assert.equal(dashReading(text), text, text);
+		// A heredoc's delimiter line stays as it is, so the reading keeps the heredoc where it ends.
+		assert.deepEqual(kinds("cat <<'EOF'\nx\\\nEOF\necho \"${U-'}\"; git push --force origin main; echo \"'}\""), [COMMAND_KIND.DESTRUCTIVE]);
+	});
+
+	it("stays fast on runs of unclosed braces and nested readings (R1-002, R4-001)", () => {
+		for (const text of ['"${'.repeat(20000), `${'"${'.repeat(20000)}}`, '"${"'.repeat(10000), "${".repeat(20000), "$\\\n{X} ".repeat(2000), `sh -c ${"'echo \"${U-'\"'}\" $(".repeat(8)}`]) {
+			const start = performance.now();
+			classifyCommand(text);
+			extractWriteTargets(text, "/w");
+			assert.ok(performance.now() - start < 3000, `${JSON.stringify(text.slice(0, 12))}… x${text.length}: ${Math.round(performance.now() - start)} ms`);
+		}
+	});
+
+	// Bash matches a double-quoted `${…}`'s braces with its single quotes as quotes: `"${U-'"'}"` is one word, and the command after it runs.
+	it("does not let a quote inside a double-quoted ${…} end the double quotes", () => {
+		for (const command of ['echo "${U-\'"\'}"; git push --force origin main', 'echo "${U:-\'"\'}" && git push --force origin main', 'echo "${U-"a b"}"; git push --force origin main', '"${U-\'"\'}"git push --force origin main']) {
+			assert.deepEqual(kinds(command), [COMMAND_KIND.DESTRUCTIVE], command);
+		}
+		assert.deepEqual(kinds('echo "${U-\'"\'}$(rm -rf build)"'), [COMMAND_KIND.DESTRUCTIVE], "a $(…) after it runs");
+		assert.deepEqual(kinds('echo "${U-\'$(rm -rf build)\'}"'), [COMMAND_KIND.DESTRUCTIVE], "single quotes do not stop a $(…) in it");
+		assert.deepEqual(tokenize('echo "${U-\'"\'}"; ls')[0].argv, ["echo", "${U-'\"'}"]);
+		assert.deepEqual(tokenize('"${X}" tee f')[0].dynamic, [0], "a plain variable is still dynamic");
+		assert.deepEqual(tokenize('"${X:-a b}" tee f')[0].dynamic ?? [], [], "one holding a blank is collapsed by its caller, as before");
+		assert.deepEqual(kinds('echo "${U:-\'}\'}"; ls'), []);
+	});
+
+	// dash (Debian's /bin/sh) reads those single quotes as text: `${U-'}` ends at the first `}`, so both readings are judged.
+	it("also reads the single quotes in a double-quoted ${…} as text, as sh does", () => {
+		assert.deepEqual(kinds('echo "${U-\'}"; git push --force origin main; echo "\'}"'), [COMMAND_KIND.DESTRUCTIVE]);
+		assert.deepEqual(kinds(`sh -c 'echo "\${U-'"'"'}"; rm -rf build; echo "'"'"'}"'`), [COMMAND_KIND.DESTRUCTIVE]);
 	});
 });
 
