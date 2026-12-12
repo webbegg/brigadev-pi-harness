@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-12
+
 ### Changed
 
 - **Renamed to brigadev.** The repository is now `webbegg/brigadev` (GitHub redirects `webbegg/brigadev-pi-harness`) and the package `brigadev` (was `brigadev-harness`). Install with `npm i -g github:webbegg/brigadev` or `pi install git:github.com/webbegg/brigadev`. The launcher still treats the old names in a `settings.json` as brigadev, so existing installs keep working and nothing loads twice. To move a global install, run `npm rm -g brigadev-harness` first: both packages provide the `brigadev` command. Session entries and the status key keep the old name, so a saved `/brigadev:harness off` still applies.

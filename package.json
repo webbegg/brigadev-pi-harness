@@ -1,6 +1,6 @@
 {
 	"name": "brigadev",
-	"version": "0.32.0",
+	"version": "0.33.0",
 	"description": "Opinionated Pi harness: ODD workflow orchestrator, focused subagents with per-agent model routing, cost visibility, 4R review, safety guard, and delivery skills.",
 	"license": "MIT",
 	"type": "module",
