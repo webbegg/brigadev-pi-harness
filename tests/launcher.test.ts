@@ -1,0 +1,340 @@
+import assert from "node:assert/strict";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import * as fs from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { LAUNCHER_PACKAGE_ENV, PI_SUBCOMMANDS, run, type LauncherDeps, type LauncherResult } from "../lib/launcher.mjs";
+
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+interface Sandbox {
+	root: string;
+	home: string;
+	brigadevHome: string;
+	cwd: string;
+	packageRoot: string;
+	bin: string;
+	pi: string;
+}
+
+function sandbox(): Sandbox {
+	const root = mkdtempSync(join(tmpdir(), "brigadev-launcher-"));
+	const home = join(root, "home");
+	const cwd = join(root, "work");
+	const packageRoot = join(root, "pkg");
+	const bin = join(root, "bin");
+	for (const dir of [home, cwd, packageRoot, bin]) mkdirSync(dir, { recursive: true });
+	writeFileSync(join(packageRoot, "package.json"), JSON.stringify({ name: "brigadev-harness" }));
+	const pi = join(bin, "pi");
+	writeFileSync(pi, "#!/bin/sh\nexit 0\n");
+	chmodSync(pi, 0o755);
+	return { root, home, brigadevHome: join(home, ".brigadev"), cwd, packageRoot, bin, pi };
+}
+
+function deps(s: Sandbox, env: NodeJS.ProcessEnv = {}): LauncherDeps {
+	return { env: { PATH: s.bin, ...env }, cwd: s.cwd, homedir: s.home, execPath: "/usr/bin/node", packageRoot: s.packageRoot, fs };
+}
+
+function launch(s: Sandbox, argv: string[], env?: NodeJS.ProcessEnv): Extract<LauncherResult, { kind: "spawn" }> {
+	const result = run(argv, deps(s, env));
+	assert.equal(result.kind, "spawn", `expected a spawn, got ${JSON.stringify(result)}`);
+	return result as Extract<LauncherResult, { kind: "spawn" }>;
+}
+
+function exit(s: Sandbox, argv: string[], env?: NodeJS.ProcessEnv): Extract<LauncherResult, { kind: "exit" }> {
+	const result = run(argv, deps(s, env));
+	assert.equal(result.kind, "exit", `expected an exit, got ${JSON.stringify(result)}`);
+	return result as Extract<LauncherResult, { kind: "exit" }>;
+}
+
+const isolatedDir = (s: Sandbox) => join(s.brigadevHome, ".launcher", "agent");
+const configPath = (s: Sandbox) => join(s.brigadevHome, ".launcher", "config.json");
+const writeSettings = (dir: string, packages: unknown) => {
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ packages }));
+};
+
+describe("launcher: injection (S1)", () => {
+	it("starts Pi with -e <packageRoot> and the args, and flags the injection in the env", () => {
+		const s = sandbox();
+		const r = launch(s, ["-p", "hello"]);
+		assert.equal(r.command, s.pi);
+		assert.deepEqual(r.args, ["-e", s.packageRoot, "-p", "hello"]);
+		assert.equal(r.env[LAUNCHER_PACKAGE_ENV], s.packageRoot);
+		assert.equal(r.env.PI_CODING_AGENT_DIR, isolatedDir(s));
+	});
+
+	it("writes no settings file into the home", () => {
+		const s = sandbox();
+		launch(s, []);
+		assert.equal(fs.existsSync(join(isolatedDir(s), "settings.json")), false);
+	});
+
+	it("removes an inherited injection flag when it does not inject", () => {
+		const s = sandbox();
+		const r = launch(s, ["install", "npm:x"], { [LAUNCHER_PACKAGE_ENV]: "/stale" });
+		assert.equal(r.env[LAUNCHER_PACKAGE_ENV], undefined);
+		assert.ok(!r.args.includes("-e"));
+	});
+
+	it("lib/launcher.mjs imports only node: modules and .mjs files", () => {
+		const text = readFileSync(join(REPO, "lib", "launcher.mjs"), "utf8");
+		const specifiers = [...text.matchAll(/(?:from|import)\s*\(?\s*["']([^"']+)["']/g)].map((m) => m[1]);
+		assert.ok(specifiers.length > 0);
+		for (const spec of specifiers) assert.ok(spec.startsWith("node:") || spec.endsWith(".mjs"), `bad import ${spec}`);
+	});
+});
+
+describe("launcher: home selection (S2)", () => {
+	it("defaults to the isolated home under BRIGADEV_HOME's .launcher folder, overriding PI_CODING_AGENT_DIR", () => {
+		const s = sandbox();
+		const relocated = join(s.root, "relocated");
+		const r = launch(s, [], { BRIGADEV_HOME: ` ${relocated} `, PI_CODING_AGENT_DIR: "/exported" });
+		assert.equal(r.env.PI_CODING_AGENT_DIR, join(relocated, ".launcher", "agent"));
+	});
+
+	it("--link uses an exported PI_CODING_AGENT_DIR, else ~/.pi/agent", () => {
+		const s = sandbox();
+		assert.equal(launch(s, ["--link"], { PI_CODING_AGENT_DIR: join(s.root, "exported") }).env.PI_CODING_AGENT_DIR, join(s.root, "exported"));
+		assert.equal(launch(s, ["--link"]).env.PI_CODING_AGENT_DIR, join(s.home, ".pi", "agent"));
+	});
+
+	it("--home <path>, --home=<path>, and ~ expansion give absolute paths", () => {
+		const s = sandbox();
+		assert.equal(launch(s, ["--home", "rel"]).env.PI_CODING_AGENT_DIR, join(s.cwd, "rel"));
+		assert.equal(launch(s, ["--home=rel2"]).env.PI_CODING_AGENT_DIR, join(s.cwd, "rel2"));
+		assert.equal(launch(s, ["--home", "~/h"]).env.PI_CODING_AGENT_DIR, join(s.home, "h"));
+	});
+
+	it("rejects two home flags, a missing --home value, and a dash value", () => {
+		const s = sandbox();
+		for (const argv of [["--link", "--isolated"], ["--link", "--home", "x"], ["--home"], ["--home", "-p"]]) {
+			assert.equal(exit(s, argv).code, 2, argv.join(" "));
+		}
+	});
+
+	it("flag beats config beats default", () => {
+		const s = sandbox();
+		assert.equal(exit(s, ["home", "link"]).code, 0);
+		assert.equal(launch(s, []).env.PI_CODING_AGENT_DIR, join(s.home, ".pi", "agent"));
+		assert.equal(launch(s, ["--isolated"]).env.PI_CODING_AGENT_DIR, isolatedDir(s));
+	});
+
+	it("home saves link, isolated, and paths (relative saved absolute, ./link as a path, ~ expanded) and prints the active home", () => {
+		const s = sandbox();
+		exit(s, ["home", "rel"]);
+		assert.deepEqual(JSON.parse(readFileSync(configPath(s), "utf8")), { home: join(s.cwd, "rel") });
+		exit(s, ["home", "./link"]);
+		assert.equal(JSON.parse(readFileSync(configPath(s), "utf8")).home, join(s.cwd, "link"));
+		exit(s, ["home", "~/saved"]);
+		assert.equal(JSON.parse(readFileSync(configPath(s), "utf8")).home, join(s.home, "saved"));
+		const shown = exit(s, ["home"]);
+		assert.equal(shown.code, 0);
+		assert.match(shown.stdout, new RegExp(`^path ${join(s.home, "saved")}`));
+		exit(s, ["home", "isolated"]);
+		assert.match(exit(s, ["home"]).stdout, /^isolated /);
+	});
+
+	it("home keeps unknown config keys", () => {
+		const s = sandbox();
+		mkdirSync(dirname(configPath(s)), { recursive: true });
+		writeFileSync(configPath(s), JSON.stringify({ other: 1 }));
+		exit(s, ["home", "link"]);
+		assert.deepEqual(JSON.parse(readFileSync(configPath(s), "utf8")), { other: 1, home: "link" });
+	});
+
+	it("home usage errors: a launcher flag before it, two arguments, a dash argument", () => {
+		const s = sandbox();
+		for (const argv of [["--link", "home"], ["home", "a", "b"], ["home", "--link"], ["home", "--home=x"]]) {
+			assert.equal(exit(s, argv).code, 2, argv.join(" "));
+		}
+	});
+
+	it("a malformed config.json or a non-string home exits 1 naming the file", () => {
+		const s = sandbox();
+		mkdirSync(dirname(configPath(s)), { recursive: true });
+		for (const body of ["{not json", JSON.stringify({ home: 3 }), "[]"]) {
+			writeFileSync(configPath(s), body);
+			const r = exit(s, []);
+			assert.equal(r.code, 1);
+			assert.ok(r.stderr.includes(configPath(s)));
+		}
+	});
+
+	it("launcher flags are leading only; -- is forwarded after -e", () => {
+		const s = sandbox();
+		assert.deepEqual(launch(s, ["fix", "--link"]).args, ["-e", s.packageRoot, "fix", "--link"]);
+		assert.equal(launch(s, ["fix", "--link"]).env.PI_CODING_AGENT_DIR, isolatedDir(s));
+		assert.deepEqual(launch(s, ["--", "--agent-dir", "x"]).args, ["-e", s.packageRoot, "--", "--agent-dir", "x"]);
+		assert.deepEqual(launch(s, ["--", "home"]).args, ["-e", s.packageRoot, "--", "home"]);
+		assert.deepEqual(launch(s, ["--", "install"]).args, ["-e", s.packageRoot, "--", "install"]);
+	});
+
+	it("--agent-dir before -- is a usage error that names --home and the resume form", () => {
+		const s = sandbox();
+		for (const argv of [["--agent-dir", "x"], ["-p", "hi", "--agent-dir=x"]]) {
+			const r = exit(s, argv);
+			assert.equal(r.code, 2);
+			assert.match(r.stderr, /--home/);
+			assert.match(r.stderr, /--session/);
+		}
+	});
+});
+
+describe("launcher: Pi resolution (S3)", () => {
+	const adjacent = (dir: string, meta: object = { name: "@earendil-works/pi-coding-agent", bin: { pi: "dist/bundle/cli.js" } }) => {
+		mkdirSync(join(dir, "dist", "bundle"), { recursive: true });
+		writeFileSync(join(dir, "package.json"), JSON.stringify(meta));
+		writeFileSync(join(dir, "dist", "bundle", "cli.js"), "");
+	};
+
+	it("BRIGADEV_PI wins; a missing or non-executable one exits 1 naming it", () => {
+		const s = sandbox();
+		const custom = join(s.root, "custom-pi");
+		writeFileSync(custom, "#!/bin/sh\n");
+		chmodSync(custom, 0o755);
+		assert.equal(launch(s, [], { BRIGADEV_PI: custom }).command, custom);
+		chmodSync(custom, 0o644);
+		for (const value of [custom, join(s.root, "missing")]) {
+			const r = exit(s, [], { BRIGADEV_PI: value });
+			assert.equal(r.code, 1);
+			assert.ok(r.stderr.includes(value));
+		}
+	});
+
+	it("pi on PATH comes before the adjacent package", () => {
+		const s = sandbox();
+		adjacent(join(s.packageRoot, "node_modules", "@earendil-works", "pi-coding-agent"));
+		assert.equal(launch(s, []).command, s.pi);
+	});
+
+	it("falls back to the nested, then the sibling adjacent package, run with node", () => {
+		const s = sandbox();
+		const nested = join(s.packageRoot, "node_modules", "@earendil-works", "pi-coding-agent");
+		const sibling = join(s.packageRoot, "..", "@earendil-works", "pi-coding-agent");
+		adjacent(sibling);
+		const viaSibling = launch(s, ["-p", "x"], { PATH: "" });
+		assert.equal(viaSibling.command, "/usr/bin/node");
+		assert.deepEqual(viaSibling.args.slice(0, 1), [join(sibling, "dist", "bundle", "cli.js")]);
+		adjacent(nested);
+		const viaNested = launch(s, [], { PATH: "" });
+		assert.deepEqual(viaNested.args, [join(nested, "dist", "bundle", "cli.js"), "-e", s.packageRoot]);
+	});
+
+	it("rejects an adjacent package with the wrong name or bin", () => {
+		const s = sandbox();
+		const nested = join(s.packageRoot, "node_modules", "@earendil-works", "pi-coding-agent");
+		for (const meta of [{ name: "other", bin: { pi: "dist/bundle/cli.js" } }, { name: "@earendil-works/pi-coding-agent", bin: { pi: "cli.js" } }]) {
+			adjacent(nested, meta);
+			assert.equal(exit(s, [], { PATH: "" }).code, 1);
+		}
+	});
+
+	it("names all three sources when no Pi is found", () => {
+		const s = sandbox();
+		const r = exit(s, [], { PATH: "" });
+		assert.equal(r.code, 1);
+		for (const word of ["BRIGADEV_PI", "PATH", "@earendil-works/pi-coding-agent"]) assert.ok(r.stderr.includes(word), word);
+	});
+});
+
+describe("launcher: first launch (S4)", () => {
+	it("creates a missing isolated home with mode 0700 and prints one hint naming --link and /login", () => {
+		const s = sandbox();
+		const r = launch(s, []);
+		assert.equal(statSync(isolatedDir(s)).mode & 0o777, 0o700);
+		assert.match(r.stderr, /--link/);
+		assert.match(r.stderr, /\/login/);
+		assert.equal(launch(s, []).stderr, "", "no hint once the home exists");
+	});
+
+	it("creates a missing config-saved path home", () => {
+		const s = sandbox();
+		exit(s, ["home", "saved"]);
+		launch(s, []);
+		assert.equal(statSync(join(s.cwd, "saved")).mode & 0o777, 0o700);
+	});
+
+	it("never creates or writes a link home", () => {
+		const s = sandbox();
+		const r = launch(s, ["--link"]);
+		assert.equal(fs.existsSync(join(s.home, ".pi")), false);
+		assert.equal(r.stderr, "");
+	});
+});
+
+describe("launcher: passthrough and declarations (S5)", () => {
+	it("passes Pi subcommands without -e but with the home, also after --link", () => {
+		const s = sandbox();
+		assert.deepEqual([...PI_SUBCOMMANDS], ["install", "remove", "uninstall", "update", "list", "config", "auth", "mcp"]);
+		for (const sub of PI_SUBCOMMANDS) {
+			assert.deepEqual(launch(s, [sub, "x"]).args, [sub, "x"]);
+			const linked = launch(s, ["--link", sub]);
+			assert.deepEqual(linked.args, [sub]);
+			assert.equal(linked.env.PI_CODING_AGENT_DIR, join(s.home, ".pi", "agent"));
+		}
+	});
+
+	const forms = (s: Sandbox): Array<[string, unknown]> => [
+		["npm", "npm:brigadev-harness"],
+		["npm with version", "npm:brigadev-harness@0.31.0"],
+		["git", "git:github.com/webbegg/brigadev-pi-harness"],
+		["https", "https://github.com/webbegg/brigadev-pi-harness"],
+		["http", "http://example.com/x/brigadev-pi-harness.git"],
+		["ssh", "ssh://git@github.com/webbegg/brigadev-pi-harness"],
+		["object", { source: "npm:brigadev-harness" }],
+		["local path", s.packageRoot],
+	];
+
+	it("adds no -e when the home declares brigadev, in every form", () => {
+		for (const [name, entry] of forms(sandbox())) {
+			const s = sandbox();
+			const value = name === "local path" ? s.packageRoot : entry;
+			writeSettings(join(s.home, ".pi", "agent"), ["npm:other", value]);
+			const r = launch(s, ["--link"]);
+			assert.ok(!r.args.includes("-e"), name);
+			assert.equal(r.env[LAUNCHER_PACKAGE_ENV], undefined, name);
+		}
+	});
+
+	it("resolves a local path against the settings file's folder", () => {
+		const s = sandbox();
+		const agent = join(s.home, ".pi", "agent");
+		mkdirSync(agent, { recursive: true });
+		writeSettings(agent, [{ source: "../../../pkg" }]);
+		assert.ok(!launch(s, ["--link"]).args.includes("-e"));
+	});
+
+	it("adds no -e for a project declaration, with one stderr line about trust, unless -na or --no-approve", () => {
+		const s = sandbox();
+		writeSettings(join(s.cwd, ".pi"), ["npm:brigadev-harness"]);
+		launch(s, []); // create the home first so its hint does not mix in
+		const r = launch(s, []);
+		assert.ok(!r.args.includes("-e"));
+		assert.equal(r.stderr.trim().split("\n").length, 1);
+		assert.match(r.stderr, /trust/);
+		for (const flag of ["-na", "--no-approve"]) assert.deepEqual(launch(s, [flag]).args, ["-e", s.packageRoot, flag]);
+	});
+
+	it("ignores unrelated packages and missing, malformed, or non-array settings", () => {
+		const s = sandbox();
+		const agent = join(s.home, ".pi", "agent");
+		mkdirSync(agent, { recursive: true });
+		for (const body of ["{bad", JSON.stringify({ packages: "npm:brigadev-harness" }), JSON.stringify({}), JSON.stringify({ packages: ["npm:brigadev-harness-extra", "git:github.com/x/brigadev-pi-harness-fork", 3] })]) {
+			writeFileSync(join(agent, "settings.json"), body);
+			assert.deepEqual(launch(s, ["--link"]).args, ["-e", s.packageRoot], body);
+		}
+	});
+
+	it("--help and -h print the launcher usage and point to pi --help", () => {
+		const s = sandbox();
+		for (const flag of ["--help", "-h"]) {
+			const r = exit(s, [flag]);
+			assert.equal(r.code, 0);
+			assert.match(r.stdout, /brigadev home/);
+			assert.match(r.stdout, /pi --help/);
+		}
+	});
+});
