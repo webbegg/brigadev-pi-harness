@@ -82,7 +82,8 @@ export function renderHeader(input: HeaderInput, width: number, deps: HeaderDeps
 		const mark = WORDMARK.map((row) => ` ${deps.muted(row.slice(0, WORDMARK_SPLIT))}${dev(row.slice(WORDMARK_SPLIT))}`);
 		const tagline = deps.dim(TAGLINE);
 		const together = ` ${tagline}    ${versions}`;
-		if (deps.visibleWidth(`${mark[0]}${SIDE_GAP}${tagline}`) <= width) rows.push(`${mark[0]}${SIDE_GAP}${tagline}`, `${mark[1]}${SIDE_GAP}${versions}`);
+		const beside = [`${mark[0]}${SIDE_GAP}${tagline}`, `${mark[1]}${SIDE_GAP}${versions}`];
+		if (beside.every((row) => deps.visibleWidth(row) <= width)) rows.push(...beside);
 		else {
 			rows.push(...mark);
 			if (deps.visibleWidth(together) <= width) rows.push(together);

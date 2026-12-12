@@ -59,6 +59,13 @@ describe("renderHeader: wide layout (S1)", () => {
 		assert.equal(lines.length, 5);
 	});
 
+	it("the side text needs 95 columns: beside at 95, under at 94", () => {
+		assert.equal(strip(renderHeader(input(), 95, deps)[0]), ` ${WORDMARK[0]}   ${TAGLINE}`);
+		assert.equal(strip(renderHeader(input(), 94, deps)[0]), ` ${WORDMARK[0]}`);
+		const long = renderHeader(input({ version: "0.32.0-a-very-long-prerelease-name-that-is-wider-than-the-tagline" }), 100, deps);
+		assert.equal(strip(long[0]), ` ${WORDMARK[0]}`, "a versions line wider than the tagline goes under too");
+	});
+
 	it("too narrow for the side text: tagline and versions go under the wordmark, on one line or wrapped", () => {
 		const under = renderHeader(input(), 90, deps);
 		assert.deepEqual(under.slice(0, 2).map(strip), WORDMARK.map((row) => ` ${row}`));
