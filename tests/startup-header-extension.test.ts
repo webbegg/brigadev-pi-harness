@@ -108,7 +108,7 @@ describe("the startup header extension (S2)", () => {
 		}
 	});
 
-	it("a late branch after /brigadev:ui header off changes nothing on screen", async () => {
+	it("a late branch after /brigadev:ui header off sets no header back (Pi's stays)", async () => {
 		const h = harness();
 		header.installStartupHeader(h.pi as never, h.ctx as never);
 		h.mount(h.headers[0]);
