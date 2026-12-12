@@ -77,7 +77,7 @@ describe("the startup header extension (S2)", () => {
 		assert.deepEqual(h.execs, [["git", "rev-parse", "--abbrev-ref", "HEAD"]]);
 		const component = h.mount(h.headers[0]);
 		const before = component.render(200).join("\n");
-		assert.match(before, /██████╗ ██████╗ ██╗ ██████╗/);
+		assert.ok(before.includes("██▄ █▀█ ▀█▀ █▀▀ ▄▀█"), before);
 		const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
 		assert.ok(before.includes(`v${version} · pi `), before);
 		assert.ok(before.includes("◆ proj"), before);
