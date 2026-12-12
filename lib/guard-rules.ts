@@ -482,13 +482,14 @@ export function bashWritesEvidence(command: string, evidenceDirs: readonly strin
  * or a script string runs (`` echo `cp x f` ``, `"$(rm f)"`, `bash -c 'cp x f'`, `eval "rm f"`): `tokenize` keeps those in one word, so
  * they are read through `innerCommands`. A shell that reads its program from stdin counts as a write (fail closed).
  */
-function shellWrites(unspelled: string, depth = 0): boolean {
-	// Also as dash reads it, when that differs (`dashReading`): a script may be run by `sh`.
-	const dash = dashReading(unspelled);
-	return (dash !== unspelled && shellWritesIn(dash, depth)) || shellWritesIn(unspelled, depth);
+function shellWrites(unspelled: string, depth = 0, other = false): boolean {
+	// Also as dash reads it, when that differs (`dashReading`): a script may be run by `sh`. Inside that reading, what it runs is read
+	// once, as it is: the bash reading reads it with its own readings (no blow-up with nesting).
+	const dash = other ? unspelled : dashReading(unspelled);
+	return (dash !== unspelled && shellWritesIn(dash, depth, true)) || shellWritesIn(unspelled, depth, other);
 }
 
-function shellWritesIn(unspelled: string, depth: number): boolean {
+function shellWritesIn(unspelled: string, depth: number, other: boolean): boolean {
 	const text = spellBlanks(unspelled);
 	// File-descriptor duplication (`2>&1`) and `/dev/null` are not writes to a file.
 	const redirected = text.replace(/\d*>&[\d-]*/g, " ").replace(/\d*>>?\s*\/dev\/null/g, " ");
@@ -499,7 +500,7 @@ function shellWritesIn(unspelled: string, depth: number): boolean {
 	if ([...new Set([text, collapseExpansions(text), collapseExpansions(text, "word")])].some(runsDynamicCommandIn)) return true;
 	const { inner, stdinShell } = innerCommands(text);
 	if (stdinShell) return true;
-	return inner.some((next) => depth >= MAX_SUBSTITUTION_DEPTH || shellWrites(blankHeredocs(next), depth + 1));
+	return inner.some((next) => depth >= MAX_SUBSTITUTION_DEPTH || shellWrites(blankHeredocs(next), depth + 1, other));
 }
 
 /**

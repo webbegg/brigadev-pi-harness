@@ -137,21 +137,24 @@ export function extractWriteTargets(command: string, cwd: string): string[] {
 	};
 
 	// Also read with its backticks and `${…}` as one dynamic word, as the classifier reads it (`${X:-a b} tee f` may run `tee f`), and
-	// as dash reads it (`dashReading`): more targets, never fewer. Each other reading's cds end with it.
-	const walk = (text: string, depth = 0) => {
-		const blanked = blankHeredocs(text);
-		const dash = dashReading(blanked);
-		const others = new Set([dash, collapseExpansions(blanked, true), collapseExpansions(dash, true)]);
-		others.delete(blanked);
-		for (const other of others) {
-			const at = dir;
-			walkText(other, depth);
-			dir = at;
+	// as dash reads it (`dashReading`): more targets, never fewer. Each other reading's cds end with it. Inside another reading, the
+	// scripts and substitutions it holds are read once each, as they are: the bash reading reads them with their own readings.
+	const walk = (text: string, depth = 0, other = false) => {
+		if (!other) {
+			const blanked = blankHeredocs(text);
+			const dash = dashReading(blanked);
+			const others = new Set([dash, collapseExpansions(blanked, true), collapseExpansions(dash, true)]);
+			others.delete(blanked);
+			for (const reading of others) {
+				const at = dir;
+				walkText(reading, depth, true);
+				dir = at;
+			}
 		}
-		walkText(text, depth);
+		walkText(text, depth, other);
 	};
 
-	const walkText = (text: string, depth: number) => {
+	const walkText = (text: string, depth: number, other: boolean) => {
 		// Directory to return to at each open `(`: a subshell's cd ends at its `)`.
 		const scopes: Array<string | undefined> = [];
 		// Every directory a segment starts in: where a backtick or quoted `$(…)` runs is one of them.
@@ -216,7 +219,7 @@ export function extractWriteTargets(command: string, cwd: string): string[] {
 				if (script) {
 					// eval runs in this shell, so its cd carries on; a new shell's does not.
 					const outer = dir;
-					walk(script);
+					walk(script, 0, other);
 					if (name !== "eval") dir = outer;
 				}
 			} else {
@@ -230,7 +233,7 @@ export function extractWriteTargets(command: string, cwd: string): string[] {
 		for (const inner of hiddenSubstitutions(blankHeredocs(text))) {
 			for (const from of dirs) {
 				dir = from;
-				walk(inner, depth + 1);
+				walk(inner, depth + 1, other);
 			}
 		}
 		dir = after;

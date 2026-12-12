@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { blankHeredocs, classifyCommand, collapseExpansions, COMMAND_KIND, commitDirectory, HOOKS_BYPASS_REASON, HOOKS_PATH_REASON, segmentDirectories, shellComments, tokenize, unwrap } from "../lib/command-classifier.ts";
+import { extractWriteTargets } from "../lib/bash-writes.ts";
+import { blankHeredocs, classifyCommand, collapseExpansions, COMMAND_KIND, commitDirectory, dashReading, HOOKS_BYPASS_REASON, HOOKS_PATH_REASON, joinContinuations, segmentDirectories, shellComments, tokenize, unwrap } from "../lib/command-classifier.ts";
 
 const kinds = (command: string) => classifyCommand(command).map((m) => m.kind);
 const hardDenied = (command: string) => classifyCommand(command).some((m) => m.hardDeny);
@@ -1237,9 +1238,37 @@ describe("line continuations and quotes inside a double-quoted ${…} (guard bra
 		assert.deepEqual(kinds('echo "$\\\n(rm -rf build)"'), [COMMAND_KIND.DESTRUCTIVE], "a $( split by a continuation in double quotes runs");
 		assert.deepEqual(tokenize("$\\\n{X} tee f")[0].dynamic, [0]);
 		assert.deepEqual(tokenize('"a\\\nb" c')[0].argv, ["ab", "c"], "joined in double quotes too");
-		assert.deepEqual(tokenize("'a\\\nb' c")[0].argv, ["a\\\nb", "c"], "kept in single quotes");
+		assert.deepEqual(tokenize("'a\\\nb' c")[0].argv, ["ab", "c"], "joined in single quotes too (bash keeps them there; only the text changes)");
 		// A comment does not continue on the next line: the next line runs.
 		assert.deepEqual(kinds("echo a # note \\\ngit push --force origin main"), [COMMAND_KIND.DESTRUCTIVE]);
+	});
+
+	// Round 1 (R1-001): joined wherever they are, so no quote misread before one (a `"` in a `${…}`, an apostrophe in a comment) keeps it.
+	it("joins a continuation after any quote, brace, or comment", () => {
+		for (const command of ['echo "${U-\'"\'}"; $\\\n{X} git push --force origin main', "echo it's # it's\n$\\\n{X} git push --force origin main", "echo 'a' \"b\" $'c' `d`; $\\\n{X} git push --force origin main"]) {
+			assert.deepEqual(kinds(command), [COMMAND_KIND.DESTRUCTIVE], JSON.stringify(command));
+		}
+		assert.equal(joinContinuations("a\\\nb 'c\\\nd' \"e\\\nf\" $'g\\\nh'"), "ab 'cd' \"ef\" $'gh'", "in single quotes too: only their text changes");
+		assert.equal(joinContinuations("a\\\\\nb"), "a\\\\\nb", "an escaped backslash before a newline is no continuation");
+		assert.equal(joinContinuations("a\\\\\\\nb"), "a\\\\b");
+		assert.equal(joinContinuations("plain"), "plain");
+	});
+
+	it("dashReading turns only the single quotes dash reads as text into _, in the text as given", () => {
+		assert.equal(dashReading('echo "${U-\'}"; rm f; echo "\'}"'), 'echo "${U-_}"; rm f; echo "\'}"', "not the one outside a ${…}");
+		assert.equal(dashReading('echo "${U-\\\n\'}" x'), 'echo "${U-\\\n_}" x', "continuations kept");
+		for (const text of ["echo '${U}'", 'echo ${U-\'}\'}', 'echo "$(echo \'}\')"', 'echo "${U}" \'x\'', "plain"]) assert.equal(dashReading(text), text, text);
+		// A heredoc's delimiter line stays as it is, so the reading keeps the heredoc where it ends.
+		assert.deepEqual(kinds("cat <<'EOF'\nx\\\nEOF\necho \"${U-'}\"; git push --force origin main; echo \"'}\""), [COMMAND_KIND.DESTRUCTIVE]);
+	});
+
+	it("stays fast on runs of unclosed braces and nested readings (R1-002, R4-001)", () => {
+		for (const text of ['"${'.repeat(20000), `${'"${'.repeat(20000)}}`, '"${"'.repeat(10000), "${".repeat(20000), "$\\\n{X} ".repeat(2000), `sh -c ${"'echo \"${U-'\"'}\" $(".repeat(8)}`]) {
+			const start = performance.now();
+			classifyCommand(text);
+			extractWriteTargets(text, "/w");
+			assert.ok(performance.now() - start < 3000, `${JSON.stringify(text.slice(0, 12))}… x${text.length}: ${Math.round(performance.now() - start)} ms`);
+		}
 	});
 
 	// Bash matches a double-quoted `${…}`'s braces with its single quotes as quotes: `"${U-'"'}"` is one word, and the command after it runs.
