@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-12
+
 ### Added
 
 - A branded startup header replaces Pi's. It shows a block `BRIGADEV` wordmark with an amber→coral gradient (24-bit color with a dark theme, the theme's accent otherwise), the tagline, the brigadev and Pi versions, an info line (repo and branch, yolo, profile, launcher home), and Pi's key hints; `ctrl+o` shows the full list. Below 64 columns it becomes a compact card. It never shows in subagent sessions, outside the TUI, or under Pi's `quietStartup: true`. `/brigadev:ui header off` (`ui.header: false`) brings Pi's header back at once.
