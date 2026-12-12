@@ -6,9 +6,10 @@
 // wait for a person. The guard extension (which denies instead of confirming for
 // children) and the evidence extension load with it. `--no-skills` keeps Pi's skills
 // list out of the child's system prompt (the task already names the skills it needs,
-// by path); project context files (AGENTS.md) still load.
+// by path); project context files (AGENTS.md) still load. Under the `brigadev` launcher, which loads this package with
+// `-e` instead of settings, the child gets every manifest extension the same way, so it matches a plain `pi` child.
 
-import { CHILD_ENV, EVIDENCE_EXTENSION_PATH, GUARD_EXTENSION_PATH, STRUCTURED_OUTPUT_EXTENSION_PATH } from "./runtime.ts";
+import { CHILD_ENV, EVIDENCE_EXTENSION_PATH, GUARD_EXTENSION_PATH, manifestExtensionPaths, STRUCTURED_OUTPUT_EXTENSION_PATH } from "./runtime.ts";
 import { STRUCTURED_OUTPUT_TOOL } from "./structured-output.ts";
 
 export interface ChildLaunchInput {
@@ -43,7 +44,11 @@ export function childLaunch(input: ChildLaunchInput): ChildLaunch {
 	const { agent, route } = input;
 	const structured = Boolean(input.structured && agent.outputSchema);
 
-	const args = ["--mode", "json", "--no-session", "--no-skills", "-e", GUARD_EXTENSION_PATH, "-e", EVIDENCE_EXTENSION_PATH];
+	// Guard and evidence first; under the launcher, the rest of the manifest too (one -e per file, never the package folder,
+	// which would bring its skills past --no-skills).
+	const first = [GUARD_EXTENSION_PATH, EVIDENCE_EXTENSION_PATH];
+	const extensions = input.parentEnv[CHILD_ENV.LAUNCHER_PACKAGE] ? [...first, ...manifestExtensionPaths().filter((p) => !first.includes(p))] : first;
+	const args = ["--mode", "json", "--no-session", "--no-skills", ...extensions.flatMap((p) => ["-e", p])];
 	if (structured) args.push("-e", STRUCTURED_OUTPUT_EXTENSION_PATH);
 	if (route.model) args.push("--model", route.model);
 	if (route.thinking) args.push("--thinking", route.thinking);
